@@ -44,12 +44,19 @@ for (const file of sourceFiles) {
 
     if (specifier?.startsWith("@/")) {
       const base = path.join(root, "src", specifier.slice(2));
-      const candidates = [".ts", ".tsx", ".js", ".jsx", ".css"].map(extension => base + extension);
-      candidates.push(path.join(base, "index.ts"), path.join(base, "index.tsx"));
+      const candidates = [base, ...[".ts", ".tsx", ".js", ".jsx", ".css", ".json", ".mjs"].map(extension => base + extension)];
+      candidates.push(...[".ts", ".tsx", ".js", ".jsx", ".json"].map(extension => path.join(base, `index${extension}`)));
       if (!candidates.some(candidate => fs.existsSync(candidate))) {
         problems.push(`${path.relative(root, file)}: unresolved local import ${specifier}`);
       }
-    } else if (specifier && !specifier.startsWith(".") && !specifier.startsWith("node:")) {
+    } else if (specifier?.startsWith(".")) {
+      const base = path.resolve(path.dirname(file), specifier);
+      const candidates = [base, ...[".ts", ".tsx", ".js", ".jsx", ".css", ".json", ".mjs", ".cjs"].map(extension => base + extension)];
+      candidates.push(...[".ts", ".tsx", ".js", ".jsx", ".json"].map(extension => path.join(base, `index${extension}`)));
+      if (!candidates.some(candidate => fs.existsSync(candidate))) {
+        problems.push(`${path.relative(root, file)}: unresolved relative import ${specifier}`);
+      }
+    } else if (specifier && !specifier.startsWith("node:")) {
       const packageName = specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0];
       importedPackages.add(packageName);
     }

@@ -11,13 +11,13 @@ for (const name of required) {
 if (process.env.IDENTIFIER_HASH_SECRET.length < 32) throw new Error("IDENTIFIER_HASH_SECRET cần ít nhất 32 ký tự ngẫu nhiên và phải giữ ổn định lâu dài.");
 
 const bootstrapStartedAt = Date.now();
-const username = (process.env.ADMIN_USERNAME || "admin1234").trim().toLowerCase();
+const username = (process.env.ADMIN_USERNAME || "").trim().toLowerCase();
 const email = process.env.ADMIN_EMAIL.trim().toLowerCase();
 const emailIdentity = email.endsWith("@gmail.com")
   ? `${email.split("@")[0].split("+")[0].replace(/\./g, "")}@gmail.com`
   : email;
 const password = process.env.ADMIN_PASSWORD;
-if (!/^[a-z0-9_.]{3,20}$/.test(username)) throw new Error("ADMIN_USERNAME cần 3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới.");
+if (!/^[a-z0-9_.]{3,20}$/.test(username)) throw new Error("ADMIN_USERNAME cần được đặt riêng trong .env.local và có 3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới.");
 if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("ADMIN_EMAIL phải là địa chỉ email hợp lệ và có thể nhận thư xác minh.");
 if (password.length < 6 || password.length > 128) throw new Error("ADMIN_PASSWORD cần từ 6 đến 128 ký tự. Mật khẩu khởi tạo sẽ bị yêu cầu đổi sau lần đăng nhập đầu tiên.");
 
@@ -54,7 +54,7 @@ const emailRef = db.collection("emailClaims").doc(hash(emailIdentity));
 try {
   await db.runTransaction(async transaction => {
     const [usernameClaim, emailClaim] = await Promise.all([transaction.get(usernameRef), transaction.get(emailRef)]);
-    if (usernameClaim.exists && usernameClaim.get("uid") !== user.uid) throw new Error("Username admin1234 đã được sử dụng bởi tài khoản khác.");
+    if (usernameClaim.exists && usernameClaim.get("uid") !== user.uid) throw new Error(`Username ${username} đã được sử dụng bởi tài khoản khác.`);
     if (emailClaim.exists && emailClaim.get("uid") !== user.uid) throw new Error("Email admin đã được liên kết với tài khoản khác.");
 
     transaction.set(usernameRef, { uid: user.uid, createdAt: FieldValue.serverTimestamp() });
@@ -79,7 +79,7 @@ try {
   await auth.setCustomUserClaims(user.uid, claims);
   console.log(`Admin STP đã sẵn sàng. Username: ${username}`);
   console.log(`Email đăng nhập: ${email}`);
-  console.log(`Email xác minh: ${user.emailVerified ? "đã xác minh" : "chưa xác minh — hãy mở email để xác minh"}`);
+  console.log(`Email xác minh: ${user.emailVerified ? "đã xác minh" : "chưa xác minh — lần đăng nhập đầu tiên sẽ gửi email xác minh"}`);
   console.log("Bắt buộc đổi mật khẩu ngay sau lần đăng nhập đầu tiên.");
   console.log("Sau khi bootstrap, xóa ADMIN_PASSWORD khỏi môi trường và không commit file .env.local.");
 } catch (error) {

@@ -24,7 +24,7 @@ Ngày rà soát: 08/12/2026
 
 - Các tệp TypeScript/TSX đã được parse bằng TypeScript compiler API, không phát hiện lỗi cú pháp.
 - Các import nội bộ `@/` và relative import đã được kiểm tra theo đường dẫn source.
-- Chạy lại `node scripts/audit-source.mjs` với TypeScript compiler có sẵn: đạt, 35 tệp TS/TSX được parse, không phát hiện import nội bộ thiếu hoặc import không sử dụng.
+- Chạy lại `node scripts/audit-source.mjs` với TypeScript compiler có sẵn: đạt, 35 tệp TS/TSX được parse, không phát hiện import nội bộ bị thiếu. Kiểm tra này không thay thế ESLint cho cảnh báo import không sử dụng.
 - Các file JSON cấu hình chính đã được parse.
 - `scripts/bootstrap-admin.mjs` và các script Node đã được kiểm tra cú pháp.
 - Không đóng gói `.env.local`, `node_modules`, `.next`, cache TypeScript hoặc Service Account JSON.
@@ -60,3 +60,7 @@ Ngày rà soát: 08/12/2026
 6. Chỉ tích hợp quét DRL sau khi phương thức truy cập được TDTU cho phép.
 7. Bổ sung liên hệ chính sách, thời hạn lưu trữ dữ liệu, backups, monitoring và budget alerts.
 8. Tạo `package-lock.json` bằng `npm install` trên máy phát triển/CI ổn định rồi commit cùng source để cố định dependency.
+
+## Cập nhật rà soát cuối ngày 08/12/2026
+
+Xem `docs/FINAL-AUDIT-2026-12-08.md` để biết các sửa lỗi bổ sung, kiểm tra đã chạy và giới hạn xác minh. Lần rà soát cuối đã sửa race khi Firebase khôi phục phiên Admin, tránh đồng bộ hồ sơ lặp lại ở mọi lần refresh token, đồng bộ Node 22 giữa CI và cấu hình dự án, sửa logo SVG và mở rộng kiểm tra relative imports. `npm run typecheck`, `npm run lint`, `npm run build` và các kiểm thử Firebase thật vẫn chưa thể xác nhận trong môi trường này; bản phát hành hiện chưa có `package-lock.json`.

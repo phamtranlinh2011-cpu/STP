@@ -15,7 +15,7 @@ STP is a student-community web app starter for training-point tracking, knowledg
 
 ## Requirements
 
-- Node.js 24 LTS recommended (Node 22.13+ should work with the chosen Next.js toolchain)
+- Node.js 22.x (matching `.nvmrc` and `package.json` engines)
 - npm
 - Firebase project with Authentication (Email/Password), Firestore and Storage enabled
 - Cloudflare Turnstile site key + secret key
@@ -92,11 +92,7 @@ Then force-refresh the user's ID token by signing out/in.
 
 ## Branding
 
-Primary blue: `#15489D`; accent red: `#E42B36`; background: soft neutral. The TDTU logo URL currently points to:
-
-`https://tdtu.edu.vn/sites/www/files/logo_2.png`
-
-If the University changes the asset URL or grants a brand kit, update `src/components/brand.tsx` and the design tokens in `src/app/globals.css`.
+Primary blue: `#15489D`; accent red: `#E42B36`; background: soft neutral. The STP wordmark and symbol are original SVG assets in `public/stp-logo.svg` and `public/stp-mark.svg`; the favicon uses the same symbol. The compact TDTU logo is shown below the STP wordmark and is loaded from the university website. STP is an independent student-community project, not an official TDTU website.
 
 
-The initial administrator is created with `npm run admin:bootstrap` after configuring a real `ADMIN_EMAIL`, `IDENTIFIER_HASH_SECRET` (a stable random secret of at least 32 characters), and the Firebase Admin service account in `.env.local`. The bootstrap username is `admin1234`. Supply the one-time password privately through `.env.local`; it is forced to be changed on first sign-in and must never be committed. Never commit `.env.local`. See `README-VI.md` for the exact steps.
+The initial administrator is created with `npm run admin:bootstrap` after configuring a real `ADMIN_EMAIL`, `IDENTIFIER_HASH_SECRET` (a stable random secret of at least 32 characters), and the Firebase Admin service account in `.env.local`. Set a private `ADMIN_USERNAME` and supply the one-time password only through `.env.local`; it is forced to be changed on first sign-in and must never be committed. Never commit `.env.local`. See `README-VI.md` for the exact steps.

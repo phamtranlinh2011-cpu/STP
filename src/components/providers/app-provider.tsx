@@ -28,14 +28,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<Theme>("light");
   const [locale, setLocaleState] = useState<Locale>("vi");
   const lastUserId = useRef<string | null>(null);
+  const lastSyncedUid = useRef<string | null>(null);
+  const authEventGeneration = useRef(0);
 
   useEffect(() => {
     if (!auth) { setAuthLoading(false); return; }
-    return onIdTokenChanged(auth, async current => {
+    const unsubscribe = onIdTokenChanged(auth, async current => {
+      const generation = ++authEventGeneration.current;
       setUser(current);
       setAuthLoading(false);
       if (!current) {
         lastUserId.current = null;
+        lastSyncedUid.current = null;
         setUserRole(null);
         setMustChangePassword(false);
         setThemeState("light");
@@ -44,25 +48,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       if (lastUserId.current !== current.uid) {
         lastUserId.current = current.uid;
+        lastSyncedUid.current = null;
         setThemeState("light");
         setLocaleState("vi");
       }
       try {
         const tokenResult = await current.getIdTokenResult();
+        if (generation !== authEventGeneration.current) return;
         setUserRole(current.emailVerified && typeof tokenResult.claims.role === "string" ? tokenResult.claims.role : null);
         setMustChangePassword(tokenResult.claims.mustChangePassword === true);
         if (db) {
-          if (current.emailVerified) {
-            const token = await current.getIdToken();
-            await fetch("/api/account/sync", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+          // Sync once per verified user/session, not on every Firebase token refresh.
+          if (current.emailVerified && lastSyncedUid.current !== current.uid) {
+            const syncUid = current.uid;
+            lastSyncedUid.current = syncUid;
+            try {
+              const token = await current.getIdToken();
+              const response = await fetch("/api/account/sync", {
+                method: "POST",
+                headers: { Authorization: `Bearer ${token}` },
+                cache: "no-store",
+                signal: AbortSignal.timeout(7000),
+              });
+              if (!response.ok && lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
+            } catch {
+              if (lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
+            }
           }
           const snap = await getDoc(doc(db, "users", current.uid));
+          if (generation !== authEventGeneration.current) return;
           const prefs = snap.data()?.preferences;
           if (prefs?.theme === "dark" || prefs?.theme === "light") setThemeState(prefs.theme);
           if (prefs?.locale === "en" || prefs?.locale === "vi") setLocaleState(prefs.locale);
         }
       } catch { /* Keep safe defaults if profile is unavailable. */ }
     });
+    return () => {
+      authEventGeneration.current += 1;
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.lang = locale; }, [theme, locale]);

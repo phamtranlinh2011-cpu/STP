@@ -26,11 +26,25 @@ async function verifyTurnstile(token: string, ip: string | null) {
     if (!response.ok) return false;
     const result = await response.json() as { success?: boolean; hostname?: string };
     if (result.success !== true) return false;
-    const configuredHost = process.env.NEXT_PUBLIC_APP_URL ? new URL(process.env.NEXT_PUBLIC_APP_URL).hostname : "";
-    const vercelHost = process.env.VERCEL_URL || "";
+    const hostname = typeof result.hostname === "string" ? result.hostname.toLowerCase() : "";
+    if (!hostname) return false;
+
+    // Localhost is accepted only for local development, never in production.
+    if (process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1"].includes(hostname)) {
+      return true;
+    }
+
+    let configuredHost = "";
+    try {
+      configuredHost = process.env.NEXT_PUBLIC_APP_URL
+        ? new URL(process.env.NEXT_PUBLIC_APP_URL).hostname.toLowerCase()
+        : "";
+    } catch {
+      return false;
+    }
+    const vercelHost = (process.env.VERCEL_URL || "").toLowerCase();
     const allowedHosts = [configuredHost, vercelHost].filter(Boolean);
-    if (allowedHosts.length === 0) return process.env.NODE_ENV !== "production";
-    return typeof result.hostname === "string" && allowedHosts.includes(result.hostname);
+    return allowedHosts.includes(hostname);
   } catch {
     return false;
   }
