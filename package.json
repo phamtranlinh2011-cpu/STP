@@ -32,6 +32,10 @@
     "@eslint/eslintrc": "^3.3.1"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": "22.x"
+  },
+  "allowScripts": {
+    "@firebase/util@1.15.3": true,
+    "protobufjs@7.6.6": true
   }
 }
