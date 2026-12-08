@@ -1,15 +1,23 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
     function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
-    function isAdmin() { return signedIn() && (request.auth.token.role == 'admin' || request.auth.token.role == 'super_admin'); }
+    function isAdmin() { return signedIn() && request.auth.token.mustChangePassword != true && (request.auth.token.role == 'admin' || request.auth.token.role == 'super_admin'); }
+    function memberName(uid) { return get(/databases/$(database)/documents/users/$(uid)).data.fullName; }
 
     match /users/{uid} {
       allow read: if isSelf(uid) || isAdmin();
       allow create: if false; // Account creation is server-side only.
       allow update: if isSelf(uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['preferences','bio','avatarUrl','updatedAt']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['preferences','bio','avatarUrl','updatedAt'])
+        && request.resource.data.preferences is map
+        && request.resource.data.preferences.keys().hasOnly(['theme','locale'])
+        && request.resource.data.preferences.theme in ['light','dark']
+        && request.resource.data.preferences.locale in ['vi','en']
+        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 500))
+        && (!('avatarUrl' in request.resource.data) || (request.resource.data.avatarUrl is string && request.resource.data.avatarUrl.size() <= 2048))
+        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp);
       allow delete: if isAdmin();
     }
     match /privateUsers/{uid} { allow read: if isSelf(uid) || isAdmin(); allow write: if false; }
@@ -18,28 +26,93 @@ service cloud.firestore {
     match /studentIdClaims/{id} { allow read, write: if false; }
     match /forumPosts/{postId} {
       allow read: if resource.data.status == 'published' || isAdmin();
-      allow create: if signedIn() && request.resource.data.authorId == request.auth.uid
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['title','content','category','authorId','authorName','createdAt','status','reactionCount'])
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() <= 60
+        && request.resource.data.authorName == memberName(request.auth.uid)
+        && request.resource.data.category is string
+        && request.resource.data.category.size() <= 60
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.reactionCount == 0
         && request.resource.data.title is string && request.resource.data.title.size() >= 6
         && request.resource.data.title.size() <= 120 && request.resource.data.content is string
         && request.resource.data.content.size() >= 15 && request.resource.data.content.size() <= 6000
         && request.resource.data.status == 'published';
       allow update: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin())
         && request.resource.data.authorId == resource.data.authorId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','content','category','updatedAt']);
+        && request.resource.data.authorName == resource.data.authorName
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.reactionCount == resource.data.reactionCount
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','content','category','updatedAt'])
+        && request.resource.data.title is string && request.resource.data.title.size() >= 6
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.content is string && request.resource.data.content.size() >= 15
+        && request.resource.data.content.size() <= 6000
+        && request.resource.data.category is string && request.resource.data.category.size() >= 1
+        && request.resource.data.category.size() <= 60
+        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp);
       allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
     }
-    match /forumComments/{commentId} { allow read: if true; allow create: if signedIn() && request.resource.data.authorId == request.auth.uid; allow update: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin())
+    match /forumComments/{commentId} {
+      allow read: if isAdmin() || (signedIn() && exists(/databases/$(database)/documents/forumPosts/$(resource.data.postId)) && get(/databases/$(database)/documents/forumPosts/$(resource.data.postId)).data.status == 'published');
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['postId','authorId','authorName','content','createdAt'])
+        && request.resource.data.postId is string
+        && exists(/databases/$(database)/documents/forumPosts/$(request.resource.data.postId))
+        && get(/databases/$(database)/documents/forumPosts/$(request.resource.data.postId)).data.status == 'published'
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() <= 60
+        && request.resource.data.authorName == memberName(request.auth.uid)
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.content is string
+        && request.resource.data.content.size() >= 1
+        && request.resource.data.content.size() <= 2000;
+      allow update: if signedIn()
+        && (resource.data.authorId == request.auth.uid || isAdmin())
         && request.resource.data.authorId == resource.data.authorId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','content','category','updatedAt']);
-      allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin()); }
+        && request.resource.data.postId == resource.data.postId
+        && request.resource.data.authorName == resource.data.authorName
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content','updatedAt'])
+        && request.resource.data.content is string
+        && request.resource.data.content.size() >= 1
+        && request.resource.data.content.size() <= 2000
+        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp);
+      allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+    }
     match /news/{newsId} { allow read: if resource.data.status == 'published'; allow write: if isAdmin(); }
     match /opportunities/{id} { allow read: if resource.data.status == 'published'; allow write: if isAdmin(); }
     match /drlConnections/{uid} { allow read: if isSelf(uid) || isAdmin(); allow write: if false; }
     match /drlRecords/{id} { allow read: if signedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
     match /drlScans/{id} { allow read: if signedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
-    match /notifications/{id} { allow read, update: if signedIn() && resource.data.uid == request.auth.uid; allow create, delete: if isAdmin(); }
-    match /reports/{id} { allow create: if signedIn() && request.resource.data.reporterId == request.auth.uid; allow read, update: if isAdmin(); }
+    match /notifications/{id} {
+      allow read: if signedIn() && resource.data.uid == request.auth.uid || isAdmin();
+      allow update: if signedIn() && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead','readAt'])
+        && request.resource.data.isRead is bool
+        && request.resource.data.isRead == true
+        && request.resource.data.readAt is timestamp;
+      allow create, delete: if isAdmin();
+    }
+    match /reports/{id} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['reporterId','targetId','targetType','reason','createdAt','status'])
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.targetId is string
+        && request.resource.data.targetId.size() <= 128
+        && request.resource.data.targetType in ['forumPost','forumComment','news','opportunity']
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 5
+        && request.resource.data.reason.size() <= 1000
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.status == 'open';
+      allow read, update: if isAdmin();
+    }
     match /auditLogs/{id} { allow read: if isAdmin(); allow write: if false; }
+    match /authLoginAttempts/{id} { allow read, write: if false; }
     match /{document=**} { allow read, write: if false; }
   }
 }

@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "emulators": "firebase emulators:start --only auth,firestore,storage"
+    "emulators": "npx firebase-tools emulators:start --only auth,firestore,storage",
+    "admin:bootstrap": "node --env-file=.env.local scripts/bootstrap-admin.mjs",
+    "audit:source": "node scripts/audit-source.mjs"
   },
   "dependencies": {
     "@marsidev/react-turnstile": "^1.6.3",
@@ -28,5 +30,8 @@
     "eslint-config-next": "^16.5.1",
     "typescript": "^5.9.3",
     "@eslint/eslintrc": "^3.3.1"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }

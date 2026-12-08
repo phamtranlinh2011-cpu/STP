@@ -16,23 +16,59 @@ npm run dev
 
 Truy cập `http://localhost:3000`.
 
-## Đưa lên GitHub
+## Đưa source lên GitHub thủ công
 
-Cài GitHub CLI, chạy `gh auth login`, sau đó chạy PowerShell:
-
-```powershell
-.\publish.ps1
-```
-
-Script sẽ tạo repository private tên `STP` trên tài khoản GitHub đang đăng nhập và push code. Sau đó import repo vào Vercel, khai báo biến môi trường và deploy.
+1. Tạo repository mới tên `STP` trên GitHub.
+2. Giải nén dự án và tải **nội dung bên trong thư mục STP** lên thư mục gốc của repository (không tải file ZIP lồng vào repository).
+3. Không tải `.env.local`, Service Account JSON, mật khẩu hoặc khóa bí mật lên GitHub.
+4. Import repository `STP` vào Vercel, khai báo biến môi trường và deploy.
 
 ## Tình trạng tính năng
 
 - Có giao diện Home, DRL, Forum, News, Opportunities, Profile, Settings, Notifications, Admin, About.
-- Đăng ký/đăng nhập/khôi phục mật khẩu Firebase; đăng ký có CAPTCHA server-side, xác minh email và transaction giữ duy nhất Gmail, username, mã sinh viên.
+- Đăng ký/đăng nhập/khôi phục mật khẩu Firebase; thành viên đăng nhập bằng Gmail hoặc username. Đăng ký chỉ nhận Gmail @gmail.com, có CAPTCHA server-side, xác minh email và transaction giữ duy nhất Gmail, username, mã sinh viên.
 - Forum tạo/đọc bài viết qua Firestore.
 - News/Opportunities đọc dữ liệu Firestore.
 - Theme và ngôn ngữ lưu trên Firestore với thành viên đã đăng nhập.
 - DRL có giao diện và endpoint an toàn dạng placeholder; chưa quét cổng TDTU cho đến khi có phương thức tích hợp được trường cho phép.
 
 Đọc `README.md`, `docs/DRL-INTEGRATION.md` và `docs/DEPLOYMENT-CHECKLIST.md` trước khi triển khai production.
+
+
+## Tạo tài khoản quản trị đầu tiên
+
+STP không chứa sẵn tài khoản admin trong mã nguồn. Sau khi cấu hình Firebase Admin Service Account và `IDENTIFIER_HASH_SECRET` (một chuỗi ngẫu nhiên dài ít nhất 32 ký tự, phải giữ ổn định lâu dài):
+
+1. Điền các biến này vào `.env.local` (không commit file này). Thay dòng `ADMIN_PASSWORD` bằng mật khẩu khởi tạo được cung cấp riêng; không ghi mật khẩu đó vào bất kỳ file source/tài liệu nào:
+
+```env
+ADMIN_EMAIL=dia-chi-email-quan-tri-thuc-te@gmail.com
+ADMIN_USERNAME=admin1234
+ADMIN_PASSWORD=DIEN_MAT_KHAU_TAM_TRONG_ENV_LOCAL
+IDENTIFIER_HASH_SECRET=PASTE_RANDOM_64_HEX_CHARACTERS_HERE
+```
+
+Tạo chuỗi bí mật trên PowerShell bằng lệnh `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLower()` rồi thay giá trị mẫu của `IDENTIFIER_HASH_SECRET` bằng kết quả. Giữ nguyên chuỗi này lâu dài vì nó được dùng để tạo chỉ mục duy nhất cho username, email và mã sinh viên.
+
+2. Chạy một lần:
+
+```bash
+npm run admin:bootstrap
+```
+
+Script tạo tài khoản `super_admin`, gắn username `admin1234` và đặt cờ bắt buộc đổi mật khẩu. Đăng nhập bằng username `admin1234` cùng mật khẩu khởi tạo đã được chủ dự án cung cấp riêng; không ghi mật khẩu này vào source hoặc repository. Email admin phải là hộp thư thật để nhận liên kết xác minh; hãy xác minh email trước khi đăng nhập. Username được xác thực ở backend qua Firebase Authentication; email thật không được trả về trình duyệt khi đăng nhập bằng username.
+
+3. Sau khi bootstrap thành công, xóa `ADMIN_PASSWORD` khỏi `.env.local` và không đưa bất kỳ biến bí mật nào lên GitHub/Vercel. Khi đăng nhập lần đầu, STP chuyển admin tới Cài đặt để đổi mật khẩu mới tối thiểu 10 ký tự.
+
+Nếu username `admin1234` hoặc email đã thuộc tài khoản khác, script sẽ dừng thay vì tự nâng quyền một tài khoản thường thành admin. Không chạy bootstrap lặp lại sau khi tài khoản admin đã được tạo. Script sẽ dừng nếu admin đã tồn tại và không tự đặt lại mật khẩu; khi cần khôi phục, dùng quy trình đặt lại mật khẩu an toàn trong Firebase Console.
+
+## Giới hạn đăng nhập username và dọn dữ liệu giới hạn
+
+API đăng nhập bằng username (thành viên và admin) giới hạn 8 lần thử trong 15 phút cho mỗi IP/username và 30 lần cho mỗi username. Trong Firebase Console, bật Firestore TTL cho collection `authLoginAttempts`, field `expiresAt`, để tự động dọn bản ghi hết hạn.
+
+Firestore và Cloud Storage chỉ cấp quyền cho phiên đã xác minh email (trừ các nội dung công khai). Sau khi xác minh email admin, đăng nhập lại và đổi mật khẩu khởi tạo trước khi sử dụng quyền quản trị.
+
+## Lưu ý về mức độ hoàn thiện
+
+DRL hiện là placeholder an toàn và chưa kết nối cổng sinh viên TDTU. News, Opportunities, Notifications và Admin Dashboard vẫn cần màn hình quản trị/CRUD và dữ liệu thực trước khi dùng như một sản phẩm production. Đọc `docs/DEPLOYMENT-CHECKLIST.md` trước khi mở đăng ký công khai.
+

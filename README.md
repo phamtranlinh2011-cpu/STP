@@ -54,7 +54,7 @@ firebase deploy --only firestore:rules,firestore:indexes,storage
 
 ### Admin role
 
-Admin routes check the Firebase custom claim `role`. Set it from a trusted Node.js Admin SDK environment only; never let a browser write its own role.
+The Admin screen checks the Firebase custom claim `role`; Firestore Rules and server routes enforce sensitive operations. Assign claims only from a trusted Node.js Admin SDK environment; never let a browser write its own role.
 
 ```ts
 await getAuth().setCustomUserClaims(uid, { role: "admin" });
@@ -70,25 +70,16 @@ Then force-refresh the user's ID token by signing out/in.
 4. Deploy. Add the Vercel domain to Firebase Auth's authorized domains.
 5. Redeploy after changing environment variables.
 
-## GitHub publish helper (Windows)
+## Upload to GitHub manually
 
-Install Git and GitHub CLI, then sign in:
-
-```powershell
-gh auth login
-```
-
-From the project folder run:
-
-```powershell
-.\publish.ps1
-```
-
-The script creates a **private** repository named `STP` under the authenticated GitHub account and pushes the current branch. To create a public repo, use `gh repo create STP --public --source . --remote origin --push` instead.
+1. Create a repository named `STP` on GitHub.
+2. Extract `STP.zip` and upload the **contents of the STP folder** to the repository root.
+3. Never upload `.env.local`, Firebase service-account JSON, passwords or secret keys.
+4. Import the repository into Vercel and configure environment variables from `.env.example`.
 
 ## Important implementation boundaries
 
-- The registration endpoint uses Firebase Admin to reserve unique email, username and student-ID claims transactionally. It verifies Turnstile server-side. The password is handled by Firebase Authentication and is never stored in Firestore.
+- The registration endpoint only accepts `@gmail.com` addresses and uses Firebase Admin to reserve unique email, username and student-ID claims transactionally. Members and admins can sign in with either Gmail or username. It verifies Turnstile server-side. The password is handled by Firebase Authentication and is never stored in Firestore.
 - A syntactically plausible full name or student ID is **not proof of identity**. Real student verification requires an approved TDTU source/API or a manual administrator workflow.
 - The DRL screen and authenticated scan API are scaffolded, but the TDTU portal connector is intentionally disabled. No university password is accepted or stored. Before implementing automated scans, confirm a permitted integration method (official API/SSO/export) with TDTU and test its MFA/CAPTCHA/session rules.
 - Forum create/read UI is connected to Firestore. News and opportunities read from Firestore and need admin-managed documents to be seeded. Full moderation/editor dashboards, reactions, comments, application workflows and scheduled DRL sync are future implementation items.
@@ -106,3 +97,6 @@ Primary blue: `#15489D`; accent red: `#E42B36`; background: soft neutral. The TD
 `https://tdtu.edu.vn/sites/www/files/logo_2.png`
 
 If the University changes the asset URL or grants a brand kit, update `src/components/brand.tsx` and the design tokens in `src/app/globals.css`.
+
+
+The initial administrator is created with `npm run admin:bootstrap` after configuring a real `ADMIN_EMAIL`, `IDENTIFIER_HASH_SECRET` (a stable random secret of at least 32 characters), and the Firebase Admin service account in `.env.local`. The bootstrap username is `admin1234`. Supply the one-time password privately through `.env.local`; it is forced to be changed on first sign-in and must never be committed. Never commit `.env.local`. See `README-VI.md` for the exact steps.

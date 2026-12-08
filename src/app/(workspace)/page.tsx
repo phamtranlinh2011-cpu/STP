@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ArrowRight, ArrowUpRight, Award, BookOpen, BriefcaseBusiness, CalendarDays, ChartNoAxesCombined, CircleDollarSign, GraduationCap, MessagesSquare, Newspaper, Sparkles, Users } from "lucide-react";
 import { motion } from "motion/react";
-import { PageHeading } from "@/components/ui/page-heading";
 import { useApp } from "@/components/providers/app-provider";
 
 const quick = [
