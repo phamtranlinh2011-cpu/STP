@@ -1,0 +1,8 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { auth, db } from "@/lib/firebase/client";
+import { PageHeading } from "@/components/ui/page-heading";
+import { ShieldAlert, ShieldCheck, Users, FileText, Settings } from "lucide-react";
+
+export default function AdminPage(){const[role,setRole]=useState<string|undefined>();const[loading,setLoading]=useState(true);useEffect(()=>{async function check(){if(!auth?.currentUser||!db){setLoading(false);return;}try{const token=await auth.currentUser.getIdTokenResult(true);setRole(typeof token.claims.role==="string"?token.claims.role:undefined);}finally{setLoading(false);}}void check();},[]);return <><PageHeading eyebrow="CONTROL CENTER" title="Quản trị STP" description="Khu vực quản lý dành cho tài khoản được cấp quyền quản trị."/>{loading?<div className="card card-pad">Đang kiểm tra quyền...</div>:role!=="admin"&&role!=="super_admin"?<section className="card card-pad" style={{textAlign:"center",padding:42}}><ShieldAlert size={34} color="var(--red)"/><h2 className="section-title" style={{marginTop:12}}>Không có quyền truy cập</h2><p className="muted">Khu vực này chỉ dành cho tài khoản được cấp custom claim admin/super_admin bằng Firebase Admin SDK.</p></section>:<div className="grid three-col">{[{name:"Thành viên",icon:Users,desc:"Xác minh và quản lý tài khoản"},{name:"Nội dung",icon:FileText,desc:"Kiểm duyệt Forum và News"},{name:"Cấu hình",icon:Settings,desc:"Quản lý thiết lập hệ thống"}].map(x=>{const Icon=x.icon;return <section className="card card-pad" key={x.name}><Icon size={22} color="var(--blue)"/><h3>{x.name}</h3><p className="muted">{x.desc}</p></section>})}</div>}</>}

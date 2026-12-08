@@ -1,0 +1,4 @@
+import { NextResponse } from "next/server";
+import { adminDb } from "@/lib/firebase/admin";
+export const runtime="nodejs";
+export async function GET(){try{const db=adminDb();const [members,posts,news,opportunities]=await Promise.all([db.collection("users").where("status","==","active").count().get(),db.collection("forumPosts").where("status","==","published").count().get(),db.collection("news").where("status","==","published").count().get(),db.collection("opportunities").where("status","==","published").count().get()]);return NextResponse.json({members:members.data().count,posts:posts.data().count,news:news.data().count,opportunities:opportunities.data().count},{headers:{"Cache-Control":"public, s-maxage=60, stale-while-revalidate=300"}});}catch{return NextResponse.json({members:null,posts:null,news:null,opportunities:null},{status:503,headers:{"Cache-Control":"no-store"}});}}

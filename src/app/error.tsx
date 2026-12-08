@@ -1,0 +1,5 @@
+"use client";
+import { useEffect } from "react";
+import Link from "next/link";
+import { AlertTriangle, RefreshCw } from "lucide-react";
+export default function ErrorPage({error,reset}:{error:Error&{digest?:string};reset:()=>void}){useEffect(()=>{console.error("STP route error:",error);},[error]);return <main style={{minHeight:"100vh",display:"grid",placeItems:"center",padding:24}}><section className="card card-pad" style={{maxWidth:520,width:"100%",textAlign:"center",padding:42}}><div className="empty-icon" style={{color:"var(--red)"}}><AlertTriangle size={24}/></div><div className="eyebrow">ERROR 500</div><h1 className="page-title" style={{fontSize:36}}>Có lỗi xảy ra</h1><p className="muted">STP chưa thể hoàn thành yêu cầu. Bạn có thể thử lại hoặc quay về trang chủ.</p><div className="toolbar" style={{justifyContent:"center",marginTop:16}}><button className="btn btn-primary" onClick={reset}><RefreshCw size={15}/>Thử lại</button><Link className="btn btn-outline" href="/">Trang chủ</Link></div></section></main>}

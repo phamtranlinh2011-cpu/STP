@@ -1,0 +1,32 @@
+{
+  "name": "stp-share-training-points",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "emulators": "firebase emulators:start --only auth,firestore,storage"
+  },
+  "dependencies": {
+    "@marsidev/react-turnstile": "^1.6.3",
+    "firebase": "^13.4.0",
+    "firebase-admin": "^13.7.0",
+    "lucide-react": "^1.88.0",
+    "motion": "^15.0.1",
+    "next": "^16.5.1",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "eslint": "^9.38.0",
+    "eslint-config-next": "^16.5.1",
+    "typescript": "^5.9.3",
+    "@eslint/eslintrc": "^3.3.1"
+  }
+}

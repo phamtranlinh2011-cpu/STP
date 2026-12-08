@@ -1,0 +1,3 @@
+import Link from "next/link";
+import { ArrowLeft, Compass } from "lucide-react";
+export default function NotFound(){return <main style={{minHeight:"100vh",display:"grid",placeItems:"center",padding:24}}><section className="card card-pad" style={{maxWidth:520,width:"100%",textAlign:"center",padding:42}}><div className="empty-icon"><Compass size={24}/></div><div className="eyebrow">ERROR 404</div><h1 className="page-title" style={{fontSize:42}}>Không tìm thấy trang</h1><p className="muted">Đường dẫn có thể đã thay đổi hoặc trang này không còn tồn tại.</p><Link className="btn btn-primary" href="/" style={{marginTop:16}}><ArrowLeft size={15}/>Quay về trang chủ</Link></section></main>}
