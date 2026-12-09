@@ -9,4 +9,3 @@
 - Reused the existing Motion-based route transition in the workspace.
 - Updated the favicon to match the refreshed STP mark.
 
-## Cloudflare dashboard: Hostname Management

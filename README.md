@@ -16,7 +16,7 @@ STP is an independent student-community web application built with Next.js 16, R
 2. Configure the Firebase Web App values in `NEXT_PUBLIC_FIREBASE_*`.
 3. Put the Firebase Admin service account JSON on one line in `FIREBASE_SERVICE_ACCOUNT_JSON`.
 4. Set a stable random `IDENTIFIER_HASH_SECRET` of at least 32 characters.
-5. Set `GEMINI_API_KEY` to enable the server-side AI assistant.
+5. Set `GEMINI_API_KEY` and `GEMINI_MODEL=gemini-3.5-flash` in the server environment to enable the server-side AI assistant. Keep the key server-only; never use a `NEXT_PUBLIC_` prefix.
 
 ```bash
 bun install --frozen-lockfile

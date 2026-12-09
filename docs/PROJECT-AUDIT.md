@@ -47,8 +47,8 @@ Phạm vi: sửa source cục bộ, rà soát tĩnh và đóng gói; chưa tri�
 | Kiểm tra | Kết quả |
 |---|---|
 | Giải nén ZIP nguồn | Thành công |
-| TypeScript/TSX parse bằng TypeScript compiler API | 59 tệp, không có lỗi parse |
-| TypeScript transpile syntax | 59 tệp, 0 lỗi cú pháp |
+| TypeScript/TSX parse bằng TypeScript compiler API | 61 tệp, không có lỗi parse |
+| TypeScript transpile syntax | 61 tệp, 0 lỗi cú pháp |
 | Kiểm tra import nội bộ và dependency khai báo | Đạt |
 | Parse JSON (`package.json`, `tsconfig.json`, `firebase.json`, `firestore.indexes.json`) | Đạt |
 | `node --check` các script `.mjs` | Đạt |
@@ -88,3 +88,66 @@ Lý do không cài được dependencies: lệnh cài qua npm đã hết thời 
 ## 5. Trạng thái bàn giao
 
 Bản ZIP bàn giao là source đã được sửa và rà soát tĩnh. Không có `.env.local`, Firebase service account, `node_modules`, `.next`, cache build hay bản backup dữ liệu trong ZIP. Chưa có commit/push GitHub hoặc deploy Vercel từ môi trường này. Không xem bản bàn giao là đã được nghiệm thu production cho đến khi hoàn thành các bước tại mục 4.
+
+
+## 5. Bổ sung giao diện Forum và mục đã lưu (09/12/2026)
+
+- Trang quản trị báo cáo chuyển sang bảng kiểm duyệt, có bộ lọc Mới/Đang xử lý/Đã xử lý và thao tác icon.
+- Bài Forum: nút sửa/xóa của tác giả chỉ còn icon, được đặt ở góc trên bên phải.
+- Nút thích có trạng thái màu, hiển thị số lượt thích. Thao tác thích được chuyển sang API Firebase Admin dùng transaction, cập nhật `forumReactions` và `forumPosts.reactionCount` đồng bộ.
+- Form viết bài hiển thị dưới dạng modal giữa màn hình; hỗ trợ ảnh JPG/PNG/WebP tối đa 5 MB, upload vào `forum-images/{uid}` và lưu URL trong bài viết. Firestore Rules đã cho phép trường `imageUrl` hợp lệ.
+- Nút lưu đổi màu khi đã lưu. Trang Mục đã lưu đọc/xóa qua API server đã xác thực UID, tránh phụ thuộc truy vấn Firestore phía client; giới hạn trả về 200 mục mới nhất.
+- Thêm animation cho modal, thẻ bài, nút thao tác; giữ hỗ trợ `prefers-reduced-motion`.
+- Bổ sung title/tooltip thương hiệu và mẫu metadata title đầy đủ.
+- Đổi Gemini sang model ID `gemini-3.5-flash`; đọc key từ `GEMINI_API_KEY` và model từ `GEMINI_MODEL` phía server. Khóa bí mật không được đóng gói vào source ZIP; file cấu hình env được cung cấp riêng.
+
+### Kiểm tra phần bổ sung
+
+| Kiểm tra | Kết quả |
+|---|---|
+| TypeScript/TSX transpile parse | 61 tệp, 0 lỗi cú pháp |
+| `npm run typecheck` | Chưa thể hoàn tất do ZIP không có `node_modules`; TypeScript không tìm thấy Next.js, React, Firebase và type definitions |
+| ESLint / Next build | Chưa chạy vì dependencies chưa được cài |
+| Firebase Rules Emulator / Storage upload / reaction API | Chưa chạy tích hợp do chưa có emulator và credentials trong môi trường |
+| Kiểm thử giao diện trình duyệt | Chưa thực hiện |
+
+Lưu ý: thao tác thích hiện tính lại số reaction của bài trong transaction để bù các reaction cũ trước khi ghi bộ đếm. Truy vấn này đọc reaction docs gắn với bài viết; khi bài có lượng thích rất lớn nên chuyển sang counter shard/Cloud Functions để giảm số đọc và tranh chấp.
+
+
+## 6. Settings, Profile and Notifications 2.0 (09/12/2026)
+
+- Settings is reorganized into six categories and now supports system theme, language, notification preferences, profile privacy, reduced motion, compact layout, text scale, provider-aware email/password controls, session revocation and reviewed account-deletion requests. Preference writes now propagate Firestore errors and roll back optimistic UI state rather than showing false success.
+- Profile supports avatar/cover uploads, display-name/bio/username editing, HMAC-backed username uniqueness claims, privacy visibility, activity tabs, contribution statistics, community achievements, follow/unfollow, profile reporting and profile-level block/unblock. Username changes run through a server transaction that updates both user documents and uniqueness claims.
+- Blocking removes follow relationships in both directions and prevents the blocked member from opening the blocker's profile or creating a follow relationship. It does not globally hide that member's authored content from every public community feed.
+- Notifications now use a realtime listener for the latest 30 items, cursor pagination for older items, type/unread filters, date grouping, relative timestamps, per-item read/delete, mark-loaded-as-read, safe internal deep links and a navigation unread badge. Like/comment/follow producers create in-app notifications server-side when recipient preferences permit.
+- Firestore Rules now check forced-password-change claims for verified member operations and profile access. Storage signed-in rules also deny uploads while a forced password change is pending.
+- Profile image Storage limits and Firestore field allowlists now include cover URL, profile visibility and server-maintained received-like count.
+- Added server APIs for safe profile update, username claim migration and block relationships. Follow checks block relationships within the same transaction to reduce follow/block race conditions. Comment creation re-checks that the parent post is still published inside its Firestore transaction.
+
+### Additional current validation
+
+| Check | Result |
+|---|---|
+| TypeScript/TSX parser + local import/dependency audit | 70 files parsed; no parser errors; local imports resolve |
+| JSON configuration parse | Passed for package, TypeScript, Firebase and Firestore index configuration |
+| JavaScript script syntax | All repository `.mjs` scripts pass `node --check` |
+| CSS and Rules delimiter sanity | Passed structural delimiter checks; Firebase Rules compiler is not installed here |
+| Secret scan in source tree | No Gemini API key pattern or private-key block detected |
+| npm dependencies / typecheck / ESLint / Next build | Not runnable in this environment: `node_modules` is absent and package registry access timed out |
+| Firebase Emulator integration / real Storage upload / Vercel deployment | Not run; requires Firebase CLI, project credentials and hosted environment |
+
+Additional implementation details are in [`SETTINGS-PROFILE-NOTIFICATIONS-2.0.md`](SETTINGS-PROFILE-NOTIFICATIONS-2.0.md).
+
+## 7. Rà soát bổ sung và trạng thái bàn giao (09/12/2026)
+
+- Đã chạy lại `scripts/audit-source.mjs`: 70 tệp TypeScript/TSX được quét, đường dẫn import nội bộ resolve và dependencies được khai báo.
+- Đã parse cú pháp độc lập 72 tệp `.ts`/`.tsx`: không có diagnostic cú pháp.
+- Toàn bộ script `.mjs` đã qua `node --check`.
+- CSS đã parse bằng PostCSS; 6 tệp JSON cấu hình parse thành công; 3 SVG trong `public` parse XML thành công.
+- `firestore.rules` và `storage.rules` đã kiểm tra cân bằng dấu ngoặc/ký tự; đây chỉ là structural sanity check, không thay thế Firebase Rules compiler hoặc Emulator tests.
+- Quét source không phát hiện mẫu Gemini API key/private-key block; không có `.env.local`, service-account JSON hoặc dữ liệu backup trong gói source.
+- Đã loại `tsconfig.tsbuildinfo` khỏi source release.
+- Đã bỏ nút tự đổi email chưa an toàn khỏi Settings. Quy trình đổi email chỉ được bật lại sau khi có giao dịch cập nhật Auth email, private profile và `emailClaims` nhất quán.
+- `npm run typecheck` đã thử nhưng thất bại do môi trường không có `node_modules` (thiếu Next.js, React, Firebase và type definitions); lần cài package trước đó timeout vì không truy cập được npm registry. ESLint, Next production build, Firebase Emulator/Storage integration tests và Vercel deployment vì vậy chưa thể xác nhận trong môi trường này.
+
+**Kết luận:** bản source đã hoàn tất nâng cấp Settings/Profile/Notifications 2.0 và các kiểm tra tĩnh nêu trên. Chưa được xem là production-verified cho tới khi typecheck, lint, build và Firebase Emulator/integration tests chạy thành công trong môi trường có dependencies và credentials.

@@ -42,7 +42,7 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['admin', 'super_admin'];
     }
     function isVerifiedUser() {
-      return hasActiveAccount() && (hasAcceptedTerms() || isAdmin());
+      return hasActiveAccount() && request.auth.token.mustChangePassword != true && (hasAcceptedTerms() || isAdmin());
     }
     function memberName(uid) {
       return get(/databases/$(database)/documents/users/$(uid)).data.fullName;
@@ -51,18 +51,23 @@ service cloud.firestore {
     function isValidPreferences(prefs) {
       return prefs is map
         && prefs.keys().hasAll(['theme', 'locale'])
-        && prefs.keys().hasOnly(['theme', 'locale', 'emailNotifications', 'drlReminders', 'reducedMotion', 'compactMode'])
-        && prefs.theme in ['light', 'dark']
+        && prefs.keys().hasOnly(['theme', 'locale', 'emailNotifications', 'drlReminders', 'notifyLikes', 'notifyComments', 'notifyFollows', 'notifyAnnouncements', 'reducedMotion', 'compactMode', 'fontScale'])
+        && prefs.theme in ['light', 'dark', 'system']
         && prefs.locale in ['vi', 'en']
         && (!('emailNotifications' in prefs) || prefs.emailNotifications is bool)
         && (!('drlReminders' in prefs) || prefs.drlReminders is bool)
         && (!('reducedMotion' in prefs) || prefs.reducedMotion is bool)
-        && (!('compactMode' in prefs) || prefs.compactMode is bool);
+        && (!('compactMode' in prefs) || prefs.compactMode is bool)
+        && (!('notifyLikes' in prefs) || prefs.notifyLikes is bool)
+        && (!('notifyComments' in prefs) || prefs.notifyComments is bool)
+        && (!('notifyFollows' in prefs) || prefs.notifyFollows is bool)
+        && (!('notifyAnnouncements' in prefs) || prefs.notifyAnnouncements is bool)
+        && (!('fontScale' in prefs) || prefs.fontScale in ['small', 'normal', 'large']);
     }
 
     function isValidUserCreate(data) {
       return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
-        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences'])
+        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
         && (!('memberId' in data) || isValidMemberId(data.memberId))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
@@ -71,6 +76,9 @@ service cloud.firestore {
         && data.bio is string && data.bio.size() <= 500
         && (!('studentIdMasked' in data) || (data.studentIdMasked is string && data.studentIdMasked.size() <= 20))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 2048))
+        && (!('receivedLikesCount' in data) || (data.receivedLikesCount is int && data.receivedLikesCount >= 0 && data.receivedLikesCount <= 100000000))
+        && (!('profileVisibility' in data) || data.profileVisibility in ['members', 'private'])
         && data.createdAt == request.time
         && (!('updatedAt' in data) || data.updatedAt == request.time)
         && (!('emailVerifiedAt' in data) || data.emailVerifiedAt == request.time)
@@ -79,7 +87,7 @@ service cloud.firestore {
 
     function isValidUserUpdate(data) {
       return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
-        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences'])
+        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
         && (!('memberId' in data) || isValidMemberId(data.memberId))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
@@ -88,6 +96,9 @@ service cloud.firestore {
         && data.bio is string && data.bio.size() <= 500
         && (!('studentIdMasked' in data) || (data.studentIdMasked is string && data.studentIdMasked.size() <= 20))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 2048))
+        && (!('receivedLikesCount' in data) || (data.receivedLikesCount is int && data.receivedLikesCount >= 0 && data.receivedLikesCount <= 100000000))
+        && (!('profileVisibility' in data) || data.profileVisibility in ['members', 'private'])
         && data.createdAt is timestamp
         && (!('updatedAt' in data) || data.updatedAt == request.time)
         && (!('emailVerifiedAt' in data) || data.emailVerifiedAt is timestamp)
@@ -96,13 +107,15 @@ service cloud.firestore {
 
     function isValidPublicProfileCreate(data, memberId) {
       return data.keys().hasAll(['memberId', 'uid', 'fullName', 'username', 'bio', 'role', 'emailVerified', 'createdAt'])
-        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'role', 'emailVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'role', 'emailVerified', 'createdAt', 'updatedAt'])
         && data.memberId == memberId
         && data.uid is string && isValidId(data.uid)
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
         && data.bio is string && data.bio.size() <= 500
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 2048))
+        && (!('profileVisibility' in data) || data.profileVisibility in ['members', 'private'])
         && (data.role == 'member' || (isAdmin() && data.role in ['admin', 'super_admin']))
         && data.emailVerified is bool && data.emailVerified == true
         && data.createdAt == request.time
@@ -111,13 +124,15 @@ service cloud.firestore {
 
     function isValidPublicProfileUpdate(data, memberId) {
       return data.keys().hasAll(['memberId', 'uid', 'fullName', 'username', 'bio', 'role', 'emailVerified', 'createdAt'])
-        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'role', 'emailVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'role', 'emailVerified', 'createdAt', 'updatedAt'])
         && data.memberId == memberId
         && data.uid is string && isValidId(data.uid)
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
         && data.bio is string && data.bio.size() <= 500
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 2048))
+        && (!('profileVisibility' in data) || data.profileVisibility in ['members', 'private'])
         && data.role in ['member', 'admin', 'super_admin']
         && data.emailVerified is bool
         && data.createdAt is timestamp
@@ -126,7 +141,7 @@ service cloud.firestore {
 
     function isValidForumPostCreate(data) {
       return data.keys().hasAll(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
-        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
+        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'imageUrl'])
         && data.authorId is string && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.title is string && data.title.size() >= 6 && data.title.size() <= 120
@@ -134,12 +149,13 @@ service cloud.firestore {
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.status == 'published'
         && data.reactionCount is int && data.reactionCount == 0
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && data.imageUrl.matches('^https://.*$')))
         && data.createdAt == request.time;
     }
 
     function isValidForumPostUpdate(data) {
       return data.keys().hasAll(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
-        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'updatedAt', 'imageUrl'])
         && data.authorId is string && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.title is string && data.title.size() >= 6 && data.title.size() <= 120
@@ -148,6 +164,7 @@ service cloud.firestore {
         && data.status in ['published', 'hidden', 'archived']
         && data.reactionCount is int && data.reactionCount >= 0
         && data.createdAt is timestamp
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && data.imageUrl.matches('^https://.*$')))
         && (!('updatedAt' in data) || data.updatedAt == request.time);
     }
 
@@ -282,23 +299,35 @@ service cloud.firestore {
 
     function isValidNotificationCreate(data) {
       return data.keys().hasAll(['uid', 'title', 'body', 'isRead', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'title', 'body', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'title', 'body', 'isRead', 'createdAt', 'type', 'actorUid', 'actorName', 'targetType', 'targetId', 'href'])
         && data.uid is string && isValidId(data.uid)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
         && data.isRead == false
+        && (!('type' in data) || data.type in ['like', 'comment', 'follow', 'announcement', 'system', 'drl'])
+        && (!('actorUid' in data) || (data.actorUid is string && isValidId(data.actorUid)))
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 60))
+        && (!('targetType' in data) || data.targetType in ['profile', 'forumPost', 'forumComment', 'news', 'opportunity', 'tool', 'material'])
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128 && isValidId(data.targetId)))
+        && (!('href' in data) || (data.href is string && data.href.size() <= 300 && data.href.matches('^/[A-Za-z0-9_./?=&%#-]*$')))
         && data.createdAt == request.time;
     }
 
     function isValidNotificationUpdate(data) {
       return data.keys().hasAll(['uid', 'title', 'body', 'isRead', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'title', 'body', 'isRead', 'createdAt', 'readAt'])
+        && data.keys().hasOnly(['uid', 'title', 'body', 'isRead', 'createdAt', 'readAt', 'type', 'actorUid', 'actorName', 'targetType', 'targetId', 'href'])
         && data.uid is string && isValidId(data.uid)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
         && data.isRead is bool
         && data.createdAt is timestamp
-        && (!('readAt' in data) || data.readAt == request.time);
+        && (!('readAt' in data) || data.readAt == request.time)
+        && (!('type' in data) || data.type in ['like', 'comment', 'follow', 'announcement', 'system', 'drl'])
+        && (!('actorUid' in data) || (data.actorUid is string && isValidId(data.actorUid)))
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 60))
+        && (!('targetType' in data) || data.targetType in ['profile', 'forumPost', 'forumComment', 'news', 'opportunity', 'tool', 'material'])
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128 && isValidId(data.targetId)))
+        && (!('href' in data) || (data.href is string && data.href.size() <= 300 && data.href.matches('^/[A-Za-z0-9_./?=&%#-]*$')));
     }
 
     function isValidReportCreate(data) {
@@ -306,7 +335,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status'])
         && data.reporterId is string && isValidId(data.reporterId)
         && data.targetId is string && isValidId(data.targetId)
-        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity', 'tool', 'material']
+        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity', 'tool', 'material', 'profile']
         && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
         && data.status == 'open'
         && data.createdAt == request.time;
@@ -317,7 +346,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status', 'updatedAt'])
         && data.reporterId is string && isValidId(data.reporterId)
         && data.targetId is string && isValidId(data.targetId)
-        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity', 'tool', 'material']
+        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity', 'tool', 'material', 'profile']
         && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
         && data.status in ['open', 'reviewing', 'resolved']
         && data.createdAt is timestamp
@@ -373,7 +402,7 @@ service cloud.firestore {
             (!('memberId' in existing()) && 'memberId' in incoming() && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))) ||
             ('memberId' in existing() && 'memberId' in incoming() && incoming().memberId == existing().memberId)
           )
-          && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'bio', 'fullName', 'avatarUrl', 'memberId', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'bio', 'fullName', 'avatarUrl', 'coverUrl', 'memberId', 'profileVisibility', 'updatedAt'])
           && incoming().updatedAt == request.time
         )
       );
@@ -381,7 +410,7 @@ service cloud.firestore {
     }
 
     match /publicProfiles/{memberId} {
-      allow get: if isValidMemberId(memberId) && isVerifiedUser();
+      allow get: if isValidMemberId(memberId) && isVerifiedUser() && (existing().uid == request.auth.uid || ((!('profileVisibility' in existing()) || existing().profileVisibility != 'private') && !exists(/databases/$(database)/documents/userBlocks/$(existing().uid + '_' + request.auth.uid))));
       allow list: if false;
       allow create: if false;
       allow update: if isValidMemberId(memberId)
@@ -396,7 +425,7 @@ service cloud.firestore {
             && incoming().username == existing().username
             && incoming().role == existing().role
             && incoming().createdAt == existing().createdAt
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'bio', 'avatarUrl', 'emailVerified', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'emailVerified', 'updatedAt'])
             && incoming().updatedAt == request.time
           )
         );
@@ -451,7 +480,7 @@ service cloud.firestore {
             && incoming().status == existing().status
             && incoming().reactionCount == existing().reactionCount
             && incoming().createdAt == existing().createdAt
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'imageUrl', 'updatedAt'])
             && incoming().updatedAt == request.time
           )
         );
@@ -476,14 +505,8 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/forumPosts/$(existing().postId))
         && get(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.status == 'published'
       );
-      allow create: if isValidId(commentId)
-        && isVerifiedUser()
-        && isValidForumCommentCreate(incoming())
-        && incoming().authorId == request.auth.uid
-        && exists(/databases/$(database)/documents/forumPosts/$(incoming().postId))
-        && get(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.status == 'published'
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && incoming().authorName == memberName(request.auth.uid);
+      // Comment creation is routed through the trusted API so notifications are created securely.
+      allow create: if false;
       allow update: if isValidId(commentId)
         && isVerifiedUser()
         && isValidForumCommentUpdate(incoming())
@@ -619,7 +642,7 @@ service cloud.firestore {
             && incoming().readAt == request.time
           )
         );
-      allow delete: if isValidId(notificationId) && isAdmin();
+      allow delete: if isValidId(notificationId) && isVerifiedUser() && existing().uid == request.auth.uid;
     }
 
     match /reports/{reportId} {
@@ -645,14 +668,10 @@ service cloud.firestore {
 
     match /forumReactions/{reactionId} {
       allow get, list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(reactionId)
-        && isValidForumReaction(incoming())
-        && reactionId == incoming().postId + '_' + request.auth.uid
-        && exists(/databases/$(database)/documents/forumPosts/$(incoming().postId))
-        && get(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.status == 'published';
+      // Reaction mutations are routed through the authenticated server endpoint.
+      allow create: if false;
       allow update: if false;
-      allow delete: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow delete: if false;
     }
 
     match /bookmarks/{bookmarkId} {
@@ -665,15 +684,20 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && existing().uid == request.auth.uid;
     }
 
+
+    match /userBlocks/{blockId} {
+      allow get, list: if isVerifiedUser() && existing().blockerUid == request.auth.uid;
+      // Block relationships are changed only through the authenticated server endpoint.
+      allow create, update, delete: if false;
+    }
+
     match /follows/{followId} {
       allow get, list: if isVerifiedUser()
         && (existing().followerUid == request.auth.uid || existing().followingUid == request.auth.uid);
-      allow create: if isVerifiedUser()
-        && isValidId(followId)
-        && isValidFollow(incoming())
-        && followId == request.auth.uid + '_' + incoming().followingUid;
+      // Follow mutations are routed through the authenticated server endpoint.
+      allow create: if false;
       allow update: if false;
-      allow delete: if isVerifiedUser() && existing().followerUid == request.auth.uid;
+      allow delete: if false;
     }
 
     match /auditLogs/{logId} {

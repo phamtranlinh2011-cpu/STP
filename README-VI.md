@@ -14,7 +14,7 @@ Website cộng đồng sinh viên xây dựng bằng Next.js 16, React, TypeScri
 2. Điền Firebase Web App config vào các biến `NEXT_PUBLIC_FIREBASE_*`.
 3. Điền Firebase Admin service account JSON một dòng vào `FIREBASE_SERVICE_ACCOUNT_JSON`.
 4. Tạo `IDENTIFIER_HASH_SECRET` ngẫu nhiên tối thiểu 32 ký tự; giữ nguyên giá trị này lâu dài.
-5. Điền `GEMINI_API_KEY` nếu muốn bật Trợ lý AI.
+5. Cấu hình `GEMINI_API_KEY` và `GEMINI_MODEL=gemini-3.5-flash` trong môi trường máy chủ để bật Trợ lý AI. Không dùng tiền tố `NEXT_PUBLIC_` cho khóa bí mật.
 6. Cài và chạy:
 
 ```bash

@@ -1,17 +1,23 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true && request.auth.token.mustChangePassword != true; }
     function isAdmin() { return signedIn() && request.auth.token.mustChangePassword != true && (request.auth.token.role == 'admin' || request.auth.token.role == 'super_admin'); }
     function validImage(maxBytes) {
       return request.resource != null
-        && request.resource.size < maxBytes
+        && request.resource.size <= maxBytes
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
     }
 
     match /avatars/{uid}/{fileName} {
       allow read: if true;
       allow create, update: if signedIn() && request.auth.uid == uid && validImage(3 * 1024 * 1024);
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /profile-covers/{uid}/{fileName} {
+      allow read: if true;
+      allow create, update: if signedIn() && request.auth.uid == uid && validImage(5 * 1024 * 1024);
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
