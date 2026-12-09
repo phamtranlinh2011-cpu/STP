@@ -13,7 +13,6 @@
     "audit:source": "node scripts/audit-source.mjs"
   },
   "dependencies": {
-    "@marsidev/react-turnstile": "^1.6.3",
     "firebase": "^13.4.0",
     "firebase-admin": "^13.7.0",
     "lucide-react": "^1.88.0",

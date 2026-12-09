@@ -2,23 +2,47 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { onIdTokenChanged, type User } from "firebase/auth";
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
+import { doc, getDoc, runTransaction, serverTimestamp, updateDoc } from "firebase/firestore";
+import { MotionConfig } from "motion/react";
 import { auth, db, isFirebaseConfigured } from "@/lib/firebase/client";
 import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { dictionaries, type Locale } from "@/lib/i18n";
 
 type Theme = "light" | "dark";
+
+export type UserPreferences = {
+  theme: Theme;
+  locale: Locale;
+  emailNotifications: boolean;
+  drlReminders: boolean;
+  reducedMotion: boolean;
+  compactMode: boolean;
+};
+
+const DEFAULT_PREFERENCES: UserPreferences = {
+  theme: "light",
+  locale: "vi",
+  emailNotifications: true,
+  drlReminders: true,
+  reducedMotion: false,
+  compactMode: false,
+};
+
 type AppContextValue = {
   user: User | null;
   authLoading: boolean;
   userRole: string | null;
+  memberId: string | null;
   mustChangePassword: boolean;
   theme: Theme;
   locale: Locale;
+  preferences: UserPreferences;
   t: (key: keyof typeof dictionaries.vi) => string;
   setTheme: (theme: Theme) => Promise<void>;
   setLocale: (locale: Locale) => Promise<void>;
+  updatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
 };
+
 const AppContext = createContext<AppContextValue | null>(null);
 
 function deriveUsername(user: User): string {
@@ -36,16 +60,34 @@ function deriveFullName(user: User): string {
   return candidate.slice(0, 60) || "STP Member";
 }
 
+function normalizePreferences(raw: unknown): UserPreferences {
+  const prefs = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    theme: prefs.theme === "dark" ? "dark" : "light",
+    locale: prefs.locale === "en" ? "en" : "vi",
+    emailNotifications: typeof prefs.emailNotifications === "boolean" ? prefs.emailNotifications : true,
+    drlReminders: typeof prefs.drlReminders === "boolean" ? prefs.drlReminders : true,
+    reducedMotion: typeof prefs.reducedMotion === "boolean" ? prefs.reducedMotion : false,
+    compactMode: typeof prefs.compactMode === "boolean" ? prefs.compactMode : false,
+  };
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(() => Boolean(auth));
   const [userRole, setUserRole] = useState<string | null>(null);
+  const [memberId, setMemberId] = useState<string | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState(false);
-  const [theme, setThemeState] = useState<Theme>("light");
-  const [locale, setLocaleState] = useState<Locale>("vi");
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
+  const preferencesRef = useRef<UserPreferences>(DEFAULT_PREFERENCES);
   const lastUserId = useRef<string | null>(null);
   const lastSyncedUid = useRef<string | null>(null);
   const authEventGeneration = useRef(0);
+
+  const applyPreferencesState = useCallback((next: UserPreferences) => {
+    preferencesRef.current = next;
+    setPreferences(next);
+  }, []);
 
   useEffect(() => {
     if (!auth) return;
@@ -57,16 +99,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastUserId.current = null;
         lastSyncedUid.current = null;
         setUserRole(null);
+        setMemberId(null);
         setMustChangePassword(false);
-        setThemeState("light");
-        setLocaleState("vi");
+        applyPreferencesState(DEFAULT_PREFERENCES);
         return;
       }
       if (lastUserId.current !== current.uid) {
         lastUserId.current = current.uid;
         lastSyncedUid.current = null;
-        setThemeState("light");
-        setLocaleState("vi");
+        setMemberId(null);
+        applyPreferencesState(DEFAULT_PREFERENCES);
       }
       try {
         const tokenResult = await current.getIdTokenResult();
@@ -79,7 +121,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         setUserRole(resolvedRole);
         setMustChangePassword(tokenResult.claims.mustChangePassword === true);
+
         if (db && current.emailVerified) {
+          const firestore = db;
           if (lastSyncedUid.current !== current.uid) {
             const syncUid = current.uid;
             lastSyncedUid.current = syncUid;
@@ -96,39 +140,110 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               if (lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
             }
           }
+
           const userPath = `users/${current.uid}`;
           let snap;
           try {
-            snap = await getDoc(doc(db, "users", current.uid));
+            snap = await getDoc(doc(firestore, "users", current.uid));
           } catch (error) {
             handleFirestoreError(error, OperationType.GET, userPath);
           }
           if (generation !== authEventGeneration.current) return;
 
-          if (!snap.exists()) {
+          const existingData = snap.exists() ? snap.data() : null;
+          const existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId)
+            ? existingData.memberId
+            : null;
+
+          if (!snap.exists() || !existingMemberId) {
+            let assignedId: string | null = null;
             try {
-              await setDoc(doc(db, "users", current.uid), {
-                fullName: deriveFullName(current),
-                username: deriveUsername(current),
-                role: "member",
-                status: "active",
-                bio: "",
-                createdAt: serverTimestamp(),
-                emailVerifiedAt: serverTimestamp(),
-                preferences: { theme: "light", locale: "vi" },
+              assignedId = await runTransaction(firestore, async transaction => {
+                const userRef = doc(firestore, "users", current.uid);
+                const counterRef = doc(firestore, "counters", "memberId");
+                const [freshUserSnap, counterSnap] = await Promise.all([
+                  transaction.get(userRef),
+                  transaction.get(counterRef),
+                ]);
+
+                const freshMemberId = freshUserSnap.exists() ? freshUserSnap.data()?.memberId : null;
+                if (typeof freshMemberId === "string" && /^[0-9]{6}$/.test(freshMemberId)) {
+                  return freshMemberId;
+                }
+
+                const nextNum = counterSnap.exists() ? Number(counterSnap.data()?.current || 0) + 1 : 1;
+                if (!Number.isInteger(nextNum) || nextNum < 1 || nextNum > 999999) {
+                  throw new Error("Đã đạt giới hạn mã thành viên.");
+                }
+                const paddedId = String(nextNum).padStart(6, "0");
+                const fullName = freshUserSnap.exists() && typeof freshUserSnap.data()?.fullName === "string"
+                  ? freshUserSnap.data()!.fullName.slice(0, 60)
+                  : deriveFullName(current);
+                const username = freshUserSnap.exists() && typeof freshUserSnap.data()?.username === "string"
+                  ? freshUserSnap.data()!.username
+                  : deriveUsername(current);
+                const bio = freshUserSnap.exists() && typeof freshUserSnap.data()?.bio === "string"
+                  ? freshUserSnap.data()!.bio.slice(0, 500)
+                  : "";
+                const userPrefs = freshUserSnap.exists()
+                  ? normalizePreferences(freshUserSnap.data()?.preferences)
+                  : DEFAULT_PREFERENCES;
+
+                transaction.set(counterRef, {
+                  current: nextNum,
+                  lastMemberId: paddedId,
+                  updatedAt: serverTimestamp(),
+                });
+
+                transaction.set(doc(firestore, "publicProfiles", paddedId), {
+                  memberId: paddedId,
+                  uid: current.uid,
+                  fullName,
+                  username,
+                  bio,
+                  role: resolvedRole === "admin" || resolvedRole === "super_admin" ? resolvedRole : "member",
+                  emailVerified: true,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+
+                if (!freshUserSnap.exists()) {
+                  transaction.set(userRef, {
+                    memberId: paddedId,
+                    fullName,
+                    username,
+                    role: "member",
+                    status: "active",
+                    bio,
+                    createdAt: serverTimestamp(),
+                    emailVerifiedAt: serverTimestamp(),
+                    preferences: userPrefs,
+                  });
+                } else {
+                  transaction.update(userRef, {
+                    memberId: paddedId,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+
+                return paddedId;
               });
             } catch (error) {
-              handleFirestoreError(error, OperationType.CREATE, userPath);
+              handleFirestoreError(error, OperationType.WRITE, userPath);
+            }
+            if (generation !== authEventGeneration.current) return;
+            setMemberId(assignedId);
+            if (existingData) {
+              applyPreferencesState(normalizePreferences(existingData.preferences));
             }
           } else {
-            const prefs = snap.data()?.preferences;
-            if (prefs?.theme === "dark" || prefs?.theme === "light") setThemeState(prefs.theme);
-            if (prefs?.locale === "en" || prefs?.locale === "vi") setLocaleState(prefs.locale);
+            setMemberId(existingMemberId);
+            applyPreferencesState(normalizePreferences(existingData?.preferences));
           }
 
           if (!resolvedRole) {
             try {
-              const adminSnap = await getDoc(doc(db, "admins", current.uid));
+              const adminSnap = await getDoc(doc(firestore, "admins", current.uid));
               if (generation === authEventGeneration.current && adminSnap.exists()) {
                 const adminRole = adminSnap.data()?.role;
                 if (adminRole === "admin" || adminRole === "super_admin") {
@@ -146,16 +261,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authEventGeneration.current += 1;
       unsubscribe();
     };
-  }, []);
+  }, [applyPreferencesState]);
 
-  useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.lang = locale; }, [theme, locale]);
+  useEffect(() => {
+    document.documentElement.dataset.theme = preferences.theme;
+    document.documentElement.lang = preferences.locale;
+    document.documentElement.dataset.reducedMotion = preferences.reducedMotion ? "true" : "false";
+    document.documentElement.dataset.compact = preferences.compactMode ? "true" : "false";
+  }, [preferences.theme, preferences.locale, preferences.reducedMotion, preferences.compactMode]);
 
-  const persist = useCallback(async (nextTheme: Theme, nextLocale: Locale) => {
+  const persist = useCallback(async (nextPrefs: UserPreferences) => {
     if (!user || !user.emailVerified || !db) return;
     const userPath = `users/${user.uid}`;
     try {
       await updateDoc(doc(db, "users", user.uid), {
-        preferences: { theme: nextTheme, locale: nextLocale },
+        preferences: nextPrefs,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
@@ -164,16 +284,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
   }, [user]);
+
+  const updatePreferences = useCallback(async (patch: Partial<UserPreferences>) => {
+    const nextPrefs: UserPreferences = { ...preferencesRef.current, ...patch };
+    applyPreferencesState(nextPrefs);
+    await persist(nextPrefs);
+  }, [applyPreferencesState, persist]);
+
   const setTheme = useCallback(async (value: Theme) => {
-    setThemeState(value);
-    await persist(value, locale);
-  }, [locale, persist]);
+    await updatePreferences({ theme: value });
+  }, [updatePreferences]);
+
   const setLocale = useCallback(async (value: Locale) => {
-    setLocaleState(value);
-    await persist(theme, value);
-  }, [theme, persist]);
-  const value = useMemo<AppContextValue>(() => ({ user, authLoading, userRole, mustChangePassword, theme, locale, t: key => dictionaries[locale][key] ?? dictionaries.vi[key], setTheme, setLocale }), [user, authLoading, userRole, mustChangePassword, theme, locale, setTheme, setLocale]);
-  return <AppContext.Provider value={value}>{children}{!isFirebaseConfigured && <div className="firebase-ribbon">{dictionaries[locale].firebaseMissing}</div>}</AppContext.Provider>;
+    await updatePreferences({ locale: value });
+  }, [updatePreferences]);
+
+  const value = useMemo<AppContextValue>(() => ({
+    user,
+    authLoading,
+    userRole,
+    memberId,
+    mustChangePassword,
+    theme: preferences.theme,
+    locale: preferences.locale,
+    preferences,
+    t: key => dictionaries[preferences.locale][key] ?? dictionaries.vi[key],
+    setTheme,
+    setLocale,
+    updatePreferences,
+  }), [user, authLoading, userRole, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
+
+  return (
+    <AppContext.Provider value={value}>
+      <MotionConfig reducedMotion={preferences.reducedMotion ? "always" : "user"}>
+        {children}
+      </MotionConfig>
+      {!isFirebaseConfigured && <div className="firebase-ribbon">{dictionaries[preferences.locale].firebaseMissing}</div>}
+    </AppContext.Provider>
+  );
 }
 
 export function useApp() {

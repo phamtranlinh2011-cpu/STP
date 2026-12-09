@@ -3,14 +3,10 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
-import { Turnstile } from "@marsidev/react-turnstile";
 import { signInWithCustomToken, signInWithPopup, sendEmailVerification, signOut } from "firebase/auth";
 import { ArrowLeft, UserPlus } from "lucide-react";
 import { auth, googleProvider } from "@/lib/firebase/client";
 import { Brand } from "@/components/brand";
-
-const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
-const localCaptchaBypass = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_TURNSTILE_DEV_BYPASS === "true";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -22,8 +18,6 @@ export default function RegisterPage() {
   const [confirm, setConfirm] = useState("");
   const [notBot, setNotBot] = useState(false);
   const [agree, setAgree] = useState(false);
-  const [captcha, setCaptcha] = useState("");
-  const [captchaKey, setCaptchaKey] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -43,10 +37,6 @@ export default function RegisterPage() {
       setError("Vui lòng xác nhận các điều kiện bắt buộc.");
       return;
     }
-    if (!captcha && !localCaptchaBypass) {
-      setError("Vui lòng hoàn thành bước xác nhận không phải bot.");
-      return;
-    }
 
     setBusy(true);
     try {
@@ -61,7 +51,6 @@ export default function RegisterPage() {
           password,
           notBot,
           agree,
-          captchaToken: localCaptchaBypass ? "local-dev-bypass" : captcha,
         }),
       });
       const data = await response.json();
@@ -73,9 +62,6 @@ export default function RegisterPage() {
       setDone(true);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Đã có lỗi khi đăng ký.");
-      // Turnstile tokens are single-use; replace the widget so the user can retry.
-      setCaptcha("");
-      if (siteKey) setCaptchaKey((value) => value + 1);
     } finally {
       setBusy(false);
     }
@@ -168,18 +154,8 @@ export default function RegisterPage() {
                 <span>Tôi đã đọc và đồng ý với <Link className="text-link" href="/terms">Quy định sử dụng STP</Link> và <Link className="text-link" href="/privacy">Chính sách quyền riêng tư</Link>.</span>
               </label>
 
-              <div className="register-captcha">
-                {siteKey ? (
-                  <Turnstile key={captchaKey} siteKey={siteKey} onSuccess={setCaptcha} onExpire={() => setCaptcha("")} options={{ theme: "auto" }} />
-                ) : localCaptchaBypass ? (
-                  <div className="notice">Đang bật bypass CAPTCHA chỉ dành cho localhost. Không bật cờ này trên production.</div>
-                ) : (
-                  <div className="notice">Chưa cấu hình Cloudflare Turnstile. Bạn có thể dùng đăng nhập nhanh bằng Google bên dưới hoặc thêm NEXT_PUBLIC_TURNSTILE_SITE_KEY vào .env.local.</div>
-                )}
-              </div>
-
               {error && <div className="alert" role="alert">{error}</div>}
-              <button className="btn btn-primary register-submit" type="submit" disabled={busy || (!siteKey && !localCaptchaBypass)}>
+              <button className="btn btn-primary register-submit" type="submit" disabled={busy}>
                 <UserPlus size={15} />{busy ? "Đang tạo tài khoản..." : "Đăng ký STP"}
               </button>
               <div className="divider-label">Hoặc</div>

@@ -8,6 +8,9 @@ service cloud.firestore {
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
+    function isValidMemberId(id) {
+      return id is string && id.size() == 6 && id.matches('^[0-9]{6}$') && id != '000000';
+    }
     function incoming() { return request.resource.data; }
     function existing() { return resource.data; }
     function isSignedIn() { return request.auth != null; }
@@ -30,14 +33,19 @@ service cloud.firestore {
     function isValidPreferences(prefs) {
       return prefs is map
         && prefs.keys().hasAll(['theme', 'locale'])
-        && prefs.keys().hasOnly(['theme', 'locale'])
+        && prefs.keys().hasOnly(['theme', 'locale', 'emailNotifications', 'drlReminders', 'reducedMotion', 'compactMode'])
         && prefs.theme in ['light', 'dark']
-        && prefs.locale in ['vi', 'en'];
+        && prefs.locale in ['vi', 'en']
+        && (!('emailNotifications' in prefs) || prefs.emailNotifications is bool)
+        && (!('drlReminders' in prefs) || prefs.drlReminders is bool)
+        && (!('reducedMotion' in prefs) || prefs.reducedMotion is bool)
+        && (!('compactMode' in prefs) || prefs.compactMode is bool);
     }
 
     function isValidUserCreate(data) {
       return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
-        && data.keys().hasOnly(['fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences'])
+        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences'])
+        && (!('memberId' in data) || isValidMemberId(data.memberId))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
         && data.role == 'member'
@@ -53,7 +61,8 @@ service cloud.firestore {
 
     function isValidUserUpdate(data) {
       return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
-        && data.keys().hasOnly(['fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences'])
+        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences'])
+        && (!('memberId' in data) || isValidMemberId(data.memberId))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
         && data.role in ['member', 'admin', 'super_admin']
@@ -65,6 +74,36 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt == request.time)
         && (!('emailVerifiedAt' in data) || data.emailVerifiedAt is timestamp)
         && isValidPreferences(data.preferences);
+    }
+
+    function isValidPublicProfileCreate(data, memberId) {
+      return data.keys().hasAll(['memberId', 'uid', 'fullName', 'username', 'bio', 'role', 'emailVerified', 'createdAt'])
+        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'role', 'emailVerified', 'createdAt', 'updatedAt'])
+        && data.memberId == memberId
+        && data.uid is string && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
+        && data.bio is string && data.bio.size() <= 500
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && (data.role == 'member' || (isAdmin() && data.role in ['admin', 'super_admin']))
+        && data.emailVerified is bool && data.emailVerified == true
+        && data.createdAt == request.time
+        && (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidPublicProfileUpdate(data, memberId) {
+      return data.keys().hasAll(['memberId', 'uid', 'fullName', 'username', 'bio', 'role', 'emailVerified', 'createdAt'])
+        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'role', 'emailVerified', 'createdAt', 'updatedAt'])
+        && data.memberId == memberId
+        && data.uid is string && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
+        && data.bio is string && data.bio.size() <= 500
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && data.role in ['member', 'admin', 'super_admin']
+        && data.emailVerified is bool
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt == request.time);
     }
 
     function isValidForumPostCreate(data) {
@@ -187,7 +226,10 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(uid) && isSelf(uid) && isValidUserCreate(incoming());
+      allow create: if isValidId(uid)
+        && isSelf(uid)
+        && isValidUserCreate(incoming())
+        && (!('memberId' in incoming()) || existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId)));
       allow update: if isValidId(uid) && isValidUserUpdate(incoming()) && (
         isAdmin() ||
         (
@@ -195,14 +237,73 @@ service cloud.firestore {
           && existing().status != 'suspended'
           && incoming().role == existing().role
           && incoming().username == existing().username
-          && incoming().fullName == existing().fullName
           && incoming().createdAt == existing().createdAt
           && incoming().status == existing().status
-          && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'bio', 'avatarUrl', 'updatedAt'])
+          && (
+            (!('memberId' in existing()) && !('memberId' in incoming())) ||
+            (!('memberId' in existing()) && 'memberId' in incoming() && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))) ||
+            ('memberId' in existing() && 'memberId' in incoming() && incoming().memberId == existing().memberId)
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'bio', 'fullName', 'avatarUrl', 'memberId', 'updatedAt'])
           && incoming().updatedAt == request.time
         )
       );
       allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /publicProfiles/{memberId} {
+      allow get: if isValidMemberId(memberId) && isVerifiedUser();
+      allow list: if false;
+      allow create: if isValidMemberId(memberId)
+        && isVerifiedUser()
+        && isValidPublicProfileCreate(incoming(), memberId)
+        && incoming().uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/counters/memberId).data.lastMemberId == memberId;
+      allow update: if isValidMemberId(memberId)
+        && isVerifiedUser()
+        && isValidPublicProfileUpdate(incoming(), memberId)
+        && (
+          isAdmin() ||
+          (
+            existing().uid == request.auth.uid
+            && incoming().uid == existing().uid
+            && incoming().memberId == existing().memberId
+            && incoming().username == existing().username
+            && incoming().role == existing().role
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'bio', 'avatarUrl', 'emailVerified', 'updatedAt'])
+            && incoming().updatedAt == request.time
+          )
+        );
+      allow delete: if isValidMemberId(memberId) && isAdmin();
+    }
+
+    match /counters/{counterId} {
+      allow get: if isValidId(counterId) && counterId == 'memberId' && isVerifiedUser();
+      allow list: if false;
+      allow create: if isValidId(counterId)
+        && counterId == 'memberId'
+        && isVerifiedUser()
+        && incoming().keys().hasAll(['current', 'lastMemberId', 'updatedAt'])
+        && incoming().keys().hasOnly(['current', 'lastMemberId', 'updatedAt'])
+        && incoming().current == 1
+        && incoming().lastMemberId == '000001'
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/publicProfiles/000001);
+      allow update: if isValidId(counterId)
+        && counterId == 'memberId'
+        && isVerifiedUser()
+        && incoming().keys().hasAll(['current', 'lastMemberId', 'updatedAt'])
+        && incoming().keys().hasOnly(['current', 'lastMemberId', 'updatedAt'])
+        && incoming().current is int
+        && existing().current is int
+        && incoming().current == existing().current + 1
+        && incoming().current <= 999999
+        && isValidMemberId(incoming().lastMemberId)
+        && incoming().lastMemberId != existing().lastMemberId
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().lastMemberId));
+      allow delete: if false;
     }
 
     match /privateUsers/{uid} {

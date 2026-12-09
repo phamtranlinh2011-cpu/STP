@@ -2,9 +2,10 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Public-facing member profile and user preferences for STP.",
+      "description": "Private-to-owner member profile and user preferences for STP.",
       "type": "object",
       "properties": {
+        "memberId": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
         "studentIdMasked": { "type": "string", "maxLength": 20 },
@@ -17,10 +18,39 @@
         "emailVerifiedAt": { "type": "string", "format": "date-time" },
         "preferences": {
           "type": "object",
-          "description": "Theme and language preferences."
+          "description": "Theme, language, notification, and display preferences."
         }
       },
       "required": ["fullName", "username", "role", "status", "bio", "createdAt", "preferences"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Publicly viewable member profile keyed by 6-digit member ID (000001-999999).",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
+        "bio": { "type": "string", "maxLength": 500 },
+        "avatarUrl": { "type": "string", "maxLength": 2048 },
+        "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
+        "emailVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "uid", "fullName", "username", "bio", "role", "emailVerified", "createdAt"]
+    },
+    "MemberCounter": {
+      "title": "MemberCounter",
+      "description": "Atomic sequential counter for 6-digit member IDs.",
+      "type": "object",
+      "properties": {
+        "current": { "type": "integer" },
+        "lastMemberId": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["current", "lastMemberId", "updatedAt"]
     },
     "PrivateUser": {
       "title": "PrivateUser",
@@ -195,7 +225,7 @@
     },
     "AuthLoginAttempt": {
       "title": "AuthLoginAttempt",
-      "description": "Server-only rate-limiting state for username sign-in.",
+      "description": "Server-only rate limiting state for username sign-in.",
       "type": "object",
       "properties": {
         "windowStartedAt": { "type": "number" },
@@ -210,6 +240,14 @@
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Member profiles and persisted preferences."
+    },
+    "/publicProfiles/{memberId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public member profiles indexed by 6-digit member ID (000001-999999)."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/MemberCounter" },
+      "description": "Sequential counter for assigning 6-digit member IDs."
     },
     "/privateUsers/{uid}": {
       "schema": { "$ref": "#/entities/PrivateUser" },
