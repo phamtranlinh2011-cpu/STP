@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { Content } from "@google/genai";
 import { getGeminiClient } from "@/lib/gemini/server";
+import { FieldValue } from "firebase-admin/firestore";
+import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 
 export const runtime = "nodejs";
 
@@ -106,49 +108,107 @@ function getErrorStatus(error: unknown): number | null {
   return null;
 }
 
+function countWords(value: string): number {
+  return value.trim().split(/\s+/u).filter(Boolean).length;
+}
+
+function vietnamDateKey(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const part = (type: string) => parts.find(item => item.type === type)?.value || "00";
+  return part("year") + "-" + part("month") + "-" + part("day");
+}
+
 export async function POST(request: Request) {
   try {
+    if (!hasAdminCredentials) {
+      return NextResponse.json({ message: "Máy chủ chưa cấu hình xác thực cho Trợ lý AI." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    }
+    const authorization = request.headers.get("authorization") || "";
+    const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+    if (!token) return NextResponse.json({ message: "Vui lòng đăng nhập để sử dụng Trợ lý AI." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+
     const rawBody = await request.text();
     if (Buffer.byteLength(rawBody, "utf8") > 32_768) {
       return NextResponse.json({ message: "Nội dung hội thoại vượt quá giới hạn cho phép." }, { status: 413 });
     }
-
     let body: { message?: unknown; history?: unknown; locale?: unknown };
     try {
       const parsed: unknown = JSON.parse(rawBody);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("Invalid JSON");
-      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid JSON");
       body = parsed as { message?: unknown; history?: unknown; locale?: unknown };
     } catch {
       return NextResponse.json({ message: "Yêu cầu gửi lên không hợp lệ." }, { status: 400 });
     }
 
     const message = typeof body.message === "string" ? body.message.trim() : "";
-    if (!message) {
-      return NextResponse.json({ message: "Vui lòng nhập nội dung câu hỏi." }, { status: 400 });
+    if (!message) return NextResponse.json({ message: "Vui lòng nhập nội dung câu hỏi." }, { status: 400 });
+    if (countWords(message) > 750) {
+      return NextResponse.json({ message: "Mỗi câu hỏi được tối đa 750 từ." }, { status: 400 });
     }
-    if (message.length > 2000) {
-      return NextResponse.json({ message: "Câu hỏi tối đa 2000 ký tự." }, { status: 400 });
+    if (message.length > 10_000) {
+      return NextResponse.json({ message: "Câu hỏi vượt quá giới hạn ký tự cho phép." }, { status: 400 });
     }
 
+    const auth = adminAuth();
+    const decoded = await auth.verifyIdToken(token, true);
+    if (decoded.email_verified !== true) {
+      return NextResponse.json({ message: "Vui lòng xác minh email trước khi sử dụng Trợ lý AI." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+    const account = await auth.getUser(decoded.uid);
+    if (account.disabled) {
+      return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const db = adminDb();
+    const [profile, privateProfile] = await Promise.all([
+      db.collection("users").doc(decoded.uid).get(),
+      db.collection("privateUsers").doc(decoded.uid).get(),
+    ]);
+    if (
+      !profile.exists || profile.get("status") !== "active" ||
+      !privateProfile.exists || privateProfile.get("verificationStatus") !== "verified" ||
+      !privateProfile.get("termsAcceptedAt") || typeof privateProfile.get("studentId") !== "string"
+    ) {
+      return NextResponse.json({ message: "Tài khoản chưa hoàn tất xác minh thành viên hoặc đang bị khóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dateKey = vietnamDateKey();
     const ai = getGeminiClient();
     if (!ai) {
-      return NextResponse.json(
-        { message: "Trợ lý AI chưa sẵn sàng vì GEMINI_API_KEY chưa được cấu hình trên máy chủ." },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
-      );
+      return NextResponse.json({ message: "Trợ lý AI chưa sẵn sàng vì GEMINI_API_KEY chưa được cấu hình trên máy chủ." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    }
+    const quotaRef = db.collection("aiChatUsage").doc(decoded.uid + "_" + dateKey);
+    const usage = await db.runTransaction(async transaction => {
+      const snapshot = await transaction.get(quotaRef);
+      const used = Number(snapshot.data()?.count ?? 0);
+      if (!Number.isInteger(used) || used < 0) throw new Error("Invalid AI quota state");
+      if (used >= 3) return { allowed: false, used };
+      const nextUsed = used + 1;
+      transaction.set(quotaRef, {
+        uid: decoded.uid,
+        date: dateKey,
+        count: nextUsed,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      return { allowed: true, used: nextUsed };
+    });
+    if (!usage.allowed) {
+      return NextResponse.json({ message: "Bạn đã sử dụng hết 3 lượt hỏi AI hôm nay. Hãy quay lại vào ngày mai.", usage: { used: usage.used, limit: 3, remaining: 0 } }, { status: 429, headers: { "Cache-Control": "no-store" } });
     }
 
     const history = normalizeHistory(body.history);
     const localeHint = body.locale === "en" ? "\n\nƯu tiên trả lời bằng tiếng Anh nếu người dùng dùng giao diện tiếng Anh và câu hỏi viết bằng tiếng Anh." : "";
-
     const callModel = async () => {
       const chat = ai.chats.create({
         model: "gemini-4-hydrogen",
         history,
         config: {
-          systemInstruction: `${SYSTEM_INSTRUCTION}${localeHint}`,
+          systemInstruction: SYSTEM_INSTRUCTION + localeHint,
           tools: [{ googleSearch: {} }],
         },
       });
@@ -160,55 +220,32 @@ export async function POST(request: Request) {
       response = await callModel();
     } catch (firstError) {
       const status = getErrorStatus(firstError);
-      if (status !== null && status >= 400 && status < 500) {
-        throw firstError;
-      }
+      if (status !== null && status >= 400 && status < 500) throw firstError;
       await sleep(400);
       response = await callModel();
     }
-
     const reply = (response.text ?? "").trim();
     if (!reply) {
-      return NextResponse.json(
-        { message: "Trợ lý AI chưa thể tạo câu trả lời cho yêu cầu này. Hãy thử diễn đạt lại." },
-        { status: 502, headers: { "Cache-Control": "no-store" } },
-      );
+      return NextResponse.json({ message: "Trợ lý AI chưa thể tạo câu trả lời cho yêu cầu này. Hãy thử diễn đạt lại." }, { status: 502, headers: { "Cache-Control": "no-store" } });
     }
-
-    const sources = extractGroundingSources(
-      response.candidates?.[0]?.groundingMetadata?.groundingChunks,
-    );
-
+    const sources = extractGroundingSources(response.candidates?.[0]?.groundingMetadata?.groundingChunks);
     return NextResponse.json(
-      { reply, sources },
+      { reply, sources, usage: { used: usage.used, limit: 3, remaining: Math.max(0, 3 - usage.used) } },
       { status: 200, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
     const status = getErrorStatus(error);
     const rawMsg = error instanceof Error ? error.message : String(error);
-
-    if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED|API key not valid/i.test(rawMsg)) {
-      return NextResponse.json(
-        { message: "API key Gemini không hợp lệ hoặc chưa được cấp quyền. Hãy kiểm tra trong Settings > Secrets." },
-        { status: 502, headers: { "Cache-Control": "no-store" } },
-      );
-    }
+    if (status === 401) return NextResponse.json({ message: "Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại." }, { status: 401, headers: { "Cache-Control": "no-store" } });
     if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {
-      return NextResponse.json(
-        { message: "Trợ lý AI đang vượt quá giới hạn lượt gọi. Vui lòng thử lại sau ít phút." },
-        { status: 429, headers: { "Cache-Control": "no-store" } },
-      );
+      return NextResponse.json({ message: "Trợ lý AI đang vượt quá giới hạn lượt gọi. Vui lòng thử lại sau ít phút." }, { status: 429, headers: { "Cache-Control": "no-store" } });
     }
     if (status === 404 || /NOT_FOUND/i.test(rawMsg)) {
-      return NextResponse.json(
-        { message: "Mô hình AI được cấu hình hiện không khả dụng." },
-        { status: 502, headers: { "Cache-Control": "no-store" } },
-      );
+      return NextResponse.json({ message: "Mô hình AI được cấu hình hiện không khả dụng." }, { status: 502, headers: { "Cache-Control": "no-store" } });
     }
-
-    return NextResponse.json(
-      { message: `Không thể kết nối tới trợ lý AI lúc này.${status ? ` (HTTP ${status})` : ""}` },
-      { status: 502, headers: { "Cache-Control": "no-store" } },
-    );
+    if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED|API key not valid/i.test(rawMsg)) {
+      return NextResponse.json({ message: "API key Gemini không hợp lệ hoặc chưa được cấp quyền. Hãy kiểm tra cấu hình máy chủ." }, { status: 502, headers: { "Cache-Control": "no-store" } });
+    }
+    return NextResponse.json({ message: "Không thể kết nối tới trợ lý AI lúc này." + (status ? " (HTTP " + status + ")" : "") }, { status: 502, headers: { "Cache-Control": "no-store" } });
   }
 }

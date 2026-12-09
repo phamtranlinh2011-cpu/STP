@@ -7,11 +7,14 @@ import {
   signInWithEmailAndPassword,
   signInWithCustomToken,
   signInWithPopup,
+  getAdditionalUserInfo,
+  deleteUser,
   sendEmailVerification,
   signOut,
 } from "firebase/auth";
 import { ArrowLeft, Eye, EyeOff, LockKeyhole } from "lucide-react";
-import { auth, googleProvider } from "@/lib/firebase/client";
+import { auth, db, googleProvider } from "@/lib/firebase/client";
+import { doc, getDoc } from "firebase/firestore";
 import { Brand } from "@/components/brand";
 
 export default function LoginPage() {
@@ -53,6 +56,31 @@ export default function LoginPage() {
         setError("Email chưa được xác minh. STP đã gửi lại email xác minh cho bạn.");
         return;
       }
+      if (!db) {
+        await signOut(auth);
+        setError("Không thể kiểm tra hồ sơ thành viên. Vui lòng thử lại sau.");
+        return;
+      }
+      try {
+        const idToken = await credential.user.getIdToken();
+        await fetch("/api/account/sync", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${idToken}` },
+          cache: "no-store",
+        });
+        const profileSnap = await getDoc(doc(db, "users", credential.user.uid));
+        if (!profileSnap.exists() || profileSnap.data().status !== "active") {
+          await signOut(auth);
+          setError(profileSnap.exists() && profileSnap.data().status === "suspended"
+            ? "Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên."
+            : "Tài khoản chưa hoàn tất đăng ký hoặc chưa được kích hoạt. Vui lòng liên hệ quản trị viên.");
+          return;
+        }
+      } catch {
+        await signOut(auth);
+        setError("Không thể xác minh trạng thái tài khoản. Hãy kiểm tra kết nối và thử lại.");
+        return;
+      }
       const tokenResult = await credential.user.getIdTokenResult(true);
       router.push(tokenResult.claims.mustChangePassword === true ? "/settings?forcePasswordChange=1" : "/");
     } catch (caught) {
@@ -81,6 +109,31 @@ export default function LoginPage() {
     setBusy(true);
     try {
       const credential = await signInWithPopup(auth, googleProvider);
+      const isNewGoogleAccount = getAdditionalUserInfo(credential)?.isNewUser === true;
+      const idToken = await credential.user.getIdToken();
+      await fetch("/api/account/sync", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + idToken },
+        cache: "no-store",
+      });
+      let hasActiveProfile = false;
+      if (db) {
+        try {
+          const profile = await getDoc(doc(db, "users", credential.user.uid));
+          hasActiveProfile = profile.exists() && profile.data().status === "active";
+        } catch {
+          hasActiveProfile = false;
+        }
+      }
+      if (!hasActiveProfile) {
+        if (isNewGoogleAccount) {
+          try { await deleteUser(credential.user); } catch { await signOut(auth); }
+        } else {
+          await signOut(auth);
+        }
+        setError("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.");
+        return;
+      }
       const tokenResult = await credential.user.getIdTokenResult(true);
       router.push(tokenResult.claims.mustChangePassword === true ? "/settings?forcePasswordChange=1" : "/");
     } catch (caught) {

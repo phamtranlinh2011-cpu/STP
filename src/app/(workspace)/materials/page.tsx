@@ -29,6 +29,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
+import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
@@ -106,6 +107,11 @@ export default function MaterialsPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const isAdmin = userRole === "admin" || userRole === "super_admin";
+
+  useEffect(() => {
+    const initialQuery = new URLSearchParams(window.location.search).get("q");
+    if (initialQuery) setSearch(initialQuery);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -463,7 +469,7 @@ export default function MaterialsPage() {
           {filtered.map((item) => {
             const safeUrl = safeExternalUrl(item.sourceUrl);
             return (
-              <article className="card item-card" key={item.id}>
+              <article className="card item-card" key={item.id} id={item.id}>
                 <div className="item-meta">
                   <span className="badge badge-blue">{item.category}</span>
                   <span className="badge badge-green">Đã duyệt</span>
@@ -479,17 +485,14 @@ export default function MaterialsPage() {
                     {formatDate(item.createdAt)}
                   </span>
                 </div>
-                {safeUrl && (
-                  <a
-                    href={safeUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-link"
-                    style={{ display: "inline-block", marginTop: 14 }}
-                  >
-                    Mở tài liệu <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
-                  </a>
-                )}
+                <div className="toolbar" style={{ marginTop: 14 }}>
+                  <BookmarkButton itemId={item.id} itemType="material" title={item.title} path="/materials" category={item.category} />
+                  {safeUrl && (
+                    <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
+                      Mở tài liệu <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
+                    </a>
+                  )}
+                </div>
               </article>
             );
           })}

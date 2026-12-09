@@ -1,66 +1,90 @@
-# STP — Báo cáo rà soát source
+# STP — Báo cáo cập nhật source và rà soát
 
-Ngày rà soát: 08/12/2026
+Ngày rà soát: 09/12/2026  
+Nguồn: `STP-main.zip` trong Thư viện, bản tải lên gần nhất trong các tệp STP được tìm thấy.  
+Phạm vi: sửa source cục bộ, rà soát tĩnh và đóng gói; chưa triển khai lên GitHub/Vercel.
 
-## Đã dọn dẹp
+## 1. Các sửa đổi đã thực hiện
 
-- Xóa tiện ích tự tạo/push repository: source hiện chỉ giữ các tệp cần cho phát triển và triển khai thủ công.
-- Xóa `tsconfig.tsbuildinfo`: đây là cache TypeScript được tạo tự động, không cần đưa lên GitHub.
-- Giữ `README-VI.md`, `README.md`, `TERMS.md`, `PRIVACY.md` và các tài liệu trong `docs/` vì chúng phục vụ cài đặt, chính sách và tích hợp DRL.
-- Giữ `.github/workflows/ci.yml` và `scripts/audit-source.mjs` để GitHub Actions có thể kiểm tra source sau khi push.
+### Bảo mật tài khoản và API
 
-## Các lỗi/điểm yếu đã xử lý trong lần rà soát này
+- Chuyển đăng ký thành viên sang Firebase Admin phía máy chủ; không còn fallback cho phép trình duyệt tự tạo hồ sơ/member ID/claim.
+- Yêu cầu biểu mẫu đăng ký đầy đủ, đồng ý điều khoản, Gmail, username, mã sinh viên và mật khẩu đúng định dạng; giữ claim duy nhất cho Gmail đã chuẩn hóa, username và mã sinh viên.
+- Thêm giới hạn đăng ký theo IP (5 lần/15 phút, khóa IP được HMAC trước khi ghi Firestore); bỏ checkbox `notBot` phía client vì không phải biện pháp chống bot có thẩm quyền.
+- Sửa đồng bộ tài khoản để chỉ kích hoạt tài khoản `pending_email`/`active` đã có hồ sơ hợp lệ; không thể tự chuyển `suspended` về `active`.
+- Đồng bộ trạng thái email đã xác minh vào `users`, `privateUsers` và hồ sơ công khai tương ứng.
+- Thêm nhánh đồng bộ riêng cho Super Admin được bootstrap qua tài liệu `admins/{uid}` và loại tài khoản `administrator`; nhánh này không nới điều kiện cho tài khoản thành viên.
+- Đăng nhập Google chỉ được tiếp tục với tài khoản đã có hồ sơ STP hợp lệ; không tự tạo hồ sơ thành viên từ tên/email Google.
+- Kiểm tra trạng thái tài khoản và quyền trước các API đăng nhập/quản trị.
+- AI Chat xác thực Firebase ID token, email đã xác minh, tài khoản active và hồ sơ thành viên hợp lệ; giới hạn tối đa 750 từ/lượt và 3 lượt/ngày theo UID, ngày Việt Nam. Giới hạn được kiểm tra lại tại máy chủ, không dựa riêng vào UI.
+- Xóa email Super Admin hard-code khỏi source và chuyển kiểm tra quyền sang `admins/{uid}`; chặn quyền quản trị khi token yêu cầu đổi mật khẩu.
+- Siết Firestore Rules: không cho client tự tạo `users`, `publicProfiles`, claims hoặc tăng counter Member ID; kiểm tra trạng thái active, terms, nội dung Forum, bình luận, DRL, thông báo, report, bookmark, follow và reaction.
+- Thêm API server-side cho audit log, quản lý trạng thái thành viên, danh sách thành viên và metrics; phân quyền Super Admin ở backend.
 
-- Đổi endpoint đăng nhập username từ chỉ dành cho admin sang hỗ trợ mọi tài khoản STP có username claim; thành viên có thể đăng nhập bằng Gmail hoặc username.
-- Sửa luồng hoàn tất đổi mật khẩu admin: Firebase Admin `UserMetadata` không cung cấp `passwordUpdatedAt`; endpoint mới đọc timestamp có thẩm quyền từ Firebase Auth `accounts:lookup` và so sánh với thời điểm bootstrap `mustChangePasswordAt` để không thể bỏ qua bằng cách đăng nhập lại mật khẩu tạm.
-- Đồng bộ trạng thái xác minh email ở cả `users` và `privateUsers`.
-- Siết Firestore Rules để tên người đăng bài/bình luận phải khớp hồ sơ của chính tài khoản, bình luận chỉ được tạo/đọc trên bài viết đã xuất bản, và dữ liệu bài viết/bình luận được kiểm tra kiểu/độ dài khi cập nhật.
-- Reset theme/ngôn ngữ về mặc định khi đăng xuất hoặc chuyển tài khoản, tránh giữ tùy chọn của tài khoản trước.
-- Giới hạn đăng ký theo Gmail `@gmail.com` ở backend và giao diện; chuẩn hóa alias Gmail (dấu chấm và phần `+tag`) trước khi tạo claim duy nhất để tránh đăng ký lặp cùng hộp thư.
-- Bỏ import không sử dụng trong trang Admin.
-- Bootstrap admin không tự đặt lại mật khẩu khi chạy lần thứ hai; tránh vô tình khóa lại tài khoản quản trị đã hoạt động.
+### Chức năng cộng đồng và quản trị
 
-## Kết quả kiểm tra tĩnh
+- Forum: tạo/xem bài, chỉnh sửa/xóa bài của chính mình, bình luận, reaction, lưu bài và báo cáo bài viết.
+- Hồ sơ: thêm theo dõi thành viên và cập nhật hồ sơ công khai.
+- Mục đã lưu: thêm trang danh sách bookmark, bỏ lưu nội dung.
+- Notifications: đọc thông báo của tài khoản, đánh dấu từng thông báo hoặc tất cả là đã đọc.
+- Global Search: tìm trên các nội dung đã xuất bản gần đây thuộc News, Opportunities, Tools, Materials và Forum.
+- Ranking: xếp hạng đóng góp cộng đồng từ bài Forum và tài liệu được duyệt; có ghi chú đây không phải điểm rèn luyện chính thức của TDTU.
+- Recommendations: gợi ý theo danh mục nội dung đã lưu; đây là hệ thống theo luật đơn giản, không phải mô hình ML/AI.
+- Admin: thêm trang hàng đợi báo cáo, audit log, quản lý tin tức/thông báo, danh sách và khóa/mở khóa tài khoản bằng Super Admin, cùng metrics cơ bản.
+- Thêm endpoint `/api/health`.
 
-- Các tệp TypeScript/TSX đã được parse bằng TypeScript compiler API, không phát hiện lỗi cú pháp.
-- Các import nội bộ `@/` và relative import đã được kiểm tra theo đường dẫn source.
-- Chạy lại `node scripts/audit-source.mjs` với TypeScript compiler có sẵn: đạt, 35 tệp TS/TSX được parse, không phát hiện import nội bộ bị thiếu. Kiểm tra này không thay thế ESLint cho cảnh báo import không sử dụng.
-- Các file JSON cấu hình chính đã được parse.
-- `scripts/bootstrap-admin.mjs` và các script Node đã được kiểm tra cú pháp.
-- Không đóng gói `.env.local`, `node_modules`, `.next`, cache TypeScript hoặc Service Account JSON.
+### Vận hành và dọn source
 
-## Chưa thể xác nhận
+- Thêm script backup Firestore và khôi phục dạng merge có xác nhận rõ; restore không tự xóa các document đang tồn tại.
+- Thêm `.gitignore` cho secrets, dependencies, build output, cache và backup dữ liệu.
+- Xóa tệp `admin.ts` gốc không còn được import (đã có `src/lib/firebase/admin.ts` là module đang sử dụng), xóa TypeScript build cache và script vá tạm.
+- Xóa tài liệu tích hợp chống bot cũ; mã giao diện/backend hiện không còn phụ thuộc tích hợp này.
+- Cập nhật README, hướng dẫn triển khai, hướng dẫn bảo mật và báo cáo rà soát.
+- Thêm GitHub Actions workflow để chạy cài dependencies, typecheck, lint và build trên push/PR vào `main`.
 
-- `npm install` bị timeout trong môi trường kiểm tra, nên chưa cài được dependencies. Vì vậy chưa chạy được `npm run typecheck`, `npm run lint`, `npm run build` hoặc bộ test Firebase Emulator. Không thể khẳng định hiện không còn lỗi compile/runtime. Dự án cũng chưa có `package-lock.json`, do đó phiên bản dependency cài mới có thể thay đổi trong phạm vi semver.
-- Chưa có Firebase project của người dùng để kiểm thử Auth, Firestore, Storage, Turnstile, admin bootstrap hoặc các Rules với dữ liệu thật.
-- Chưa triển khai lên Vercel nên chưa kiểm thử production deployment.
+## 2. Kết quả kiểm tra thực tế trong môi trường này
 
-## Tính năng hiện có và giới hạn
+| Kiểm tra | Kết quả |
+|---|---|
+| Giải nén ZIP nguồn | Thành công |
+| TypeScript/TSX parse bằng TypeScript compiler API | 59 tệp, không có lỗi parse |
+| TypeScript transpile syntax | 59 tệp, 0 lỗi cú pháp |
+| Kiểm tra import nội bộ và dependency khai báo | Đạt |
+| Parse JSON (`package.json`, `tsconfig.json`, `firebase.json`, `firestore.indexes.json`) | Đạt |
+| `node --check` các script `.mjs` | Đạt |
+| Rà soát tích hợp chống bot cũ | Không còn mã hoặc tài liệu cấu hình cũ trong source/docs |
+| `tsc --noEmit` | Không thể kết luận: môi trường không có `node_modules`, thiếu Next/React/Firebase và type definitions |
+| ESLint | Chưa chạy: ESLint/dependencies chưa được cài |
+| Next production build | Chưa chạy: dependencies chưa được cài |
+| Firebase Rules Emulator tests | Chưa chạy: Firebase CLI/emulator và bộ test Rules chưa có trong môi trường |
+| Kiểm thử tích hợp Firebase/Auth/Storage và production Vercel | Chưa chạy |
 
-- Có giao diện Home, ĐRL, Forum, News, Kiếm tiền, Profile, Settings, Notifications, Admin, About, Terms, Privacy và trang lỗi.
-- Đăng ký/đăng nhập Firebase; Gmail, username và mã sinh viên được khóa duy nhất bằng HMAC claims trong Firestore; đăng ký có Turnstile server-side và email verification.
-- Đăng nhập username hỗ trợ thành viên và admin; admin bootstrap yêu cầu Gmail thật, Service Account và bí mật HMAC ổn định.
-- Forum hiện hỗ trợ tạo và liệt kê bài viết. Chưa có luồng bình luận, reaction, báo cáo và kiểm duyệt giao diện.
-- News và Opportunities chỉ đọc dữ liệu đã xuất bản; chưa có CMS/CRUD cho biên tập viên/admin.
-- Admin Dashboard hiện là màn hình khung và kiểm tra role, chưa có các công cụ quản lý thành viên/nội dung.
-- Notifications hiện là empty state; chưa có luồng tạo, phân phối và đánh dấu đã đọc.
-- Profile hiện chủ yếu hiển thị; chưa có form sửa hồ sơ/avatar.
-- Chưa có upload UI dùng Cloud Storage.
-- Chuyển ngôn ngữ hiện dịch các thành phần chung; nhiều nội dung riêng từng trang vẫn là tiếng Việt.
-- DRL endpoint cố ý trả HTTP 501 cho đến khi có phương thức API/SSO/export được TDTU cho phép.
-- Kiểm tra họ tên/mã sinh viên mới xác minh định dạng và trùng lặp; chưa chứng minh danh tính sinh viên. Cần nguồn xác minh được trường cho phép hoặc quy trình admin duyệt.
+Lý do không cài được dependencies: lệnh cài qua npm đã hết thời gian chờ và môi trường không phân giải được `registry.npmjs.org`. Kết quả parse/transpile không thay thế cho kiểm tra type đầy đủ, lint, build hoặc kiểm thử runtime.
 
-## Việc cần làm trước production
+## 3. Tính năng có thật và giới hạn còn lại
 
-1. Cài dependencies và chạy `npm run audit:source`, `npm run typecheck`, `npm run lint`, `npm run build`.
-2. Chạy Firebase Emulator Rules tests; hiện dự án chưa có bộ test Rules tự động.
-3. Cấu hình Firebase Auth, Firestore, Storage, Turnstile, Service Account và các biến môi trường trên Vercel.
-4. Tạo admin bằng `npm run admin:bootstrap`, xác minh Gmail và đổi mật khẩu tạm. Không commit mật khẩu hoặc Service Account.
-5. Hoàn thiện Admin CMS, Forum comments/reactions/moderation, notifications, profile editing và toàn bộ bản dịch English.
-6. Chỉ tích hợp quét DRL sau khi phương thức truy cập được TDTU cho phép.
-7. Bổ sung liên hệ chính sách, thời hạn lưu trữ dữ liệu, backups, monitoring và budget alerts.
-8. Tạo `package-lock.json` bằng `npm install` trên máy phát triển/CI ổn định rồi commit cùng source để cố định dependency.
+- **DRL tự động:** chưa tích hợp. `/api/drl/scan` vẫn trả HTTP 501 cho đến khi có API/SSO/export do TDTU cho phép. Điểm nhập thủ công không phải dữ liệu chính thức.
+- **Global Search:** hiện tìm tối đa 40 bản ghi mới nhất mỗi nhóm, không quét toàn bộ lịch sử.
+- **Recommendation:** hiện dựa vào danh mục bookmark, chưa phải AI/ML.
+- **Ranking:** điểm đóng góp STP, không phải điểm DRL/TDTU.
+- **Monitoring:** health/config và số lượng collection; chưa có APM, tracing, cảnh báo uptime hoặc ngân sách.
+- **VI/EN:** các trang chính có phần dịch, nhưng chưa bảo đảm toàn bộ câu chữ/metadata/empty state đều dịch đồng nhất.
+- **RBAC:** quyền Admin/Super Admin đã được kiểm tra phía server/Rules; chưa có ma trận quyền chi tiết tự cấu hình theo từng hành động.
+- **Storage:** Storage Rules chưa kiểm tra được trạng thái Firestore `suspended` cho mọi token Storage đã phát hành. Cần thu hồi phiên, kiểm tra quy tắc Storage và chính sách đường dẫn khi khóa tài khoản.
+- **Xác minh sinh viên:** biểu mẫu kiểm tra định dạng và trùng lặp; chưa chứng minh danh tính thật. Cần nguồn được TDTU cho phép hoặc quy trình duyệt thủ công.
+- **Backup:** script yêu cầu Firebase Admin credentials và phải được chạy định kỳ ở môi trường tin cậy; tệp backup chứa dữ liệu cá nhân, cần mã hóa và lưu riêng.
+- **Firestore Rules tests:** chưa có bộ test tự động hoàn chỉnh chạy được trong gói source này.
 
-## Cập nhật rà soát cuối ngày 08/12/2026
+## 4. Các bước bắt buộc trước khi production
 
-Xem `docs/FINAL-AUDIT-2026-12-08.md` để biết các sửa lỗi bổ sung, kiểm tra đã chạy và giới hạn xác minh. Lần rà soát cuối đã sửa race khi Firebase khôi phục phiên Admin, tránh đồng bộ hồ sơ lặp lại ở mọi lần refresh token, đồng bộ Node 22 giữa CI và cấu hình dự án, sửa logo SVG và mở rộng kiểm tra relative imports. `npm run typecheck`, `npm run lint`, `npm run build` và các kiểm thử Firebase thật vẫn chưa thể xác nhận trong môi trường này; bản phát hành hiện chưa có `package-lock.json`.
+1. Trên môi trường có mạng, dùng Node.js 22 và Bun để chạy `bun install --frozen-lockfile`, `bun run typecheck`, `bun run lint`, `bun run build`.
+2. Bổ sung/chạy Firebase Emulator Rules tests và sửa mọi lỗi thực tế từ emulator.
+3. Kiểm tra cấu hình Firebase Web, Admin service account, HMAC secret, Gemini key, Auth authorized domains, Firestore database ID, indexes và Storage Rules.
+4. Kiểm tra register, email verification, Google login cho tài khoản đã có hồ sơ, login username, khóa tài khoản, quota AI 3 lượt/ngày và giới hạn 750 từ.
+5. Thử backup/restore trên Firebase project staging; không thử restore trực tiếp trên production.
+6. Xác minh UI trên desktop/tablet/mobile và kiểm tra đầy đủ bản dịch tiếng Anh.
+7. Chỉ triển khai khi GitHub Actions xanh và đã kiểm tra cấu hình/bảo mật production.
+
+## 5. Trạng thái bàn giao
+
+Bản ZIP bàn giao là source đã được sửa và rà soát tĩnh. Không có `.env.local`, Firebase service account, `node_modules`, `.next`, cache build hay bản backup dữ liệu trong ZIP. Chưa có commit/push GitHub hoặc deploy Vercel từ môi trường này. Không xem bản bàn giao là đã được nghiệm thu production cho đến khi hoàn thành các bước tại mục 4.

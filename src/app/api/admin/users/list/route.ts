@@ -1,0 +1,40 @@
+import { NextResponse } from "next/server";
+import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+
+export const runtime = "nodejs";
+
+export async function GET(request: Request) {
+  if (!hasAdminCredentials) return NextResponse.json({ message: "Admin service is not configured." }, { status: 503 });
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  if (!token) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+  try {
+    const decoded = await adminAuth().verifyIdToken(token, true);
+    if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+    const db = adminDb();
+    const [adminSnap, actorSnap] = await Promise.all([
+      db.collection("admins").doc(decoded.uid).get(),
+      db.collection("users").doc(decoded.uid).get(),
+    ]);
+    if (!adminSnap.exists || adminSnap.get("role") !== "super_admin" || actorSnap.get("status") !== "active") {
+      return NextResponse.json({ message: "Only an active super administrator can list members." }, { status: 403 });
+    }
+    const usersSnap = await db.collection("users").orderBy("createdAt", "desc").limit(200).get();
+    const users = await Promise.all(usersSnap.docs.map(async (user) => {
+      const data = user.data();
+      const privateSnap = await db.collection("privateUsers").doc(user.id).get();
+      return {
+        uid: user.id,
+        email: typeof privateSnap.get("email") === "string" ? privateSnap.get("email") : "",
+        fullName: typeof data.fullName === "string" ? data.fullName : "",
+        username: typeof data.username === "string" ? data.username : "",
+        memberId: typeof data.memberId === "string" ? data.memberId : "",
+        status: typeof data.status === "string" ? data.status : "unknown",
+        createdAt: data.createdAt && typeof data.createdAt.toDate === "function" ? data.createdAt.toDate().toISOString() : null,
+      };
+    }));
+    return NextResponse.json({ users }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return NextResponse.json({ message: "Unable to load member accounts." }, { status: 400 });
+  }
+}

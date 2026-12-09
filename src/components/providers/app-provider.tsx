@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { onIdTokenChanged, type User } from "firebase/auth";
-import { doc, getDoc, runTransaction, serverTimestamp, updateDoc } from "firebase/firestore";
+import { doc, getDoc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { MotionConfig } from "motion/react";
 import { auth, db, isFirebaseConfigured } from "@/lib/firebase/client";
 import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
@@ -45,20 +45,6 @@ type AppContextValue = {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function deriveUsername(user: User): string {
-  const rawBase = (user.email?.split("@")[0] || user.displayName || `user_${user.uid.slice(0, 8)}`)
-    .toLowerCase()
-    .replace(/[^a-z0-9_.]/g, "");
-  if (rawBase.length >= 3) {
-    return rawBase.slice(0, 20);
-  }
-  return `stp_${user.uid.slice(0, 8).toLowerCase()}`;
-}
-
-function deriveFullName(user: User): string {
-  const candidate = (user.displayName || user.email?.split("@")[0] || "STP Member").trim().replace(/\s+/g, " ");
-  return candidate.slice(0, 60) || "STP Member";
-}
 
 function normalizePreferences(raw: unknown): UserPreferences {
   const prefs = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -113,12 +99,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         const tokenResult = await current.getIdTokenResult();
         if (generation !== authEventGeneration.current) return;
-        let resolvedRole = current.emailVerified && typeof tokenResult.claims.role === "string"
+        const canUsePrivilegedRole = tokenResult.claims.mustChangePassword !== true;
+        let resolvedRole = canUsePrivilegedRole && current.emailVerified && typeof tokenResult.claims.role === "string"
           ? tokenResult.claims.role
           : null;
-        if (!resolvedRole && current.emailVerified && current.email?.toLowerCase() === "deffqsqw@gmail.com") {
-          resolvedRole = "super_admin";
-        }
         setUserRole(resolvedRole);
         setMustChangePassword(tokenResult.claims.mustChangePassword === true);
 
@@ -156,114 +140,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : null;
 
           if (!snap.exists() || !existingMemberId) {
-            let assignedId: string | null = null;
-            try {
-              assignedId = await runTransaction(firestore, async transaction => {
-                const userRef = doc(firestore, "users", current.uid);
-                const counterRef = doc(firestore, "counters", "memberId");
-                const pendingRef = doc(firestore, "pendingRegistrations", current.uid);
-                const [freshUserSnap, counterSnap, pendingSnap] = await Promise.all([
-                  transaction.get(userRef),
-                  transaction.get(counterRef),
-                  transaction.get(pendingRef),
-                ]);
-
-                const freshMemberId = freshUserSnap.exists() ? freshUserSnap.data()?.memberId : null;
-                if (typeof freshMemberId === "string" && /^[0-9]{6}$/.test(freshMemberId)) {
-                  if (pendingSnap.exists()) {
-                    transaction.delete(pendingRef);
-                  }
-                  return freshMemberId;
-                }
-
-                const pendingData = pendingSnap.exists() ? pendingSnap.data() : null;
-                const nextNum = counterSnap.exists() ? Number(counterSnap.data()?.current || 0) + 1 : 1;
-                if (!Number.isInteger(nextNum) || nextNum < 1 || nextNum > 999999) {
-                  throw new Error("Đã đạt giới hạn mã thành viên.");
-                }
-                const paddedId = String(nextNum).padStart(6, "0");
-                const fullName =
-                  freshUserSnap.exists() && typeof freshUserSnap.data()?.fullName === "string"
-                    ? freshUserSnap.data()!.fullName.slice(0, 60)
-                    : typeof pendingData?.fullName === "string"
-                      ? pendingData.fullName.slice(0, 60)
-                      : deriveFullName(current);
-                const username =
-                  freshUserSnap.exists() && typeof freshUserSnap.data()?.username === "string"
-                    ? freshUserSnap.data()!.username
-                    : typeof pendingData?.username === "string"
-                      ? pendingData.username
-                      : deriveUsername(current);
-                const studentIdMasked =
-                  typeof pendingData?.studentIdMasked === "string"
-                    ? pendingData.studentIdMasked.slice(0, 20)
-                    : null;
-                const bio =
-                  freshUserSnap.exists() && typeof freshUserSnap.data()?.bio === "string"
-                    ? freshUserSnap.data()!.bio.slice(0, 500)
-                    : "";
-                const userPrefs = freshUserSnap.exists()
-                  ? normalizePreferences(freshUserSnap.data()?.preferences)
-                  : DEFAULT_PREFERENCES;
-
-                transaction.set(counterRef, {
-                  current: nextNum,
-                  lastMemberId: paddedId,
-                  updatedAt: serverTimestamp(),
-                });
-
-                transaction.set(doc(firestore, "publicProfiles", paddedId), {
-                  memberId: paddedId,
-                  uid: current.uid,
-                  fullName,
-                  username,
-                  bio,
-                  role: resolvedRole === "admin" || resolvedRole === "super_admin" ? resolvedRole : "member",
-                  emailVerified: true,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-
-                if (!freshUserSnap.exists()) {
-                  transaction.set(userRef, {
-                    memberId: paddedId,
-                    fullName,
-                    username,
-                    ...(studentIdMasked ? { studentIdMasked } : {}),
-                    role: "member",
-                    status: "active",
-                    bio,
-                    createdAt: serverTimestamp(),
-                    emailVerifiedAt: serverTimestamp(),
-                    preferences: userPrefs,
-                  });
-                } else {
-                  transaction.update(userRef, {
-                    memberId: paddedId,
-                    updatedAt: serverTimestamp(),
-                  });
-                }
-
-                if (pendingSnap.exists()) {
-                  transaction.delete(pendingRef);
-                }
-
-                return paddedId;
-              });
-            } catch (error) {
-              handleFirestoreError(error, OperationType.WRITE, userPath);
-            }
-            if (generation !== authEventGeneration.current) return;
-            setMemberId(assignedId);
-            if (existingData) {
-              applyPreferencesState(normalizePreferences(existingData.preferences));
-            }
+            setMemberId(null);
+            applyPreferencesState(DEFAULT_PREFERENCES);
           } else {
             setMemberId(existingMemberId);
             applyPreferencesState(normalizePreferences(existingData?.preferences));
           }
 
-          if (!resolvedRole) {
+          if (!resolvedRole && canUsePrivilegedRole) {
             try {
               const adminSnap = await getDoc(doc(firestore, "admins", current.uid));
               if (generation === authEventGeneration.current && adminSnap.exists()) {

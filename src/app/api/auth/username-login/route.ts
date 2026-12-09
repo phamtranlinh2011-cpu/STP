@@ -108,6 +108,11 @@ export async function POST(request: Request) {
 
     const uid = claim.get("uid") as string;
     const user = await adminAuth().getUser(uid);
+    const memberProfile = await db.collection("users").doc(uid).get();
+    const memberStatus = memberProfile.get("status");
+    if (!memberProfile.exists || !["pending_email", "active"].includes(String(memberStatus))) {
+      return NextResponse.json({ message: "Username hoặc mật khẩu không chính xác." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
     if (!user.email || user.disabled) {
       return NextResponse.json({ message: "Username hoặc mật khẩu không chính xác." }, { status: 401 });
     }

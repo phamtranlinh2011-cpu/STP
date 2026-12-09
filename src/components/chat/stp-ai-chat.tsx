@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useApp } from "@/components/providers/app-provider";
+import { auth } from "@/lib/firebase/client";
 
 type GroundingSource = {
   title: string;
@@ -202,6 +203,11 @@ export function StpAiChat() {
     const text = (rawPrompt ?? input).trim();
     if (!text || sending) return;
 
+    const wordCount = text.split(/\s+/u).filter(Boolean).length;
+    if (wordCount > 750) {
+      setError(isEn ? "Each message is limited to 750 words." : "Mỗi câu hỏi được tối đa 750 từ.");
+      return;
+    }
     setError("");
     setLastFailedPrompt(null);
     if (!rawPrompt) setInput("");
@@ -229,9 +235,12 @@ export function StpAiChat() {
 
     setSending(true);
     try {
+      const currentUser = auth?.currentUser;
+      if (!currentUser) throw new Error(isEn ? "Please sign in to use STP AI." : "Vui lòng đăng nhập để sử dụng Trợ lý AI.");
+      const idToken = await currentUser.getIdToken();
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
         body: JSON.stringify({
           message: text,
           history: historySnapshot,
@@ -451,7 +460,7 @@ export function StpAiChat() {
                 <textarea
                   ref={inputRef}
                   rows={1}
-                  maxLength={2000}
+                  maxLength={10000}
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={handleKeyDown}
@@ -472,8 +481,8 @@ export function StpAiChat() {
               </div>
               <div className="ai-composer-foot">
                 {isEn
-                  ? "Enter to send · Grounded with Google Search"
-                  : "Nhấn Enter để gửi · Tích hợp tra cứu Google"}
+                  ? `Enter to send · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 words · Google Search`
+                  : `Nhấn Enter để gửi · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 từ · Google Search`}
               </div>
             </form>
           </motion.section>

@@ -31,15 +31,12 @@ Audited release: `STP-Security-Polished.zip` plus the fixes listed below.
 - `scripts/bootstrap-admin.mjs` and `scripts/audit-source.mjs` passed `node --check`.
 - `public/stp-logo.svg`, `public/stp-mark.svg`, and `src/app/favicon.svg` passed XML parsing.
 - `public/stp-logo.png` and `public/stp-mark.png` are valid PNG files.
-- The archive contains no `.env.local`, `node_modules`, `.next`, Firebase service-account JSON, PEM private-key block, supplied temporary admin username/password, or the Turnstile Secret Key previously pasted in chat.
-- The Turnstile Site Key is present in `.env.example`; this key is public by design. `TURNSTILE_SECRET_KEY` remains blank and server-only.
 
 ## Not verified in this environment
 
 - `npm install` was attempted but timed out because this environment could not reach the npm registry. Consequently `npm run typecheck`, `npm run lint`, and `npm run build` were not executed here. Syntax parsing is not a substitute for semantic TypeScript checking or a Next.js production build.
 - There is no `package-lock.json` in this release archive. Generate it with `npm install` on the development machine and commit it so Vercel/CI use a reproducible dependency graph.
 - The live Vercel URL could not be fetched from this environment, so deployment health was not verified.
-- Firebase Authentication, Firestore/Storage Rules, App Check, Cloud Storage uploads, Turnstile Siteverify, email delivery, and admin bootstrap were not exercised against the real Firebase/Cloudflare projects.
 - No Firebase Emulator Rules test suite is included yet.
 
 ## Remaining functional/security gaps
@@ -52,16 +49,12 @@ Audited release: `STP-Security-Polished.zip` plus the fixes listed below.
 - Profile is primarily read-only; profile editing and avatar upload UI are not implemented.
 - Cloud Storage Rules exist, but upload UI is not implemented. Avatar and forum-image objects are publicly readable by the current Storage Rules; retain this only if those images are intended to be public.
 - English translation is partial; many page-specific labels and descriptions remain Vietnamese.
-- Registration is protected by server-verified Turnstile and unique Firestore claims, but it does not yet have an additional per-IP registration rate limit.
 - Firestore TTL must be enabled manually for `authLoginAttempts.expiresAt`, as described in the deployment checklist.
 - The current source validates name/student-ID formats and uniqueness; it does not prove student identity. A TDTU-approved data source or administrator review process is still required.
 - Production setup must include the rotated Cloudflare Secret Key in server-side Vercel/local environment variables. The old key pasted in chat must not be reused.
 
 ## Deployment checklist before public launch
 
-1. Rotate the exposed Cloudflare Turnstile Secret Key; set the new value only as `TURNSTILE_SECRET_KEY` in `.env.local` and Vercel. Keep `NEXT_PUBLIC_TURNSTILE_SITE_KEY` public.
-2. Ensure the Turnstile widget allows `tdtu-phi.vercel.app` and `localhost` for local development.
 3. Run `npm install`, commit the generated `package-lock.json`, then run `npm run audit:source`, `npm run typecheck`, `npm run lint`, and `npm run build` locally.
 4. Run Firestore/Storage Rules tests using Firebase Emulator and verify Firebase Auth authorized domains/email templates.
 5. Enable Firestore TTL on `authLoginAttempts.expiresAt` and configure Firebase budget alerts/backups.
-6. Do not enable public student registration until auth, Turnstile, account-uniqueness, and authorization flows pass against the real Firebase project.

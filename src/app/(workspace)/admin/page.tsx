@@ -2,6 +2,7 @@
 
 import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import Link from "next/link";
 import {
   addDoc,
   collection,
@@ -33,6 +34,7 @@ import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
+import { logAdminAction } from "@/lib/audit-client";
 
 type AdminTab = "materials" | "tools" | "opportunities";
 type MaterialStatus = "pending" | "published" | "rejected" | "archived";
@@ -146,11 +148,8 @@ function AdminPageInner() {
 
       try {
         const token = await user.getIdTokenResult();
-        let nextRole = typeof token.claims.role === "string" ? token.claims.role : undefined;
-        if (!nextRole && user.email?.toLowerCase() === "deffqsqw@gmail.com") {
-          nextRole = "super_admin";
-        }
-        if (!nextRole && db) {
+        let nextRole = token.claims.mustChangePassword === true ? undefined : typeof token.claims.role === "string" ? token.claims.role : undefined;
+        if (!nextRole && token.claims.mustChangePassword !== true && db) {
           try {
             const adminSnap = await getDoc(doc(db, "admins", user.uid));
             const dbRole = adminSnap.data()?.role;
@@ -247,6 +246,7 @@ function AdminPageInner() {
           m.id === item.id ? { ...m, status: nextStatus, ...(note ? { reviewNote: note } : {}) } : m,
         ),
       );
+      await logAdminAction(`material.${nextStatus}`, "material", item.id, `Changed material status: ${item.title}`);
       setMessage(
         nextStatus === "published"
           ? `Đã duyệt và xuất bản "${item.title}".`
@@ -274,6 +274,7 @@ function AdminPageInner() {
       if (colName === "materials") setMaterials((prev) => prev.filter((x) => x.id !== id));
       if (colName === "tools") setTools((prev) => prev.filter((x) => x.id !== id));
       if (colName === "opportunities") setOpportunities((prev) => prev.filter((x) => x.id !== id));
+      await logAdminAction(`${colName}.delete`, colName.slice(0, -1), id, `Deleted ${colName}: ${titleText}`);
       setMessage(`Đã xóa "${titleText}".`);
     } catch (err) {
       setError("Không thể xóa mục này.");
@@ -336,6 +337,7 @@ function AdminPageInner() {
       setToolTitle("");
       setToolUrl("");
       setToolSummary("");
+      await logAdminAction("tool.create", "tool", ref.id, `Created tool: ${cleanTitle}`);
       setMessage(`Đã đăng tool "${cleanTitle}" lên trang Tool.`);
     } catch (err) {
       setError("Không thể tạo tool mới.");
@@ -399,6 +401,7 @@ function AdminPageInner() {
       setOppReward("");
       setOppUrl("");
       setOppSummary("");
+      await logAdminAction("opportunity.create", "opportunity", ref.id, `Created opportunity: ${cleanTitle}`);
       setMessage(`Đã đăng cơ hội "${cleanTitle}" lên trang Kiếm tiền.`);
     } catch (err) {
       setError("Không thể tạo cơ hội mới.");
@@ -460,6 +463,14 @@ function AdminPageInner() {
             </section>
           </div>
 
+          <div className="toolbar" style={{ marginBottom: 18, flexWrap: "wrap" }}>
+            <Link className="btn btn-outline" href="/admin/news">Tin tức</Link>
+            <Link className="btn btn-outline" href="/admin/reports">Báo cáo</Link>
+            <Link className="btn btn-outline" href="/admin/audit">Audit log</Link>
+            <Link className="btn btn-outline" href="/admin/notifications">Thông báo</Link>
+            <Link className="btn btn-outline" href="/admin/monitoring">Giám sát</Link>
+            {effectiveRole === "super_admin" && <Link className="btn btn-outline" href="/admin/users">Thành viên</Link>}
+          </div>
           <div className="toolbar" style={{ marginBottom: 18 }}>
             <button
               type="button"

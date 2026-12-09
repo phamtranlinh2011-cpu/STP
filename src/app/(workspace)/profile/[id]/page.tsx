@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { updateProfile } from "firebase/auth";
-import { doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
 import { Award, CalendarDays, Check, Eye, Hash, Mail, PencilLine, ShieldCheck, UserRound, X } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -44,6 +44,8 @@ export default function MemberProfilePage() {
   const [editBio, setEditBio] = useState("");
   const [lookupId, setLookupId] = useState("");
   const [saving, setSaving] = useState(false);
+  const [isFollowing, setIsFollowing] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   useEffect(() => {
@@ -107,6 +109,44 @@ export default function MemberProfilePage() {
   }, [isValidFormat, rawId, user]);
 
   const isOwnProfile = Boolean(user && profile && profile.uid === user.uid);
+
+  useEffect(() => {
+    let active = true;
+    async function loadFollowState() {
+      if (!db || !user || !profile || user.uid === profile.uid) {
+        if (active) setIsFollowing(false);
+        return;
+      }
+      try {
+        const snap = await getDocs(query(collection(db, "follows"), where("followerUid", "==", user.uid)));
+        if (active) setIsFollowing(snap.docs.some((item) => item.data().followingUid === profile.uid));
+      } catch {
+        if (active) setIsFollowing(false);
+      }
+    }
+    void loadFollowState();
+    return () => { active = false; };
+  }, [user, profile]);
+
+  async function toggleFollow() {
+    if (!db || !user || !profile || isOwnProfile || followBusy) return;
+    setFollowBusy(true);
+    try {
+      const followId = `${user.uid}_${profile.uid}`;
+      const followRef = doc(db, "follows", followId);
+      if (isFollowing) {
+        await deleteDoc(followRef);
+        setIsFollowing(false);
+      } else {
+        await setDoc(followRef, { followerUid: user.uid, followingUid: profile.uid, createdAt: serverTimestamp() });
+        setIsFollowing(true);
+      }
+    } catch {
+      setFeedback({ type: "error", text: "Không thể cập nhật trạng thái theo dõi. Hãy thử lại." });
+    } finally {
+      setFollowBusy(false);
+    }
+  }
 
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -238,6 +278,12 @@ export default function MemberProfilePage() {
                   )}
                 </div>
               </div>
+
+              {!isOwnProfile && user && (
+                <button type="button" className={isFollowing ? "btn btn-outline" : "btn btn-primary"} disabled={followBusy} onClick={() => void toggleFollow()}>
+                  {followBusy ? "Đang cập nhật..." : isFollowing ? "Đang theo dõi" : "Theo dõi"}
+                </button>
+              )}
 
               {isOwnProfile && (
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

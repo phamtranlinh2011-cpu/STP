@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { collection, getDocs, limit, orderBy, query, where } from "firebase/firestore";
 import { ArrowUpRight, CalendarClock, Search, SlidersHorizontal, Wrench } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
+import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
@@ -42,6 +43,11 @@ export default function ToolsPage() {
   const [error, setError] = useState("");
 
   const isAdmin = userRole === "admin" || userRole === "super_admin";
+
+  useEffect(() => {
+    const initialQuery = new URLSearchParams(window.location.search).get("q");
+    if (initialQuery) setSearch(initialQuery);
+  }, []);
 
   useEffect(() => {
     async function load() {
@@ -149,7 +155,7 @@ export default function ToolsPage() {
           {filtered.map((item) => {
             const safeUrl = safeExternalUrl(item.sourceUrl);
             return (
-              <article className="card item-card" key={item.id}>
+              <article className="card item-card" key={item.id} id={item.id}>
                 <div className="item-meta">
                   <span className="badge badge-blue">{item.category}</span>
                   {item.verified && <span className="badge badge-green">Đã xác minh nguồn</span>}
@@ -163,6 +169,8 @@ export default function ToolsPage() {
                     {formatDate(item.createdAt)}
                   </span>
                 </div>
+                <div className="toolbar" style={{ marginTop: 14 }}>
+                <BookmarkButton itemId={item.id} itemType="tool" title={item.title} path="/tools" category={item.category} />
                 {safeUrl && (
                   <a
                     href={safeUrl}
@@ -174,6 +182,7 @@ export default function ToolsPage() {
                     Truy cập công cụ <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
                   </a>
                 )}
+                </div>
               </article>
             );
           })}

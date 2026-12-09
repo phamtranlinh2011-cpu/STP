@@ -1,0 +1,37 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+import { addDoc, collection, serverTimestamp } from "firebase/firestore";
+import { BellRing } from "lucide-react";
+import { PageHeading } from "@/components/ui/page-heading";
+import { useApp } from "@/components/providers/app-provider";
+import { db } from "@/lib/firebase/client";
+import { logAdminAction } from "@/lib/audit-client";
+export default function AdminNotificationsPage() {
+  const { locale } = useApp();
+  const isEn = locale === "en";
+  const [uid, setUid] = useState("");
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!db) return;
+    const target = uid.trim(), cleanTitle = title.trim().slice(0, 120), cleanBody = body.trim().slice(0, 500);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(target) || cleanTitle.length < 1 || cleanBody.length < 1) { setError(isEn ? "Enter a valid member UID, title and message." : "Vui lòng nhập UID, tiêu đề và nội dung hợp lệ."); return; }
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const ref = await addDoc(collection(db, "notifications"), { uid: target, title: cleanTitle, body: cleanBody, isRead: false, createdAt: serverTimestamp() });
+      await logAdminAction("notification.create", "notification", ref.id, `Sent a notification to ${target}.`);
+      setMessage(isEn ? "Notification sent." : "Đã gửi thông báo."); setTitle(""); setBody("");
+    } catch { setError(isEn ? "Unable to send notification. Check the member UID and permissions." : "Không thể gửi thông báo. Hãy kiểm tra UID thành viên và quyền quản trị."); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <PageHeading eyebrow="MEMBER COMMUNICATION" title={isEn ? "Send notification" : "Gửi thông báo"} description={isEn ? "Send an in-app notification to one member using their Firebase UID." : "Gửi thông báo trong ứng dụng đến một thành viên bằng Firebase UID."}/>
+    {error && <div className="alert">{error}</div>}{message && <div className="alert success">{message}</div>}
+    <form className="card card-pad" onSubmit={(event) => void submit(event)}><h2 className="section-title"><BellRing size={18}/>{isEn ? "New notification" : "Thông báo mới"}</h2><div className="field"><label>Firebase UID</label><input value={uid} onChange={(event) => setUid(event.target.value)} maxLength={128} required/></div><div className="field"><label>{isEn ? "Title" : "Tiêu đề"}</label><input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} required/></div><div className="field"><label>{isEn ? "Message" : "Nội dung"}</label><textarea rows={4} value={body} onChange={(event) => setBody(event.target.value)} maxLength={500} required/></div><button type="submit" className="btn btn-primary" disabled={busy}>{busy ? (isEn ? "Sending..." : "Đang gửi...") : (isEn ? "Send notification" : "Gửi thông báo")}</button></form>
+  </>;
+}

@@ -1,19 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import {
-  createUserWithEmailAndPassword,
   signInWithCustomToken,
-  signInWithPopup,
   sendEmailVerification,
   signOut,
-  updateProfile,
 } from "firebase/auth";
-import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
-import { auth, db, googleProvider } from "@/lib/firebase/client";
+import { auth } from "@/lib/firebase/client";
 import { Brand } from "@/components/brand";
 
 function mapRegisterError(caught: unknown): string {
@@ -25,7 +20,7 @@ function mapRegisterError(caught: unknown): string {
     return "Gmail này đã được đăng ký tài khoản. Hãy đăng nhập hoặc dùng Google.";
   }
   if (code === "auth/operation-not-allowed") {
-    return "Đăng ký bằng Email/Mật khẩu chưa được bật trong Firebase Auth. Vui lòng dùng nút 'Tiếp tục với Google' bên dưới hoặc bật Email/Password trong Firebase Console.";
+    return "Đăng ký bằng Email/Mật khẩu chưa được bật trong Firebase Auth. Vui lòng bật Email/Password trong Firebase Console hoặc liên hệ quản trị viên.";
   }
   if (code === "auth/weak-password") {
     return "Mật khẩu chưa đủ mạnh theo yêu cầu bảo mật.";
@@ -40,7 +35,6 @@ function mapRegisterError(caught: unknown): string {
 }
 
 export default function RegisterPage() {
-  const router = useRouter();
   const [fullName, setFullName] = useState("");
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -49,7 +43,6 @@ export default function RegisterPage() {
   const [confirm, setConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [notBot, setNotBot] = useState(false);
   const [agree, setAgree] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -66,8 +59,8 @@ export default function RegisterPage() {
       setError("Mật khẩu xác nhận không trùng khớp.");
       return;
     }
-    if (!notBot || !agree) {
-      setError("Vui lòng xác nhận các điều kiện bắt buộc.");
+    if (!agree) {
+      setError("Vui lòng đồng ý với quy định và chính sách STP.");
       return;
     }
 
@@ -82,21 +75,12 @@ export default function RegisterPage() {
           email,
           studentId,
           password,
-          notBot,
           agree,
-          clientModeSupport: true,
         }),
       });
       const data = (await response.json()) as {
         message?: string;
         customToken?: string;
-        mode?: string;
-        normalized?: {
-          fullName: string;
-          username: string;
-          email: string;
-          studentId: string;
-        };
       };
       if (!response.ok) throw new Error(data.message || "Không thể tạo tài khoản.");
 
@@ -108,70 +92,11 @@ export default function RegisterPage() {
         return;
       }
 
-      if (data.mode === "client" && data.normalized) {
-        const {
-          fullName: normalizedFullName,
-          username: normalizedUsername,
-          email: normalizedEmail,
-          studentId: normalizedStudentId,
-        } = data.normalized;
 
-        const credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
-        await updateProfile(credential.user, { displayName: normalizedFullName });
-
-        if (db) {
-          try {
-            const studentIdMasked = `${"•".repeat(Math.max(0, normalizedStudentId.length - 4))}${normalizedStudentId.slice(-4)}`;
-            await setDoc(doc(db, "pendingRegistrations", credential.user.uid), {
-              fullName: normalizedFullName,
-              username: normalizedUsername,
-              studentIdMasked,
-              createdAt: serverTimestamp(),
-            });
-          } catch {
-            // Non-blocking: AppProvider falls back to displayName/email derivation on verified sign-in.
-          }
-        }
-
-        await sendEmailVerification(credential.user);
-        await signOut(auth);
-        setDone(true);
-        return;
-      }
 
       throw new Error("Không thể khởi tạo phiên đăng ký.");
     } catch (caught) {
       setError(mapRegisterError(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function registerWithGoogle() {
-    setError("");
-    if (!auth) {
-      setError("Firebase chưa được cấu hình.");
-      return;
-    }
-    setBusy(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-      router.push("/");
-    } catch (caught) {
-      const code =
-        typeof caught === "object" && caught && "code" in caught
-          ? String((caught as { code?: unknown }).code)
-          : "";
-      if (code === "auth/unauthorized-domain") {
-        const host = typeof window !== "undefined" ? window.location.hostname : "domain hiện tại";
-        setError(`Domain "${host}" chưa được cấp quyền trong Firebase Console (Authentication → Settings → Authorized domains).`);
-      } else if (code === "auth/popup-blocked") {
-        setError("Trình duyệt đang chặn cửa sổ đăng nhập Google. Hãy cho phép popup và thử lại.");
-      } else if (code === "auth/popup-closed-by-user") {
-        setError("Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.");
-      } else {
-        setError("Không thể đăng ký nhanh bằng Google. Hãy thử lại.");
-      }
     } finally {
       setBusy(false);
     }
@@ -261,10 +186,6 @@ export default function RegisterPage() {
               </div>
 
               <label className="check-row">
-                <input type="checkbox" checked={notBot} onChange={(event) => setNotBot(event.target.checked)} />
-                <span>Tôi xác nhận thông tin đăng ký do tôi cung cấp và không sử dụng website để spam hoặc giả mạo.</span>
-              </label>
-              <label className="check-row">
                 <input type="checkbox" checked={agree} onChange={(event) => setAgree(event.target.checked)} />
                 <span>Tôi đã đọc và đồng ý với <Link className="text-link" href="/terms">Quy định sử dụng STP</Link> và <Link className="text-link" href="/privacy">Chính sách quyền riêng tư</Link>.</span>
               </label>
@@ -273,10 +194,7 @@ export default function RegisterPage() {
               <button className="btn btn-primary register-submit" type="submit" disabled={busy}>
                 <UserPlus size={15} />{busy ? "Đang tạo tài khoản..." : "Đăng ký STP"}
               </button>
-              <div className="divider-label">Hoặc</div>
-              <button type="button" className="btn btn-outline register-login-link" onClick={registerWithGoogle} disabled={busy}>
-                Tiếp tục với Google
-              </button>
+              <p className="muted register-footnote">Đăng ký thành viên cần hoàn tất biểu mẫu để STP lưu hồ sơ và xác nhận điều khoản ở máy chủ. Tài khoản đã đăng ký có thể đăng nhập bằng Google tại trang Đăng nhập.</p>
             </>
           )}
 

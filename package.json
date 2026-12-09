@@ -10,7 +10,9 @@
     "typecheck": "tsc --noEmit",
     "emulators": "npx firebase-tools emulators:start --only auth,firestore,storage",
     "admin:bootstrap": "node --env-file=.env.local scripts/bootstrap-admin.mjs",
-    "audit:source": "node scripts/audit-source.mjs"
+    "audit:source": "node scripts/audit-source.mjs",
+    "backup:firestore": "node --env-file=.env.local scripts/backup-firestore.mjs",
+    "restore:firestore": "node --env-file=.env.local scripts/restore-firestore.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",

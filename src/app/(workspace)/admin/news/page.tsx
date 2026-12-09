@@ -1,0 +1,74 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc } from "firebase/firestore";
+import { Newspaper, Plus, Trash2 } from "lucide-react";
+import { PageHeading } from "@/components/ui/page-heading";
+import { EmptyState } from "@/components/ui/empty-state";
+import { useApp } from "@/components/providers/app-provider";
+import { db } from "@/lib/firebase/client";
+import { logAdminAction } from "@/lib/audit-client";
+
+type NewsItem = { id: string; title: string; summary: string; category: string; status: "draft" | "published" | "archived"; publishedAt?: unknown; authorName?: string };
+export default function AdminNewsPage() {
+  const { user, locale } = useApp();
+  const isEn = locale === "en";
+  const [rows, setRows] = useState<NewsItem[]>([]);
+  const [title, setTitle] = useState("");
+  const [summary, setSummary] = useState("");
+  const [category, setCategory] = useState("Thông báo");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const load = useCallback(async () => {
+    if (!db) { setLoading(false); return; }
+    setLoading(true);
+    try {
+      const snap = await getDocs(query(collection(db, "news"), orderBy("publishedAt", "desc"), limit(100)));
+      setRows(snap.docs.map((item) => ({ id: item.id, ...item.data() } as NewsItem)));
+    } catch { setError(isEn ? "Unable to load news." : "Không thể tải tin tức."); }
+    finally { setLoading(false); }
+  }, [isEn]);
+  useEffect(() => { void load(); }, [load]);
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!db || !user) return;
+    const cleanTitle = title.trim().slice(0, 160), cleanSummary = summary.trim().slice(0, 2000), cleanCategory = category.trim().slice(0, 60);
+    if (cleanTitle.length < 3 || cleanSummary.length < 10 || !cleanCategory) { setError(isEn ? "Complete all fields; summary needs at least 10 characters." : "Vui lòng nhập đủ thông tin; mô tả cần ít nhất 10 ký tự."); return; }
+    setBusy("new"); setError(""); setNotice("");
+    try {
+      const ref = await addDoc(collection(db, "news"), { title: cleanTitle, summary: cleanSummary, category: cleanCategory, status: "draft", authorName: user.displayName || "STP Admin", publishedAt: serverTimestamp() });
+      setRows((current) => [{ id: ref.id, title: cleanTitle, summary: cleanSummary, category: cleanCategory, status: "draft", authorName: user.displayName || "STP Admin" }, ...current]);
+      setTitle(""); setSummary(""); setNotice(isEn ? "News draft created." : "Đã tạo bản nháp tin tức.");
+      await logAdminAction("news.create", "news", ref.id, `Created news draft: ${cleanTitle}`);
+    } catch { setError(isEn ? "Unable to create news draft." : "Không thể tạo bản nháp tin tức."); }
+    finally { setBusy(null); }
+  }
+  async function setStatus(item: NewsItem, status: NewsItem["status"]) {
+    if (!db) return;
+    setBusy(item.id); setError(""); setNotice("");
+    try {
+      await updateDoc(doc(db, "news", item.id), { status });
+      setRows((current) => current.map((row) => row.id === item.id ? { ...row, status } : row));
+      await logAdminAction(`news.${status}`, "news", item.id, `Changed news status to ${status}: ${item.title}`);
+    } catch { setError(isEn ? "Unable to update this news item." : "Không thể cập nhật tin tức."); }
+    finally { setBusy(null); }
+  }
+  async function remove(item: NewsItem) {
+    if (!db || !window.confirm(isEn ? "Delete this news item?" : "Xóa tin tức này?")) return;
+    setBusy(item.id);
+    try {
+      await deleteDoc(doc(db, "news", item.id)); setRows((current) => current.filter((row) => row.id !== item.id));
+      await logAdminAction("news.delete", "news", item.id, `Deleted news: ${item.title}`);
+    } catch { setError(isEn ? "Unable to delete this news item." : "Không thể xóa tin tức này."); }
+    finally { setBusy(null); }
+  }
+  return <>
+    <PageHeading eyebrow="CONTENT MANAGEMENT" title={isEn ? "News management" : "Quản lý tin tức"} description={isEn ? "Create news drafts, publish or archive announcements." : "Tạo tin tức dạng nháp, xuất bản hoặc lưu trữ thông báo."}/>
+    {error && <div className="alert">{error}</div>}{notice && <div className="alert success">{notice}</div>}
+    <form className="card card-pad" onSubmit={(event) => void create(event)}><h2 className="section-title"><Plus size={17}/>{isEn ? "Create news" : "Tạo tin tức"}</h2><div className="field"><label>{isEn ? "Title" : "Tiêu đề"}</label><input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} required/></div><div className="field"><label>{isEn ? "Category" : "Danh mục"}</label><input value={category} onChange={(event) => setCategory(event.target.value)} maxLength={60} required/></div><div className="field"><label>{isEn ? "Summary" : "Nội dung tóm tắt"}</label><textarea value={summary} onChange={(event) => setSummary(event.target.value)} rows={4} maxLength={2000} required/></div><button className="btn btn-primary" disabled={busy === "new"}>{isEn ? "Save draft" : "Lưu bản nháp"}</button></form>
+    <div className="section-header" style={{marginTop:22}}><h2 className="section-title">{isEn ? "Existing news" : "Tin tức hiện có"}</h2><span className="badge">{rows.length}</span></div>
+    {loading ? <section className="card card-pad">{isEn ? "Loading..." : "Đang tải..."}</section> : rows.length === 0 ? <section className="card"><EmptyState icon={Newspaper} title={isEn ? "No news items" : "Chưa có tin tức"} description={isEn ? "Create the first news draft above." : "Tạo bản tin đầu tiên ở phía trên."}/></section> : <div className="grid">{rows.map((item) => <article className="card item-card" key={item.id}><div className="item-meta"><span className="badge">{item.status}</span><span>{item.category}</span></div><h3>{item.title}</h3><p>{item.summary}</p><div className="toolbar">{item.status === "draft" && <button className="btn btn-primary" disabled={busy === item.id} onClick={() => void setStatus(item, "published")}>{isEn ? "Publish" : "Xuất bản"}</button>}{item.status === "published" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void setStatus(item, "draft")}>{isEn ? "Unpublish" : "Gỡ xuất bản"}</button>}{item.status !== "archived" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void setStatus(item, "archived")}>{isEn ? "Archive" : "Lưu trữ"}</button>}<button className="btn btn-danger" disabled={busy === item.id} onClick={() => void remove(item)}><Trash2 size={13}/>{isEn ? "Delete" : "Xóa"}</button></div></article>)}</div>}
+  </>;
+}

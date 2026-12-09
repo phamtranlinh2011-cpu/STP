@@ -1,47 +1,47 @@
 # STP — Share Training Points
 
-STP is a student-community web app starter for training-point tracking, knowledge sharing, news, and opportunities. The interface is branded with a TDTU-inspired blue/red palette and defaults to Vietnamese + light mode.
+STP is an independent student-community web application built with Next.js 16, React, TypeScript and Firebase. It defaults to Vietnamese and light mode with a blue/red visual identity. STP is not an official TDTU website or a service operated by Ton Duc Thang University.
 
-> **Affiliation notice:** STP is an independent community project, not an official TDTU website or a service operated by Ton Duc Thang University. The small TDTU logo is loaded from the university's public website as a contextual identifier. Use it only in accordance with the University's brand/trademark rules and obtain permission where required.
+## Stack and requirements
 
-## Stack
+- Next.js 16 App Router, React 19 and TypeScript
+- Motion for React and Lucide icons
+- Firebase Authentication, Cloud Firestore, Cloud Storage and Firebase Admin SDK
+- Node.js 22.x; Bun is recommended because the repository includes `bun.lock`
+- Firebase project with Email/Password Authentication, Firestore and Storage enabled
 
-- Next.js 16 App Router + React + TypeScript
-- Motion for React animations; Lucide icons
-- Firebase Authentication, Cloud Firestore, Firebase Storage
-- Firebase Admin SDK for server-side registration and claims
-- Cloudflare Turnstile anti-bot verification
-- Vercel deployment
-
-## Requirements
-
-- Node.js 22.x (matching `.nvmrc` and `package.json` engines)
-- npm
-- Firebase project with Authentication (Email/Password), Firestore and Storage enabled
-- Cloudflare Turnstile site key + secret key
-
-## Run locally
+## Local development
 
 1. Copy `.env.example` to `.env.local`.
-2. Fill the Firebase Web App values from Firebase Console → Project settings → Your apps.
-3. Create a Firebase service account and put its JSON on **one line** in `FIREBASE_SERVICE_ACCOUNT_JSON`. Never commit this value.
-4. Add a Cloudflare Turnstile site key and secret.
-5. Install and run:
+2. Configure the Firebase Web App values in `NEXT_PUBLIC_FIREBASE_*`.
+3. Put the Firebase Admin service account JSON on one line in `FIREBASE_SERVICE_ACCOUNT_JSON`.
+4. Set a stable random `IDENTIFIER_HASH_SECRET` of at least 32 characters.
+5. Set `GEMINI_API_KEY` to enable the server-side AI assistant.
 
 ```bash
-npm install
-npm run dev
+bun install --frozen-lockfile
+bun run dev
 ```
 
-Open http://localhost:3000.
+Open http://localhost:3000. npm can also be used, but generate and commit a `package-lock.json` from a stable development environment before using npm as the primary package manager.
 
-## Firebase setup
+## Implemented areas
 
-1. Create a Firebase project.
-2. Enable Authentication → Email/Password.
-3. Create a Cloud Firestore database.
-4. Enable Cloud Storage and select the appropriate billing plan for your project/region.
-5. Deploy rules:
+- Home, DRL, Forum, News, Opportunities, Tools, Materials, Community Ranking, Profile, Settings, Notifications, Saved Items and Admin pages.
+- Server-side Firebase registration with unique Gmail/username/student-ID claims, email verification and per-IP registration throttling.
+- Authenticated AI chat with active-member verification, a limit of 3 messages per user per Vietnam-local day and a 750-word message limit.
+- Forum posts, comments, likes, owner edit/delete and member reports.
+- Global search over up to 40 recent published records in each supported content collection.
+- Saved content, member follows and a transparent contribution ranking.
+- Admin moderation for materials, news, reports, notifications, tools and opportunities; Super Admin account status management.
+- Server-side admin audit events, basic health/configuration endpoint and collection-count monitoring.
+- Firestore backup and merge-only restore scripts.
+
+## Firebase setup and deployment
+
+1. Create a Firebase project and enable Email/Password Authentication, Firestore and Storage.
+2. Configure the Firebase Web App and Admin service account in `.env.local`.
+3. Deploy Firestore Rules, indexes and Storage Rules:
 
 ```bash
 firebase login
@@ -49,50 +49,44 @@ firebase use --add
 firebase deploy --only firestore:rules,firestore:indexes,storage
 ```
 
-6. In Firebase Authentication → Settings → Authorized domains, add your Vercel domain and custom domain.
-7. Configure Firebase Web App settings and Admin service account in Vercel environment variables.
+4. Add the Vercel production domain to Firebase Authentication's authorized domains.
+5. Add the required environment variables to Vercel and deploy.
+6. GitHub Actions runs Bun install, TypeScript typecheck, ESLint and Next.js build on pushes and pull requests to `main`.
 
-### Admin role
+## First Super Admin
 
-The Admin screen checks the Firebase custom claim `role`; Firestore Rules and server routes enforce sensitive operations. Assign claims only from a trusted Node.js Admin SDK environment; never let a browser write its own role.
+No administrator credentials are embedded in source. Set `ADMIN_EMAIL`, `ADMIN_USERNAME`, a one-time `ADMIN_PASSWORD`, the stable `IDENTIFIER_HASH_SECRET` and Firebase Admin service account in `.env.local`, then run:
 
-```ts
-await getAuth().setCustomUserClaims(uid, { role: "admin" });
+```bash
+npm run admin:bootstrap
 ```
 
-Then force-refresh the user's ID token by signing out/in.
+Verify the administrator email, sign in, change the temporary password immediately and remove `ADMIN_PASSWORD` from `.env.local`. Never commit `.env.local`, service-account JSON, passwords or secrets.
 
-## Vercel deployment
+## Firestore backup and restore
 
-1. Push this project to a GitHub repository named `STP`.
-2. In Vercel, choose **Add New → Project**, import `STP`.
-3. Add every variable from `.env.example` to Vercel Project Settings → Environment Variables.
-4. Deploy. Add the Vercel domain to Firebase Auth's authorized domains.
-5. Redeploy after changing environment variables.
+Create a local snapshot:
 
-## Upload to GitHub manually
+```bash
+npm run backup:firestore
+```
 
-1. Create a repository named `STP` on GitHub.
-2. Extract `STP.zip` and upload the **contents of the STP folder** to the repository root.
-3. Never upload `.env.local`, Firebase service-account JSON, passwords or secret keys.
-4. Import the repository into Vercel and configure environment variables from `.env.example`.
+Restore is merge-only and requires the intended project ID to match the backup plus explicit confirmation:
 
-## Important implementation boundaries
+```bash
+CONFIRM_RESTORE=YES node --env-file=.env.local scripts/restore-firestore.mjs backups/backup-file.json
+```
 
-- The registration endpoint only accepts `@gmail.com` addresses and uses Firebase Admin to reserve unique email, username and student-ID claims transactionally. Members and admins can sign in with either Gmail or username. It verifies Turnstile server-side. The password is handled by Firebase Authentication and is never stored in Firestore.
-- A syntactically plausible full name or student ID is **not proof of identity**. Real student verification requires an approved TDTU source/API or a manual administrator workflow.
-- The DRL screen and authenticated scan API are scaffolded, but the TDTU portal connector is intentionally disabled. No university password is accepted or stored. Before implementing automated scans, confirm a permitted integration method (official API/SSO/export) with TDTU and test its MFA/CAPTCHA/session rules.
-- Forum create/read UI is connected to Firestore. News and opportunities read from Firestore and need admin-managed documents to be seeded. Full moderation/editor dashboards, reactions, comments, application workflows and scheduled DRL sync are future implementation items.
-- Firestore Rules and Storage Rules are a secure starting point, not a substitute for a production security review. Test with the Firebase Emulator Suite before real student data is uploaded.
-- User preferences are persisted in Firestore for signed-in users; no browser `localStorage` is used as the application database.
+Backups may contain private student records. Store them encrypted and outside source control.
 
-## Collections
+## Important boundaries
 
-`users`, `privateUsers`, `emailClaims`, `usernameClaims`, `studentIdClaims`, `forumPosts`, `forumComments`, `news`, `opportunities`, `drlConnections`, `drlRecords`, `drlScans`, `notifications`, `reports`, `auditLogs`.
+- The DRL scan endpoint remains HTTP 501 until an integration method approved by TDTU is available. STP does not request or store the university portal password.
+- The community ranking is based on contributions to STP and is not an official TDTU training-points result.
+- Search is bounded to recent published records; recommendations are rule-based from saved categories, not a machine-learning model.
+- Monitoring currently provides process health/configuration and collection counts, not full APM, tracing or external uptime monitoring.
+- Storage Rules cannot currently enforce Firestore account suspension against every already-issued Storage token. Revoke sessions and review Storage access when suspending a user.
+- Student identity cannot be proven by format/duplicate checks alone; real verification requires an approved university source or manual review.
+- Firebase Emulator integration tests and production verification must be run with real project credentials before public launch.
 
-## Branding
-
-Primary blue: `#15489D`; accent red: `#E42B36`; background: soft neutral. The STP wordmark and symbol are original SVG assets in `public/stp-logo.svg` and `public/stp-mark.svg`; the favicon uses the same symbol. The compact TDTU logo is shown below the STP wordmark and is loaded from the university website. STP is an independent student-community project, not an official TDTU website.
-
-
-The initial administrator is created with `npm run admin:bootstrap` after configuring a real `ADMIN_EMAIL`, `IDENTIFIER_HASH_SECRET` (a stable random secret of at least 32 characters), and the Firebase Admin service account in `.env.local`. Set a private `ADMIN_USERNAME` and supply the one-time password only through `.env.local`; it is forced to be changed on first sign-in and must never be committed. Never commit `.env.local`. See `README-VI.md` for the exact steps.
+See `README-VI.md`, `docs/SECURITY.md`, `docs/DRL-INTEGRATION.md` and `docs/DEPLOYMENT-CHECKLIST.md` for detailed instructions.

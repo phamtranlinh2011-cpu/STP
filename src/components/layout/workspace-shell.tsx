@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, House, Info, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench } from "lucide-react";
+import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, House, Info, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench, Bookmark, Trophy } from "lucide-react";
 import { Brand } from "@/components/brand";
+import { GlobalSearch } from "@/components/layout/global-search";
 import { StpAiChat } from "@/components/chat/stp-ai-chat";
 import { useApp } from "@/components/providers/app-provider";
 import { initials } from "@/lib/utils";
@@ -19,6 +20,7 @@ const nav = [
   { href: "/tools", key: "tools" as const, icon: Wrench },
   { href: "/materials", key: "materials" as const, icon: BookOpen },
   { href: "/about", key: "about" as const, icon: Info },
+  { href: "/ranking", key: "ranking" as const, icon: Trophy },
 ];
 
 const GUEST_OPEN_PATHS = new Set(["/", "/terms", "/privacy"]);
@@ -36,7 +38,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const secondary = [
     { href: profileHref, matchPrefix: "/profile", key: "profile" as const, icon: UserRound },
     { href: "/notifications", matchPrefix: "/notifications", key: "notifications" as const, icon: Bell },
-    { href: "/settings", matchPrefix: "/settings", key: "settings" as const, icon: Settings }
+    { href: "/settings", matchPrefix: "/settings", key: "settings" as const, icon: Settings },
+    { href: "/bookmarks", matchPrefix: "/bookmarks", key: "bookmarks" as const, icon: Bookmark }
   ];
 
   const display = user?.displayName || user?.email || "Thành viên";
@@ -73,6 +76,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <header className="topbar">
         <div className="topbar-left"><Brand compact/><span className="breadcrumb">{activeBreadcrumb ? t(activeBreadcrumb.key) : "STP"}</span></div>
         <div className="top-actions">
+          <GlobalSearch />
           <button className="lang-button" onClick={() => void setLocale(locale === "vi" ? "en" : "vi")} aria-label="Change language"><Languages size={14} style={{verticalAlign:"middle",marginRight:5}}/>{locale.toUpperCase()}</button>
           <button className="icon-button" onClick={() => void setTheme(theme === "light" ? "dark" : "light")} aria-label="Toggle theme">{theme === "light" ? <Moon size={17}/> : <Sun size={17}/>}</button>
           <Link href={user ? profileHref : "/login"} className="avatar" title={user ? display : "Đăng nhập"}>{avatarLabel}</Link>

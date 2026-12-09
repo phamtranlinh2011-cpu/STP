@@ -1,86 +1,109 @@
 # STP — Share Training Points
 
-Website cộng đồng sinh viên xây dựng bằng Next.js, Firebase và Vercel. Giao diện mặc định **Tiếng Việt + chế độ sáng**, sử dụng xanh dương TDTU làm màu chính và đỏ làm màu nhấn.
+Website cộng đồng sinh viên xây dựng bằng Next.js 16, React, TypeScript và Firebase. Giao diện mặc định tiếng Việt/chế độ sáng, dùng xanh dương làm màu chính và đỏ làm màu nhấn. STP là dự án cộng đồng độc lập, không phải website chính thức của TDTU.
 
-## Chạy dự án
+## 1. Yêu cầu
 
-1. Cài Node.js 22.x, Git và npm.
-2. Sao chép `.env.example` thành `.env.local`.
-3. Cấu hình Firebase Web App, Firebase Admin Service Account và Cloudflare Turnstile.
-4. Chạy:
+- Node.js 22.x.
+- Bun (khuyến nghị vì repository có `bun.lock`) hoặc npm.
+- Firebase project đã bật Authentication (Email/Password), Firestore và Storage.
+
+## 2. Chạy local
+
+1. Sao chép `.env.example` thành `.env.local`.
+2. Điền Firebase Web App config vào các biến `NEXT_PUBLIC_FIREBASE_*`.
+3. Điền Firebase Admin service account JSON một dòng vào `FIREBASE_SERVICE_ACCOUNT_JSON`.
+4. Tạo `IDENTIFIER_HASH_SECRET` ngẫu nhiên tối thiểu 32 ký tự; giữ nguyên giá trị này lâu dài.
+5. Điền `GEMINI_API_KEY` nếu muốn bật Trợ lý AI.
+6. Cài và chạy:
 
 ```bash
-npm install
-npm run dev
+bun install --frozen-lockfile
+bun run dev
 ```
 
-Truy cập `http://localhost:3000`.
+Nếu dùng npm, có thể chạy `npm install` và `npm run dev`; tuy nhiên hãy tạo và commit `package-lock.json` từ môi trường phát triển ổn định trước khi dùng npm làm trình quản lý package chính.
 
-## Đưa source lên GitHub thủ công
+Mở `http://localhost:3000`.
 
-1. Tạo repository mới tên `STP` trên GitHub.
-2. Giải nén dự án và tải **nội dung bên trong thư mục STP** lên thư mục gốc của repository (không tải file ZIP lồng vào repository).
-3. Không tải `.env.local`, Service Account JSON, mật khẩu hoặc khóa bí mật lên GitHub.
-4. Import repository `STP` vào Vercel, khai báo biến môi trường và deploy.
+## 3. Tính năng trong source
 
-## Tình trạng tính năng
+- Trang chủ, DRL, Forum, Tin tức, Cơ hội, Công cụ, Tài liệu, Xếp hạng đóng góp, Hồ sơ, Cài đặt, Thông báo, Mục đã lưu và các trang quản trị.
+- Đăng ký qua backend Firebase Admin, giữ claim duy nhất cho Gmail/username/mã sinh viên; có giới hạn đăng ký theo IP và yêu cầu xác minh email.
+- AI chat xác thực Firebase ID token, kiểm tra trạng thái thành viên, tối đa 3 lượt/ngày/tài khoản và 750 từ/lượt.
+- Forum hỗ trợ đăng bài, bình luận, reaction, sửa/xóa bài của chính mình và báo cáo nội dung.
+- Lưu nội dung Tin tức, Cơ hội, Công cụ, Tài liệu và bài Forum; tìm kiếm toàn trang trên các bản ghi đã xuất bản gần đây.
+- Theo dõi hồ sơ thành viên; xếp hạng đóng góp cộng đồng dựa trên bài Forum và tài liệu được duyệt.
+- Quản trị tài liệu, công cụ, cơ hội, tin tức, báo cáo, thông báo; Super Admin có thể xem danh sách và tạm khóa/mở khóa tài khoản.
+- Ghi nhật ký thao tác quản trị qua API server; có trang tổng quan số lượng bản ghi và endpoint `/api/health`.
+- Có script backup Firestore và restore dạng merge (không tự xóa dữ liệu hiện có).
 
-- Có giao diện Home, DRL, Forum, News, Opportunities, Profile, Settings, Notifications, Admin, About.
-- Đăng ký/đăng nhập/khôi phục mật khẩu Firebase; thành viên đăng nhập bằng Gmail hoặc username. Đăng ký chỉ nhận Gmail @gmail.com, có CAPTCHA server-side, xác minh email và transaction giữ duy nhất Gmail, username, mã sinh viên.
-- Forum tạo/đọc bài viết qua Firestore.
-- News/Opportunities đọc dữ liệu Firestore.
-- Theme và ngôn ngữ lưu trên Firestore với thành viên đã đăng nhập.
-- DRL có giao diện và endpoint an toàn dạng placeholder; chưa quét cổng TDTU cho đến khi có phương thức tích hợp được trường cho phép.
+## 4. Cấu hình Firebase và deploy
 
-Đọc `README.md`, `docs/DRL-INTEGRATION.md` và `docs/DEPLOYMENT-CHECKLIST.md` trước khi triển khai production.
+1. Tạo Firebase project, bật Email/Password Authentication, Firestore và Storage.
+2. Kiểm tra project/database ID trong `.env.local` và `firebase-applet-config.json`.
+3. Deploy Rules và index:
 
+```bash
+firebase login
+firebase use --add
+firebase deploy --only firestore:rules,firestore:indexes,storage
+```
 
-## Tạo tài khoản quản trị đầu tiên
+4. Thêm domain Vercel vào Firebase Authentication → Authorized domains.
+5. Đặt các biến môi trường tương ứng trong Vercel Project Settings → Environment Variables rồi deploy lại.
+6. GitHub Actions chạy `bun install --frozen-lockfile`, typecheck, lint và build trên push/PR vào `main`.
 
-STP không chứa sẵn tài khoản admin trong mã nguồn. Sau khi cấu hình Firebase Admin Service Account và `IDENTIFIER_HASH_SECRET` (một chuỗi ngẫu nhiên dài ít nhất 32 ký tự, phải giữ ổn định lâu dài):
+## 5. Tạo Super Admin đầu tiên
 
-1. Điền các biến này vào `.env.local` (không commit file này). Thay dòng `ADMIN_PASSWORD` bằng mật khẩu khởi tạo được cung cấp riêng; không ghi mật khẩu đó vào bất kỳ file source/tài liệu nào:
+Không có tài khoản quản trị được nhúng sẵn trong source. Sau khi cấu hình Firebase Admin và `IDENTIFIER_HASH_SECRET`, thêm các biến sau vào `.env.local`:
 
 ```env
 ADMIN_EMAIL=dia-chi-email-quan-tri-thuc-te@gmail.com
 ADMIN_USERNAME=ten_dang_nhap_admin_rieng
-ADMIN_PASSWORD=DIEN_MAT_KHAU_TAM_TRONG_ENV_LOCAL
-IDENTIFIER_HASH_SECRET=PASTE_RANDOM_64_HEX_CHARACTERS_HERE
+ADMIN_PASSWORD=MAT_KHAU_TAM_CHI_DUNG_MOT_LAN
+IDENTIFIER_HASH_SECRET=CHUOI_NGAU_NHIEN_TOI_THIEU_32_KY_TU
 ```
 
-Tạo chuỗi bí mật trên PowerShell bằng lệnh `[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLower()` rồi thay giá trị mẫu của `IDENTIFIER_HASH_SECRET` bằng kết quả. Giữ nguyên chuỗi này lâu dài vì nó được dùng để tạo chỉ mục duy nhất cho username, email và mã sinh viên.
+Tạo chuỗi ngẫu nhiên trên PowerShell:
 
-2. Chạy một lần:
+```powershell
+[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLower()
+```
+
+Chạy một lần:
 
 ```bash
 npm run admin:bootstrap
 ```
 
-Script tạo tài khoản `super_admin`, gắn username được cấu hình riêng trong `.env.local` và đặt cờ bắt buộc đổi mật khẩu. Đăng nhập bằng username đã cấu hình cùng mật khẩu khởi tạo; không ghi mật khẩu này vào source hoặc repository. Email admin phải là hộp thư thật để nhận liên kết xác minh; hãy xác minh email trước khi đăng nhập. Username được xác thực ở backend qua Firebase Authentication; email thật không được trả về trình duyệt khi đăng nhập bằng username.
+Xác minh email, đăng nhập bằng username/mật khẩu tạm, đổi mật khẩu ngay lần đầu và xóa `ADMIN_PASSWORD` khỏi `.env.local`. Không commit `.env.local`, Service Account JSON, mật khẩu hoặc secret lên GitHub.
 
-3. Sau khi bootstrap thành công, xóa `ADMIN_PASSWORD` khỏi `.env.local` và không đưa bất kỳ biến bí mật nào lên GitHub/Vercel. Khi đăng nhập lần đầu, STP chuyển admin tới Cài đặt để đổi mật khẩu mới tối thiểu 10 ký tự.
+## 6. Backup và khôi phục Firestore
 
-Nếu username hoặc email đã thuộc tài khoản khác, script sẽ dừng thay vì tự nâng quyền một tài khoản thường thành admin. Không chạy bootstrap lặp lại sau khi tài khoản admin đã được tạo. Script sẽ dừng nếu admin đã tồn tại và không tự đặt lại mật khẩu; khi cần khôi phục, dùng quy trình đặt lại mật khẩu an toàn trong Firebase Console.
+Backup (tệp có chứa dữ liệu cá nhân, phải bảo vệ và không gửi công khai):
 
-## Giới hạn đăng nhập username và dọn dữ liệu giới hạn
-
-API đăng nhập bằng username (thành viên và admin) giới hạn 8 lần thử trong 15 phút cho mỗi IP/username và 30 lần cho mỗi username. Trong Firebase Console, bật Firestore TTL cho collection `authLoginAttempts`, field `expiresAt`, để tự động dọn bản ghi hết hạn.
-
-Firestore và Cloud Storage chỉ cấp quyền cho phiên đã xác minh email (trừ các nội dung công khai). Sau khi xác minh email admin, đăng nhập lại và đổi mật khẩu khởi tạo trước khi sử dụng quyền quản trị.
-
-## Lưu ý về mức độ hoàn thiện
-
-DRL hiện là placeholder an toàn và chưa kết nối cổng sinh viên TDTU. News, Opportunities, Notifications và Admin Dashboard vẫn cần màn hình quản trị/CRUD và dữ liệu thực trước khi dùng như một sản phẩm production. Đọc `docs/DEPLOYMENT-CHECKLIST.md` trước khi mở đăng ký công khai.
-
-
-## Cloudflare Turnstile cho đăng ký
-
-Trong `.env.local`, thêm các dòng sau vào file hiện có (không xóa các biến Firebase):
-
-```env
-NEXT_PUBLIC_TURNSTILE_SITE_KEY=0x4AAAAAAGmLHhVcKn4NvLeS
-TURNSTILE_SECRET_KEY=SECRET_KEY_MOI_SAU_KHI_ROTATE
-NEXT_PUBLIC_APP_URL=https://tdtu-phi.vercel.app
+```bash
+npm run backup:firestore
 ```
 
-`NEXT_PUBLIC_TURNSTILE_SITE_KEY` là public; `TURNSTILE_SECRET_KEY` chỉ ở server. Secret Key đã từng được gửi trong chat cần rotate tại Cloudflare trước khi dùng production. Trên Vercel, đặt cùng ba biến trong Project Settings → Environment Variables, sau đó redeploy. Widget Cloudflare phải cho phép hostname `tdtu-phi.vercel.app`; thêm `localhost` nếu chạy local. Xem `docs/SECURITY-AND-TURNSTILE.md`.
+Khôi phục dạng merge; chỉ ghi đè/ghép document trong snapshot, không xóa document khác. Phải kiểm tra đúng project và xác nhận tường minh:
+
+```bash
+CONFIRM_RESTORE=YES node --env-file=.env.local scripts/restore-firestore.mjs backups/ten-file-backup.json
+```
+
+Trước khi restore production, hãy sao lưu thêm một bản hiện trạng và kiểm tra dữ liệu trên Firebase Console.
+
+## 7. Giới hạn cần biết trước production
+
+- DRL scan vẫn trả HTTP 501 cho đến khi có API/SSO/export được TDTU cho phép. Không nhập mật khẩu cổng sinh viên vào STP; không xem dữ liệu nhập tay là kết quả chính thức.
+- Xếp hạng STP là điểm đóng góp cộng đồng theo công thức công khai trong trang, không phải điểm DRL.
+- Global Search tìm trong tối đa 40 bản ghi mới nhất của mỗi nhóm nội dung; không phải công cụ tìm kiếm toàn bộ lịch sử.
+- Recommendation Engine hiện dùng quy tắc theo danh mục nội dung đã lưu, chưa phải mô hình ML/AI.
+- Monitoring là health/configuration và số lượng collection; chưa phải APM, distributed tracing hay hệ thống theo dõi uptime bên ngoài.
+- Rules Storage chưa thể kiểm tra trạng thái Firestore `suspended` đối với mọi token Storage đã phát hành. Khi khóa tài khoản, cần thu hồi phiên và rà soát quyền truy cập Storage.
+- Việc nhập mã sinh viên chỉ kiểm tra định dạng/trùng lặp; xác minh danh tính thật cần nguồn được TDTU cho phép hoặc quy trình duyệt thủ công.
+- Chưa có kiểm thử tích hợp Firebase Emulator chạy trong môi trường đóng gói này. Phải chạy typecheck/lint/build và Rules tests trên môi trường có đủ dependencies trước khi đưa production.
+
+Đọc thêm `docs/SECURITY.md`, `docs/DRL-INTEGRATION.md` và `docs/DEPLOYMENT-CHECKLIST.md`.
