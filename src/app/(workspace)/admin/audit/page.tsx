@@ -5,6 +5,8 @@ import { collection, getDocs, limit, orderBy, query } from "firebase/firestore";
 import { ClipboardList, RefreshCw } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { formatDate } from "@/lib/utils";
@@ -27,7 +29,6 @@ export default function AdminAuditPage() {
   useEffect(() => { void load(); }, [load]);
   return <>
     <PageHeading eyebrow="ADMIN SECURITY" title={locale === "en" ? "Audit log" : "Nhật ký hoạt động"} description={locale === "en" ? "Administrative actions recorded by the server." : "Các hành động quản trị được ghi nhận phía máy chủ."} action={<button className="btn btn-outline" onClick={() => void load()}><RefreshCw size={14}/>{locale === "en" ? "Refresh" : "Tải lại"}</button>} />
-    {error && <div className="alert">{error}</div>}
-    {loading ? <section className="card card-pad">{locale === "en" ? "Loading..." : "Đang tải..."}</section> : rows.length === 0 ? <section className="card"><EmptyState icon={ClipboardList} title={locale === "en" ? "No audit events" : "Chưa có nhật ký"} description={locale === "en" ? "New admin events will be recorded here." : "Các hoạt động quản trị mới sẽ được ghi lại tại đây."}/></section> : <div className="card"><div className="table-wrap"><table className="data-table"><thead><tr><th>{locale === "en" ? "Time" : "Thời gian"}</th><th>{locale === "en" ? "Action" : "Hành động"}</th><th>{locale === "en" ? "Actor" : "Người thực hiện"}</th><th>{locale === "en" ? "Details" : "Chi tiết"}</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{formatDate(row.createdAt)}</td><td><strong>{row.action}</strong><small>{row.actorRole}</small></td><td>{row.actorUid}</td><td>{row.summary}<small>{row.entityType}/{row.entityId}</small></td></tr>)}</tbody></table></div></div>}
+    {loading ? <LoadingSkeleton rows={5} label={locale === "en" ? "Loading audit log" : "Đang tải nhật ký"}/> : error ? <ErrorState title={locale === "en" ? "Audit log could not be loaded" : "Không thể tải nhật ký"} description={error} retry={() => void load()} retryLabel={locale === "en" ? "Try again" : "Thử lại"}/> : rows.length === 0 ? <section className="card"><EmptyState icon={ClipboardList} title={locale === "en" ? "No audit events" : "Chưa có nhật ký"} description={locale === "en" ? "New admin events will be recorded here." : "Các hoạt động quản trị mới sẽ được ghi lại tại đây."}/></section> : <div className="card"><div className="table-wrap"><table className="data-table"><thead><tr><th>{locale === "en" ? "Time" : "Thời gian"}</th><th>{locale === "en" ? "Action" : "Hành động"}</th><th>{locale === "en" ? "Actor" : "Người thực hiện"}</th><th>{locale === "en" ? "Details" : "Chi tiết"}</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{formatDate(row.createdAt)}</td><td><strong>{row.action}</strong><small>{row.actorRole}</small></td><td>{row.actorUid}</td><td>{row.summary}<small>{row.entityType}/{row.entityId}</small></td></tr>)}</tbody></table></div></div>}
   </>;
 }

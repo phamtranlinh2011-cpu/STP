@@ -27,6 +27,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
@@ -63,12 +64,12 @@ function toMillis(ts: unknown): number {
   return 0;
 }
 
-function classifyScore(score: number): string {
-  if (score >= 90) return "Xuất sắc";
-  if (score >= 80) return "Tốt";
-  if (score >= 65) return "Khá";
-  if (score >= 50) return "Trung bình";
-  return "Yếu";
+function classifyScore(score: number, isEn = false): string {
+  if (score >= 90) return isEn ? "Excellent" : "Xuất sắc";
+  if (score >= 80) return isEn ? "Good" : "Tốt";
+  if (score >= 65) return isEn ? "Fairly good" : "Khá";
+  if (score >= 50) return isEn ? "Average" : "Trung bình";
+  return isEn ? "Poor" : "Yếu";
 }
 
 function clampNumber(raw: string, max: number): number {
@@ -78,7 +79,8 @@ function clampNumber(raw: string, max: number): number {
 }
 
 export default function DrlPage() {
-  const { user } = useApp();
+  const { user, locale } = useApp();
+  const isEn = locale === "en";
   const [records, setRecords] = useState<DrlRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -121,7 +123,7 @@ export default function DrlPage() {
         }
       } catch (err) {
         if (active) {
-          setMessage("Không thể tải dữ liệu điểm rèn luyện từ Firestore.");
+          setMessage(isEn ? "Could not load training-point records from Firestore." : "Không thể tải dữ liệu điểm rèn luyện từ Firestore.");
           setMessageType("error");
         }
         if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
@@ -183,12 +185,12 @@ export default function DrlPage() {
     setMessage("");
 
     if (!user || !db) {
-      setMessage("Bạn cần đăng nhập để lưu điểm rèn luyện.");
+      setMessage(isEn ? "Sign in to save your training points." : "Bạn cần đăng nhập để lưu điểm rèn luyện.");
       setMessageType("error");
       return;
     }
     if (!user.emailVerified) {
-      setMessage("Vui lòng xác minh email trước khi lưu điểm rèn luyện.");
+      setMessage(isEn ? "Verify your email before saving training points." : "Vui lòng xác minh email trước khi lưu điểm rèn luyện.");
       setMessageType("error");
       return;
     }
@@ -196,7 +198,7 @@ export default function DrlPage() {
     const cleanSemester = semester.trim().slice(0, 32);
     const cleanNote = note.trim().slice(0, 500);
     if (cleanSemester.length < 2) {
-      setMessage("Tên học kỳ cần ít nhất 2 ký tự (ví dụ: HK1 2026-2027).");
+      setMessage(isEn ? "The semester name must contain at least 2 characters (for example, Semester 1 2026-2027)." : "Tên học kỳ cần ít nhất 2 ký tự (ví dụ: HK1 2026-2027).");
       setMessageType("error");
       return;
     }
@@ -232,7 +234,7 @@ export default function DrlPage() {
         };
         setRecords((prev) => [updated, ...prev.filter((r) => r.id !== editingId)]);
         setSelectedId(editingId);
-        setMessage(`Đã cập nhật điểm DRL cho ${cleanSemester}.`);
+        setMessage(isEn ? `Updated training points for ${cleanSemester}.` : `Đã cập nhật điểm DRL cho ${cleanSemester}.`);
       } else {
         const ref = await addDoc(collection(db, "drlRecords"), payload);
         const created: DrlRecord = {
@@ -242,13 +244,13 @@ export default function DrlPage() {
         };
         setRecords((prev) => [created, ...prev]);
         setSelectedId(ref.id);
-        setMessage(`Đã lưu bảng điểm DRL cho ${cleanSemester}.`);
+        setMessage(isEn ? `Saved the training-point record for ${cleanSemester}.` : `Đã lưu bảng điểm DRL cho ${cleanSemester}.`);
       }
       setMessageType("success");
       setOpenForm(false);
       setEditingId(null);
     } catch (err) {
-      setMessage("Không thể lưu điểm rèn luyện. Vui lòng thử lại.");
+      setMessage(isEn ? "Could not save training points. Please try again." : "Không thể lưu điểm rèn luyện. Vui lòng thử lại.");
       setMessageType("error");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         handleFirestoreError(err, editingId ? OperationType.UPDATE : OperationType.CREATE, "drlRecords");
@@ -269,10 +271,10 @@ export default function DrlPage() {
       if (selectedId === rec.id) {
         setSelectedId(remaining[0]?.id ?? null);
       }
-      setMessage(`Đã xóa bản ghi ${rec.semester}.`);
+      setMessage(isEn ? `Deleted the record for ${rec.semester}.` : `Đã xóa bản ghi ${rec.semester}.`);
       setMessageType("success");
     } catch (err) {
-      setMessage("Không thể xóa bản ghi này.");
+      setMessage(isEn ? "Could not delete this record." : "Không thể xóa bản ghi này.");
       setMessageType("error");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         handleFirestoreError(err, OperationType.DELETE, `drlRecords/${rec.id}`);
@@ -286,8 +288,8 @@ export default function DrlPage() {
     <>
       <PageHeading
         eyebrow="STUDENT INTELLIGENCE"
-        title="Điểm rèn luyện"
-        description="Theo dõi, tự tính và lưu trữ bảng điểm rèn luyện theo từng học kỳ và từng nhóm tiêu chí."
+        title={isEn ? "Training points" : "Điểm rèn luyện"}
+        description={isEn ? "Track, calculate and store your training-point score by semester and assessment category." : "Theo dõi, tự tính và lưu trữ bảng điểm rèn luyện theo từng học kỳ và từng nhóm tiêu chí."}
         action={
           <button
             type="button"
@@ -295,7 +297,7 @@ export default function DrlPage() {
             onClick={() => (openForm ? setOpenForm(false) : startNew())}
           >
             <Plus size={15} />
-            {openForm ? "Đóng biểu mẫu" : "Cập nhật điểm DRL"}
+            {openForm ? (isEn ? "Close form" : "Đóng biểu mẫu") : (isEn ? "Update training points" : "Cập nhật điểm DRL")}
           </button>
         }
       />
@@ -306,18 +308,18 @@ export default function DrlPage() {
         <section className="card card-pad" style={{ marginBottom: 18 }}>
           <div className="panel-head">
             <div>
-              <h2 className="section-title">{editingId ? "Chỉnh sửa điểm DRL" : "Nhập điểm rèn luyện học kỳ"}</h2>
+              <h2 className="section-title">{editingId ? (isEn ? "Edit training points" : "Chỉnh sửa điểm DRL") : (isEn ? "Enter semester scores" : "Nhập điểm rèn luyện học kỳ")}</h2>
               <p className="section-subtitle">
-                Tổng điểm dự kiến: <strong>{computedTotal} / 100</strong> ({classifyScore(computedTotal)})
+                {isEn ? "Estimated total:" : "Tổng điểm dự kiến:"} <strong>{computedTotal} / 100</strong> ({classifyScore(computedTotal, isEn)})
               </p>
             </div>
-            <span className="badge badge-blue">Lưu riêng cho tài khoản của bạn</span>
+            <span className="badge badge-blue">{isEn ? "Private to your account" : "Lưu riêng cho tài khoản của bạn"}</span>
           </div>
 
           <form onSubmit={submitRecord}>
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="drl-semester">Học kỳ</label>
+                <label htmlFor="drl-semester">{isEn ? "Semester" : "Học kỳ"}</label>
                 <input
                   id="drl-semester"
                   required
@@ -325,40 +327,40 @@ export default function DrlPage() {
                   maxLength={32}
                   value={semester}
                   onChange={(e) => setSemester(e.target.value)}
-                  placeholder="Ví dụ: HK1 2026-2027"
+                  placeholder={isEn ? "Example: Semester 1 2026-2027" : "Ví dụ: HK1 2026-2027"}
                 />
               </div>
               <div className="field">
-                <label htmlFor="drl-note">Ghi chú (tùy chọn)</label>
+                <label htmlFor="drl-note">{isEn ? "Note (optional)" : "Ghi chú (tùy chọn)"}</label>
                 <input
                   id="drl-note"
                   maxLength={500}
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Ví dụ: Đã đối chiếu cổng sinh viên"
+                  placeholder={isEn ? "Example: Compared with the student portal" : "Ví dụ: Đã đối chiếu cổng sinh viên"}
                 />
               </div>
             </div>
 
             <div className="grid three-col" style={{ marginBottom: 14 }}>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c1">1. Học tập (tối đa 20)</label>
+                <label htmlFor="drl-c1">{isEn ? "1. Study (max 20)" : "1. Học tập (tối đa 20)" }</label>
                 <input id="drl-c1" type="number" min={0} max={20} step="0.5" value={studyScore} onChange={(e) => setStudyScore(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c2">2. Nội quy (tối đa 25)</label>
+                <label htmlFor="drl-c2">{isEn ? "2. Discipline (max 25)" : "2. Nội quy (tối đa 25)" }</label>
                 <input id="drl-c2" type="number" min={0} max={25} step="0.5" value={disciplineScore} onChange={(e) => setDisciplineScore(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c3">3. Hoạt động (tối đa 20)</label>
+                <label htmlFor="drl-c3">{isEn ? "3. Activities (max 20)" : "3. Hoạt động (tối đa 20)" }</label>
                 <input id="drl-c3" type="number" min={0} max={20} step="0.5" value={activityScore} onChange={(e) => setActivityScore(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c4">4. Cộng đồng (tối đa 25)</label>
+                <label htmlFor="drl-c4">{isEn ? "4. Community (max 25)" : "4. Cộng đồng (tối đa 25)" }</label>
                 <input id="drl-c4" type="number" min={0} max={25} step="0.5" value={citizenScore} onChange={(e) => setCitizenScore(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c5">5. Cán bộ / Đoàn (tối đa 10)</label>
+                <label htmlFor="drl-c5">{isEn ? "5. Leadership / Union (max 10)" : "5. Cán bộ / Đoàn (tối đa 10)" }</label>
                 <input id="drl-c5" type="number" min={0} max={10} step="0.5" value={leadershipScore} onChange={(e) => setLeadershipScore(e.target.value)} />
               </div>
             </div>
@@ -366,7 +368,7 @@ export default function DrlPage() {
             <div className="toolbar">
               <button className="btn btn-primary" type="submit" disabled={saving}>
                 <Save size={14} />
-                {saving ? "Đang lưu..." : editingId ? "Lưu thay đổi" : "Lưu bảng điểm"}
+                {saving ? (isEn ? "Saving..." : "Đang lưu...") : editingId ? (isEn ? "Save changes" : "Lưu thay đổi") : (isEn ? "Save scores" : "Lưu bảng điểm")}
               </button>
               <button
                 type="button"
@@ -376,7 +378,7 @@ export default function DrlPage() {
                   setEditingId(null);
                 }}
               >
-                Hủy
+                {isEn ? "Cancel" : "Hủy"}
               </button>
             </div>
           </form>
@@ -386,28 +388,28 @@ export default function DrlPage() {
       <div className="grid stats-grid">
         {[
           {
-            label: "Điểm DRL hiện tại",
+            label: isEn ? "Current score" : "Điểm DRL hiện tại",
             value: activeRecord ? `${activeRecord.score} / 100` : "—",
             icon: CheckCircle2,
-            foot: activeRecord ? `Xếp loại: ${classifyScore(activeRecord.score)}` : "Bấm Cập nhật điểm DRL để thêm",
+            foot: activeRecord ? `${isEn ? "Grade:" : "Xếp loại:"} ${classifyScore(activeRecord.score, isEn)}` : (isEn ? "Select Update to add a record" : "Bấm Cập nhật điểm DRL để thêm"),
           },
           {
-            label: "Học kỳ đang xem",
+            label: isEn ? "Selected semester" : "Học kỳ đang xem",
             value: activeRecord ? activeRecord.semester : "—",
             icon: CalendarClock,
-            foot: records.length > 0 ? `${records.length} học kỳ đã lưu` : "Chưa có học kỳ nào",
+            foot: records.length > 0 ? (isEn ? `${records.length} saved semester(s)` : `${records.length} học kỳ đã lưu`) : (isEn ? "No semester yet" : "Chưa có học kỳ nào"),
           },
           {
-            label: "Cập nhật gần nhất",
+            label: isEn ? "Last updated" : "Cập nhật gần nhất",
             value: activeRecord ? formatDate(activeRecord.syncedAt) : "—",
             icon: Clock3,
-            foot: activeRecord ? "Lưu trên tài khoản STP" : "Chưa thực hiện",
+            foot: activeRecord ? (isEn ? "Saved to your STP account" : "Lưu trên tài khoản STP") : (isEn ? "Not yet updated" : "Chưa thực hiện"),
           },
           {
-            label: "Chế độ theo dõi",
-            value: activeRecord ? "Đã lưu" : "Thủ công",
+            label: isEn ? "Tracking mode" : "Chế độ theo dõi",
+            value: activeRecord ? (isEn ? "Saved" : "Đã lưu") : (isEn ? "Manual" : "Thủ công"),
             icon: ShieldCheck,
-            foot: "Tự nhập & đối chiếu an toàn",
+            foot: isEn ? "Manual entry and safe review" : "Tự nhập & đối chiếu an toàn",
           },
         ].map((item) => {
           const Icon = item.icon;
@@ -432,35 +434,35 @@ export default function DrlPage() {
         <section className="card card-pad">
           <div className="panel-head">
             <div>
-              <h2 className="section-title">Phân tích điểm theo tiêu chí</h2>
+              <h2 className="section-title">{isEn ? "Score breakdown" : "Phân tích điểm theo tiêu chí"}</h2>
               <p className="section-subtitle">
-                {activeRecord ? `Chi tiết ${activeRecord.semester}` : "Cập nhật bảng điểm để xem phân bổ theo 5 tiêu chí"}
+                {activeRecord ? (isEn ? `Details for ${activeRecord.semester}` : `Chi tiết ${activeRecord.semester}`) : (isEn ? "Update your scores to see the five-category breakdown" : "Cập nhật bảng điểm để xem phân bổ theo 5 tiêu chí")}
               </p>
             </div>
             <span className={`badge ${activeRecord ? "badge-green" : ""}`}>
-              {activeRecord ? classifyScore(activeRecord.score) : "Chưa có dữ liệu"}
+              {activeRecord ? classifyScore(activeRecord.score, isEn) : (isEn ? "No data" : "Chưa có dữ liệu")}
             </span>
           </div>
 
           {loading ? (
-            <p className="muted">Đang tải dữ liệu...</p>
+            <LoadingSkeleton rows={4} label={isEn ? "Loading training points" : "Đang tải điểm rèn luyện"}/>
           ) : !activeRecord ? (
             <div className="empty-state">
               <div className="empty-icon">
                 <CalendarClock size={23} />
               </div>
-              <strong>Chưa có dữ liệu điểm rèn luyện</strong>
-              <span>Nhấn nút “Cập nhật điểm DRL” ở góc trên để lưu bảng điểm học kỳ của bạn.</span>
+              <strong>{isEn ? "No training-point data yet" : "Chưa có dữ liệu điểm rèn luyện"}</strong>
+              <span>{isEn ? "Use Update training points above to save a semester record." : "Nhấn nút “Cập nhật điểm DRL” ở góc trên để lưu bảng điểm học kỳ của bạn."}</span>
             </div>
           ) : (
             <div className="grid" style={{ gap: 14 }}>
-              {CRITERIA.map((c) => {
+              {CRITERIA.map((c, index) => {
                 const val = Number(activeRecord[c.key] ?? 0);
                 const pct = Math.max(0, Math.min(100, (val / c.max) * 100));
                 return (
                   <div key={c.key}>
                     <div className="toolbar" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-                      <span style={{ fontWeight: 600, fontSize: 13 }}>{c.label}</span>
+                      <span style={{ fontWeight: 600, fontSize: 13 }}>{isEn ? ["1. Study participation","2. Compliance with rules and regulations","3. Political, social, cultural and sports activities","4. Civic responsibility in the community","5. Class, union leadership and achievements"][index] : c.label}</span>
                       <span className="badge badge-blue">{val} / {c.max}</span>
                     </div>
                     <div className="progress">
@@ -471,7 +473,7 @@ export default function DrlPage() {
               })}
               {activeRecord.note && (
                 <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
-                  Ghi chú: {activeRecord.note}
+                  {isEn ? "Note:" : "Ghi chú:"} {activeRecord.note}
                 </p>
               )}
             </div>
@@ -481,8 +483,8 @@ export default function DrlPage() {
         <section className="card card-pad">
           <div className="panel-head">
             <div>
-              <h2 className="section-title">Kết nối an toàn</h2>
-              <p className="section-subtitle">Cách STP bảo vệ tài khoản sinh viên của bạn</p>
+              <h2 className="section-title">{isEn ? "Safety and privacy" : "Kết nối an toàn"}</h2>
+              <p className="section-subtitle">{isEn ? "How STP protects your student account" : "Cách STP bảo vệ tài khoản sinh viên của bạn"}</p>
             </div>
             <ShieldCheck size={20} color="#159b62" />
           </div>
@@ -492,8 +494,8 @@ export default function DrlPage() {
                 <LockKeyhole size={18} />
               </div>
               <div className="list-main">
-                <strong>Không yêu cầu mật khẩu cổng trường</strong>
-                <p>STP không nhận hay lưu mật khẩu cổng sinh viên TDTU để đảm bảo an toàn tuyệt đối cho tài khoản học vụ.</p>
+                <strong>{isEn ? "No university portal password required" : "Không yêu cầu mật khẩu cổng trường" }</strong>
+                <p>{isEn ? "STP does not request or store your TDTU student-portal password." : "STP không nhận hay lưu mật khẩu cổng sinh viên TDTU để đảm bảo an toàn tuyệt đối cho tài khoản học vụ." }</p>
               </div>
             </div>
             <div className="list-row">
@@ -501,8 +503,8 @@ export default function DrlPage() {
                 <ShieldCheck size={18} />
               </div>
               <div className="list-main">
-                <strong>Chỉ kết nối qua API/SSO chính thức</strong>
-                <p>Đồng bộ tự động với cổng TDTU chỉ được bật khi có phương thức truy xuất chính thức được nhà trường cho phép.</p>
+                <strong>{isEn ? "Official API/SSO only" : "Chỉ kết nối qua API/SSO chính thức" }</strong>
+                <p>{isEn ? "Automatic synchronization with TDTU is enabled only when the university authorizes an official access method." : "Đồng bộ tự động với cổng TDTU chỉ được bật khi có phương thức truy xuất chính thức được nhà trường cho phép." }</p>
               </div>
             </div>
             <div className="list-row">
@@ -510,8 +512,8 @@ export default function DrlPage() {
                 <CalendarClock size={18} />
               </div>
               <div className="list-main">
-                <strong>Lưu trữ riêng tư từng học kỳ</strong>
-                <p>Dữ liệu bạn tự nhập được lưu bảo mật theo tài khoản riêng để tiện đối chiếu qua các kỳ học.</p>
+                <strong>{isEn ? "Private semester records" : "Lưu trữ riêng tư từng học kỳ" }</strong>
+                <p>{isEn ? "Scores you enter are stored privately in your account for review across semesters." : "Dữ liệu bạn tự nhập được lưu bảo mật theo tài khoản riêng để tiện đối chiếu qua các kỳ học." }</p>
               </div>
             </div>
           </div>
@@ -521,8 +523,8 @@ export default function DrlPage() {
       <section className="card card-pad" style={{ marginTop: 18 }}>
         <div className="panel-head">
           <div>
-            <h2 className="section-title">Lịch sử điểm rèn luyện theo học kỳ</h2>
-            <p className="section-subtitle">Chọn một học kỳ để xem chi tiết hoặc chỉnh sửa</p>
+            <h2 className="section-title">{isEn ? "Semester history" : "Lịch sử điểm rèn luyện theo học kỳ" }</h2>
+            <p className="section-subtitle">{isEn ? "Select a semester to view or edit its details" : "Chọn một học kỳ để xem chi tiết hoặc chỉnh sửa" }</p>
           </div>
           <History size={18} color="var(--muted)" />
         </div>
@@ -532,8 +534,8 @@ export default function DrlPage() {
             <div className="empty-icon">
               <AlertCircle size={22} />
             </div>
-            <strong>Chưa có bản ghi học kỳ</strong>
-            <span>Khi bạn lưu bảng điểm đầu tiên, danh sách các học kỳ sẽ hiển thị tại đây.</span>
+            <strong>{isEn ? "No semester records yet" : "Chưa có bản ghi học kỳ" }</strong>
+            <span>{isEn ? "Your semester history will appear here after you save your first record." : "Khi bạn lưu bảng điểm đầu tiên, danh sách các học kỳ sẽ hiển thị tại đây."}</span>
           </div>
         ) : (
           <div className="list">
@@ -546,11 +548,11 @@ export default function DrlPage() {
                   <div className="toolbar" style={{ justifyContent: "space-between", gap: 8 }}>
                     <strong>{rec.semester}</strong>
                     <span className="badge badge-blue">
-                      {rec.score} / 100 · {classifyScore(rec.score)}
+                      {rec.score} / 100 · {classifyScore(rec.score, isEn)}
                     </span>
                   </div>
                   <p>
-                    Cập nhật {formatDate(rec.syncedAt)}
+                    {isEn ? "Updated" : "Cập nhật"} {formatDate(rec.syncedAt)}
                     {rec.note ? ` · ${rec.note}` : ""}
                   </p>
                   <div className="toolbar" style={{ marginTop: 8 }}>
@@ -560,7 +562,7 @@ export default function DrlPage() {
                       style={{ minHeight: 28, padding: "0 10px", fontSize: 11 }}
                       onClick={() => setSelectedId(rec.id)}
                     >
-                      {activeRecord?.id === rec.id ? "Đang xem" : "Xem chi tiết"}
+                      {activeRecord?.id === rec.id ? (isEn ? "Viewing" : "Đang xem") : (isEn ? "View details" : "Xem chi tiết")}
                     </button>
                     <button
                       type="button"
@@ -569,7 +571,7 @@ export default function DrlPage() {
                       onClick={() => startEdit(rec)}
                     >
                       <Edit3 size={12} />
-                      Sửa
+                      {isEn ? "Edit" : "Sửa"}
                     </button>
                     <button
                       type="button"
@@ -579,7 +581,7 @@ export default function DrlPage() {
                       onClick={() => void removeRecord(rec)}
                     >
                       <Trash2 size={12} />
-                      {deletingId === rec.id ? "Đang xóa..." : "Xóa"}
+                      {deletingId === rec.id ? (isEn ? "Deleting..." : "Đang xóa...") : (isEn ? "Delete" : "Xóa")}
                     </button>
                   </div>
                 </div>

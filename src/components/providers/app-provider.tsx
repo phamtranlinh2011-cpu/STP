@@ -25,6 +25,22 @@ export type UserPreferences = {
   fontScale: FontScale;
 };
 
+const GUEST_PREFERENCES_KEY = "stp-guest-preferences";
+
+function readGuestPreferences(): Partial<UserPreferences> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(GUEST_PREFERENCES_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object") return {};
+    const value = parsed as Record<string, unknown>;
+    return {
+      theme: value.theme === "dark" || value.theme === "system" ? value.theme : "light",
+      locale: value.locale === "en" ? "en" : "vi",
+    };
+  } catch { return {}; }
+}
+
 const DEFAULT_PREFERENCES: UserPreferences = {
   theme: "light", locale: "vi", emailNotifications: false, drlReminders: false,
   notifyLikes: true, notifyComments: true, notifyFollows: true, notifyAnnouncements: true,
@@ -98,6 +114,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (auth) return;
+    const guestPreferences = normalizePreferences({ ...DEFAULT_PREFERENCES, ...readGuestPreferences() });
+    persistedPreferencesRef.current = guestPreferences;
+    applyPreferencesState(guestPreferences);
+  }, [applyPreferencesState]);
+
+  useEffect(() => {
     if (!auth) return;
     const unsubscribe = onIdTokenChanged(auth, async current => {
       const generation = ++authEventGeneration.current;
@@ -109,10 +132,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUserRole(null);
         setMemberId(null);
         setMustChangePassword(false);
-        persistedPreferencesRef.current = DEFAULT_PREFERENCES;
+        const guestPreferences = normalizePreferences({ ...DEFAULT_PREFERENCES, ...readGuestPreferences() });
+        persistedPreferencesRef.current = guestPreferences;
         preferenceWriteVersion.current += 1;
         preferenceWriteQueue.current = Promise.resolve();
-        applyPreferencesState(DEFAULT_PREFERENCES);
+        applyPreferencesState(guestPreferences);
         return;
       }
       if (lastUserId.current !== current.uid) {
@@ -199,7 +223,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const updatePreferences = useCallback(async (patch: Partial<UserPreferences>) => {
     const targetUid = user?.uid;
-    if (!targetUid) throw new Error("Vui lòng đăng nhập trước khi lưu cài đặt.");
+    if (!targetUid) {
+      const unsupported = Object.keys(patch).filter(key => key !== "theme" && key !== "locale");
+      if (unsupported.length) throw new Error("Vui lòng đăng nhập để lưu tùy chọn tài khoản.");
+      const nextGuest = normalizePreferences({ ...preferencesRef.current, ...patch });
+      preferencesRef.current = nextGuest;
+      persistedPreferencesRef.current = nextGuest;
+      applyPreferencesState(nextGuest);
+      try { window.localStorage.setItem(GUEST_PREFERENCES_KEY, JSON.stringify({ theme: nextGuest.theme, locale: nextGuest.locale })); }
+      catch { throw new Error("Trình duyệt không cho phép lưu tùy chọn ngôn ngữ/giao diện."); }
+      return;
+    }
     const nextPrefs: UserPreferences = { ...preferencesRef.current, ...patch };
     const version = ++preferenceWriteVersion.current;
     applyPreferencesState(nextPrefs);

@@ -29,12 +29,14 @@ import {
   XCircle,
 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { logAdminAction } from "@/lib/audit-client";
+import { syncSearchIndex } from "@/lib/search-client";
 
 type AdminTab = "materials" | "tools" | "opportunities";
 type MaterialStatus = "pending" | "published" | "rejected" | "archived";
@@ -80,6 +82,21 @@ type OpportunityRecord = {
 const TOOL_CATEGORIES = ["Học tập", "Lập trình", "AI & Tự động hóa", "Thiết kế", "Tiện ích"];
 const OPP_CATEGORIES = ["Freelance", "Part-time", "Cuộc thi", "Bounty", "Học bổng", "Thực tập"];
 
+function localizeToolCategory(value: string, isEn: boolean) {
+  if (!isEn) return value;
+  return ({ "Học tập": "Learning", "Lập trình": "Programming", "AI & Tự động hóa": "AI & Automation", "Thiết kế": "Design", "Tiện ích": "Utilities" } as Record<string, string>)[value] || value;
+}
+
+function localizeMaterialCategory(value: string, isEn: boolean) {
+  if (!isEn) return value;
+  return ({ "Giáo trình": "Textbooks", "Đề thi & Ôn tập": "Exams & Revision", "Slide & Ghi chú": "Slides & Notes", "Lập trình": "Programming", "Kỹ năng": "Skills", "Khác": "Other" } as Record<string, string>)[value] || value;
+}
+
+function localizeOpportunityCategory(value: string, isEn: boolean) {
+  if (!isEn) return value;
+  return ({ "Cuộc thi": "Competition", "Học bổng": "Scholarship", "Thực tập": "Internship" } as Record<string, string>)[value] || value;
+}
+
 function toMillis(ts: unknown): number {
   if (!ts) return 0;
   if (typeof ts === "object" && ts !== null && "toMillis" in ts && typeof (ts as { toMillis?: unknown }).toMillis === "function") {
@@ -88,17 +105,18 @@ function toMillis(ts: unknown): number {
   return 0;
 }
 
-function materialStatusInfo(status: MaterialStatus) {
-  if (status === "published") return { label: "Đã duyệt", className: "badge badge-green" };
-  if (status === "rejected") return { label: "Đã từ chối", className: "badge badge-red" };
-  if (status === "archived") return { label: "Lưu trữ", className: "badge" };
-  return { label: "Chờ duyệt", className: "badge badge-blue" };
+function materialStatusInfo(status: MaterialStatus, isEn: boolean) {
+  if (status === "published") return { label: isEn ? "Approved" : "Đã duyệt", className: "badge badge-green" };
+  if (status === "rejected") return { label: isEn ? "Rejected" : "Đã từ chối", className: "badge badge-red" };
+  if (status === "archived") return { label: isEn ? "Archived" : "Lưu trữ", className: "badge" };
+  return { label: isEn ? "Pending review" : "Chờ duyệt", className: "badge badge-blue" };
 }
 
 function AdminPageInner() {
   const searchParams = useSearchParams();
   const initialTab = searchParams.get("tab");
-  const { user, authLoading, userRole } = useApp();
+  const { user, authLoading, userRole, locale } = useApp();
+  const isEn = locale === "en";
   const [role, setRole] = useState<string | undefined>();
   const [checkingRole, setCheckingRole] = useState(true);
   const [activeTab, setActiveTab] = useState<AdminTab>(
@@ -215,7 +233,7 @@ function AdminPageInner() {
           setOpportunities(oppRows);
         }
       } catch (err) {
-        if (active) setError("Không thể tải dữ liệu quản trị từ Firestore.");
+        if (active) setError(isEn ? "Unable to load admin data from Firestore." : "Không thể tải dữ liệu quản trị từ Firestore.");
         if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
           handleFirestoreError(err, OperationType.LIST, "materials");
         }
@@ -241,6 +259,7 @@ function AdminPageInner() {
         ...(note ? { reviewNote: note } : {}),
         updatedAt: serverTimestamp(),
       });
+      if (nextStatus === "published" && user) void syncSearchIndex(user, "materials", item.id).catch(() => setError(isEn ? "Material approved, but its search index has not updated yet." : "Tài liệu đã duyệt nhưng chỉ mục tìm kiếm chưa cập nhật."));
       setMaterials((prev) =>
         prev.map((m) =>
           m.id === item.id ? { ...m, status: nextStatus, ...(note ? { reviewNote: note } : {}) } : m,
@@ -249,13 +268,13 @@ function AdminPageInner() {
       await logAdminAction(`material.${nextStatus}`, "material", item.id, `Changed material status: ${item.title}`);
       setMessage(
         nextStatus === "published"
-          ? `Đã duyệt và xuất bản "${item.title}".`
+          ? (isEn ? `Approved and published "${item.title}".` : `Đã duyệt và xuất bản "${item.title}".`)
           : nextStatus === "rejected"
-            ? `Đã từ chối "${item.title}".`
-            : `Đã cập nhật trạng thái "${item.title}".`,
+            ? (isEn ? `Rejected "${item.title}".` : `Đã từ chối "${item.title}".`)
+            : (isEn ? `Updated status for "${item.title}".` : `Đã cập nhật trạng thái "${item.title}".`),
       );
     } catch (err) {
-      setError("Không thể cập nhật trạng thái tài liệu.");
+      setError(isEn ? "Unable to update the material status." : "Không thể cập nhật trạng thái tài liệu.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         handleFirestoreError(err, OperationType.UPDATE, `materials/${item.id}`);
       }
@@ -275,9 +294,9 @@ function AdminPageInner() {
       if (colName === "tools") setTools((prev) => prev.filter((x) => x.id !== id));
       if (colName === "opportunities") setOpportunities((prev) => prev.filter((x) => x.id !== id));
       await logAdminAction(`${colName}.delete`, colName.slice(0, -1), id, `Deleted ${colName}: ${titleText}`);
-      setMessage(`Đã xóa "${titleText}".`);
+      setMessage(isEn ? `Deleted "${titleText}".` : `Đã xóa "${titleText}".`);
     } catch (err) {
-      setError("Không thể xóa mục này.");
+      setError(isEn ? "Unable to delete this item." : "Không thể xóa mục này.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         handleFirestoreError(err, OperationType.DELETE, `${colName}/${id}`);
       }
@@ -300,11 +319,11 @@ function AdminPageInner() {
     const validUrl = rawUrl ? safeExternalUrl(rawUrl) : null;
 
     if (cleanTitle.length < 3 || cleanSummary.length < 10) {
-      setError("Tên tool cần ít nhất 3 ký tự và mô tả ít nhất 10 ký tự.");
+      setError(isEn ? "Tool name must contain at least 3 characters and description at least 10 characters." : "Tên tool cần ít nhất 3 ký tự và mô tả ít nhất 10 ký tự.");
       return;
     }
     if (rawUrl && !validUrl) {
-      setError("URL công cụ phải bắt đầu bằng https:// hoặc http://.");
+      setError(isEn ? "Tool URL must start with https:// or http://." : "URL công cụ phải bắt đầu bằng https:// hoặc http://.");
       return;
     }
 
@@ -320,6 +339,7 @@ function AdminPageInner() {
         status: "published",
         createdAt: serverTimestamp(),
       });
+      void syncSearchIndex(user, "tools", ref.id).catch(() => setError(isEn ? "Tool created, but its search index has not updated yet." : "Tool đã tạo nhưng chỉ mục tìm kiếm chưa cập nhật."));
       setTools((prev) => [
         {
           id: ref.id,
@@ -338,9 +358,9 @@ function AdminPageInner() {
       setToolUrl("");
       setToolSummary("");
       await logAdminAction("tool.create", "tool", ref.id, `Created tool: ${cleanTitle}`);
-      setMessage(`Đã đăng tool "${cleanTitle}" lên trang Tool.`);
+      setMessage(isEn ? `Published tool "${cleanTitle}".` : `Đã đăng tool "${cleanTitle}" lên trang Tool.`);
     } catch (err) {
-      setError("Không thể tạo tool mới.");
+      setError(isEn ? "Unable to create the tool." : "Không thể tạo tool mới.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         handleFirestoreError(err, OperationType.CREATE, "tools");
       }
@@ -363,11 +383,11 @@ function AdminPageInner() {
     const validUrl = rawUrl ? safeExternalUrl(rawUrl) : null;
 
     if (cleanTitle.length < 3 || cleanSummary.length < 10) {
-      setError("Tiêu đề cơ hội cần ít nhất 3 ký tự và mô tả ít nhất 10 ký tự.");
+      setError(isEn ? "Opportunity title must contain at least 3 characters and description at least 10 characters." : "Tiêu đề cơ hội cần ít nhất 3 ký tự và mô tả ít nhất 10 ký tự.");
       return;
     }
     if (rawUrl && !validUrl) {
-      setError("URL cơ hội phải bắt đầu bằng https:// hoặc http://.");
+      setError(isEn ? "Opportunity URL must start with https:// or http://." : "URL cơ hội phải bắt đầu bằng https:// hoặc http://.");
       return;
     }
 
@@ -383,6 +403,7 @@ function AdminPageInner() {
         status: "published",
         createdAt: serverTimestamp(),
       });
+      void syncSearchIndex(user, "opportunities", ref.id).catch(() => setError(isEn ? "Opportunity created, but its search index has not updated yet." : "Cơ hội đã tạo nhưng chỉ mục tìm kiếm chưa cập nhật."));
       setOpportunities((prev) => [
         {
           id: ref.id,
@@ -402,9 +423,9 @@ function AdminPageInner() {
       setOppUrl("");
       setOppSummary("");
       await logAdminAction("opportunity.create", "opportunity", ref.id, `Created opportunity: ${cleanTitle}`);
-      setMessage(`Đã đăng cơ hội "${cleanTitle}" lên trang Kiếm tiền.`);
+      setMessage(isEn ? `Published opportunity "${cleanTitle}".` : `Đã đăng cơ hội "${cleanTitle}" lên trang cơ hội.`);
     } catch (err) {
-      setError("Không thể tạo cơ hội mới.");
+      setError(isEn ? "Unable to create the opportunity." : "Không thể tạo cơ hội mới.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         handleFirestoreError(err, OperationType.CREATE, "opportunities");
       }
@@ -423,54 +444,54 @@ function AdminPageInner() {
     <>
       <PageHeading
         eyebrow="CONTROL CENTER"
-        title="Quản trị STP"
-        description="Kiểm duyệt tài liệu do thành viên gửi lên, quản lý Tool và đăng tải cơ hội mới cho cộng đồng."
+        title={isEn ? "STP administration" : "Quản trị STP"}
+        description={isEn ? "Review member-submitted materials, manage student tools and publish opportunities for the community." : "Kiểm duyệt tài liệu do thành viên gửi lên, quản lý Tool và đăng tải cơ hội mới cho cộng đồng."}
       />
       {checkingRole ? (
-        <div className="card card-pad">Đang kiểm tra quyền...</div>
+        <div className="card card-pad">{isEn ? "Checking permissions..." : "Đang kiểm tra quyền..."}</div>
       ) : !hasAdminAccess ? (
         <section className="card card-pad" style={{ textAlign: "center", padding: 42 }}>
           <ShieldAlert size={34} color="var(--red)" />
-          <h2 className="section-title" style={{ marginTop: 12 }}>Không có quyền truy cập</h2>
-          <p className="muted">Khu vực này chỉ dành cho tài khoản quản trị viên STP đã xác minh.</p>
+          <h2 className="section-title" style={{ marginTop: 12 }}>{isEn ? "Access denied" : "Không có quyền truy cập"}</h2>
+          <p className="muted">{isEn ? "This area is restricted to verified STP administrators." : "Khu vực này chỉ dành cho tài khoản quản trị viên STP đã xác minh."}</p>
         </section>
       ) : (
         <>
           <div className="grid three-col" style={{ marginBottom: 20 }}>
             <section className="card card-pad">
               <div className="stat-top">
-                <span>Tài liệu chờ duyệt</span>
+                <span>{isEn ? "Materials pending review" : "Tài liệu chờ duyệt"}</span>
                 <span className="stat-icon"><Clock3 size={17} /></span>
               </div>
               <div className="stat-value">{pendingCount}</div>
-              <div className="stat-foot">Tổng {materials.length} tài liệu đã gửi</div>
+              <div className="stat-foot">{isEn ? `${materials.length} materials submitted` : `Tổng ${materials.length} tài liệu đã gửi`}</div>
             </section>
             <section className="card card-pad">
               <div className="stat-top">
-                <span>Tool đang hiển thị</span>
+                <span>{isEn ? "Published tools" : "Tool đang hiển thị"}</span>
                 <span className="stat-icon"><Wrench size={17} /></span>
               </div>
               <div className="stat-value">{tools.filter((x) => x.status === "published").length}</div>
-              <div className="stat-foot">Tổng {tools.length} công cụ</div>
+              <div className="stat-foot">{isEn ? `${tools.length} tools` : `Tổng ${tools.length} công cụ`}</div>
             </section>
             <section className="card card-pad">
               <div className="stat-top">
-                <span>Cơ hội đang mở</span>
+                <span>{isEn ? "Open opportunities" : "Cơ hội đang mở"}</span>
                 <span className="stat-icon"><BriefcaseBusiness size={17} /></span>
               </div>
               <div className="stat-value">{opportunities.filter((x) => x.status === "published").length}</div>
-              <div className="stat-foot">Tổng {opportunities.length} cơ hội</div>
+              <div className="stat-foot">{isEn ? `${opportunities.length} opportunities` : `Tổng ${opportunities.length} cơ hội`}</div>
             </section>
           </div>
 
           <div className="toolbar" style={{ marginBottom: 18, flexWrap: "wrap" }}>
-            <Link className="btn btn-outline" href="/admin/news">Tin tức</Link>
-            <Link className="btn btn-outline" href="/admin/reports">Báo cáo</Link>
-            <Link className="btn btn-outline" href="/admin/audit">Audit log</Link>
-            <Link className="btn btn-outline" href="/admin/notifications">Thông báo</Link>
-            <Link className="btn btn-outline" href="/admin/deletion-requests">Yêu cầu xóa tài khoản</Link>
-            <Link className="btn btn-outline" href="/admin/monitoring">Giám sát</Link>
-            {effectiveRole === "super_admin" && <Link className="btn btn-outline" href="/admin/users">Thành viên</Link>}
+            <Link className="btn btn-outline" href="/admin/news">{isEn ? "News" : "Tin tức"}</Link>
+            <Link className="btn btn-outline" href="/admin/reports">{isEn ? "Reports" : "Báo cáo"}</Link>
+            <Link className="btn btn-outline" href="/admin/audit">{isEn ? "Audit log" : "Nhật ký quản trị"}</Link>
+            <Link className="btn btn-outline" href="/admin/notifications">{isEn ? "Notifications" : "Thông báo"}</Link>
+            <Link className="btn btn-outline" href="/admin/deletion-requests">{isEn ? "Account deletion requests" : "Yêu cầu xóa tài khoản"}</Link>
+            <Link className="btn btn-outline" href="/admin/monitoring">{isEn ? "Monitoring" : "Giám sát"}</Link>
+            {effectiveRole === "super_admin" && <Link className="btn btn-outline" href="/admin/users">{isEn ? "Members" : "Thành viên"}</Link>}
           </div>
           <div className="toolbar" style={{ marginBottom: 18 }}>
             <button
@@ -479,7 +500,7 @@ function AdminPageInner() {
               onClick={() => setActiveTab("materials")}
             >
               <BookOpen size={15} />
-              Duyệt tài liệu {pendingCount > 0 ? `(${pendingCount})` : ""}
+              {isEn ? "Review materials" : "Duyệt tài liệu"} {pendingCount > 0 ? `(${pendingCount})` : ""}
             </button>
             <button
               type="button"
@@ -487,7 +508,7 @@ function AdminPageInner() {
               onClick={() => setActiveTab("tools")}
             >
               <Wrench size={15} />
-              Quản lý Tool
+              {isEn ? "Manage tools" : "Quản lý Tool"}
             </button>
             <button
               type="button"
@@ -495,7 +516,7 @@ function AdminPageInner() {
               onClick={() => setActiveTab("opportunities")}
             >
               <BriefcaseBusiness size={15} />
-              Quản lý Kiếm tiền
+              {isEn ? "Manage opportunities" : "Quản lý cơ hội"}
             </button>
           </div>
 
@@ -506,9 +527,9 @@ function AdminPageInner() {
             <section className="card card-pad">
               <div className="panel-head">
                 <div>
-                  <h2 className="section-title">Kiểm duyệt tài liệu cộng đồng</h2>
+                  <h2 className="section-title">{isEn ? "Community material moderation" : "Kiểm duyệt tài liệu cộng đồng"}</h2>
                   <p className="section-subtitle">
-                    Tài liệu thành viên gửi lên mặc định chờ duyệt và chỉ hiển thị ở trang Tài liệu sau khi bạn xác nhận.
+                    {isEn ? "Member submissions are held for review and appear on Materials only after approval." : "Tài liệu thành viên gửi lên mặc định chờ duyệt và chỉ hiển thị ở trang Tài liệu sau khi bạn xác nhận."}
                   </p>
                 </div>
                 <div className="toolbar">
@@ -521,39 +542,39 @@ function AdminPageInner() {
                       onClick={() => setMaterialFilter(statusKey)}
                     >
                       {statusKey === "pending"
-                        ? `Chờ duyệt (${pendingCount})`
+                        ? (isEn ? `Pending (${pendingCount})` : `Chờ duyệt (${pendingCount})`)
                         : statusKey === "published"
-                          ? "Đã duyệt"
+                          ? (isEn ? "Approved" : "Đã duyệt")
                           : statusKey === "rejected"
-                            ? "Từ chối"
-                            : "Tất cả"}
+                            ? (isEn ? "Rejected" : "Từ chối")
+                            : (isEn ? "All" : "Tất cả")}
                     </button>
                   ))}
                 </div>
               </div>
 
               {loadingData ? (
-                <p className="muted">Đang tải danh sách tài liệu...</p>
+                <LoadingSkeleton rows={4} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/>
               ) : filteredMaterials.length === 0 ? (
                 <EmptyState
                   icon={BookOpen}
-                  title="Không có tài liệu trong mục này"
-                  description="Khi thành viên gửi tài liệu mới, danh sách chờ duyệt sẽ hiển thị tại đây."
+                  title={isEn ? "No materials in this view" : "Không có tài liệu trong mục này"}
+                  description={isEn ? "New member submissions will appear here for review." : "Khi thành viên gửi tài liệu mới, danh sách chờ duyệt sẽ hiển thị tại đây."}
                 />
               ) : (
                 <div className="grid">
                   {filteredMaterials.map((item) => {
-                    const badge = materialStatusInfo(item.status);
+                    const badge = materialStatusInfo(item.status, isEn);
                     const safeUrl = safeExternalUrl(item.sourceUrl);
                     const isBusy = busyId === item.id;
                     return (
                       <article className="card item-card" key={item.id} style={{ boxShadow: "none" }}>
                         <div className="item-meta">
                           <span className={badge.className}>{badge.label}</span>
-                          <span className="badge badge-blue">{item.category}</span>
+                          <span className="badge badge-blue">{localizeMaterialCategory(item.category, isEn)}</span>
                           {item.format && <span className="badge">{item.format}</span>}
                           <span>·</span>
-                          <span>Người gửi: {item.authorName}</span>
+                          <span>{isEn ? "Submitted by:" : "Người gửi:"} {item.authorName}</span>
                           <span>·</span>
                           <span>{formatDate(item.createdAt)}</span>
                         </div>
@@ -567,17 +588,17 @@ function AdminPageInner() {
                             className="text-link"
                             style={{ display: "inline-block", marginTop: 10 }}
                           >
-                            Kiểm tra liên kết tài liệu <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
+                            {isEn ? "Check material link" : "Kiểm tra liên kết tài liệu"} <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
                           </a>
                         )}
                         <div className="field" style={{ marginTop: 14, marginBottom: 10 }}>
-                          <label htmlFor={`note-${item.id}`}>Ghi chú duyệt (tùy chọn)</label>
+                          <label htmlFor={`note-${item.id}`}>{isEn ? "Review note (optional)" : "Ghi chú duyệt (tùy chọn)"}</label>
                           <input
                             id={`note-${item.id}`}
                             maxLength={500}
                             value={reviewNotes[item.id] ?? item.reviewNote ?? ""}
                             onChange={(e) => setReviewNotes((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                            placeholder="Nhập lý do từ chối hoặc ghi chú cho thành viên..."
+                            placeholder={isEn ? "Enter a rejection reason or a note for the member..." : "Nhập lý do từ chối hoặc ghi chú cho thành viên..."}
                           />
                         </div>
                         <div className="toolbar">
@@ -589,7 +610,7 @@ function AdminPageInner() {
                               onClick={() => void moderateMaterial(item, "published")}
                             >
                               <CheckCircle2 size={14} />
-                              Duyệt đăng
+                              {isEn ? "Approve & publish" : "Duyệt đăng"}
                             </button>
                           )}
                           {item.status !== "rejected" && (
@@ -600,7 +621,7 @@ function AdminPageInner() {
                               onClick={() => void moderateMaterial(item, "rejected")}
                             >
                               <XCircle size={14} />
-                              Từ chối
+                              {isEn ? "Reject" : "Từ chối"}
                             </button>
                           )}
                           <button
@@ -610,7 +631,7 @@ function AdminPageInner() {
                             onClick={() => void removeItem("materials", item.id, item.title)}
                           >
                             <Trash2 size={14} />
-                            Xóa
+                            {isEn ? "Delete" : "Xóa"}
                           </button>
                         </div>
                       </article>
@@ -626,17 +647,17 @@ function AdminPageInner() {
               <section className="card card-pad">
                 <div className="panel-head">
                   <div>
-                    <h2 className="section-title">Danh sách Tool ({tools.length})</h2>
-                    <p className="section-subtitle">Hiển thị tại trang Tool trong workspace</p>
+                    <h2 className="section-title">{isEn ? `Tools (${tools.length})` : `Danh sách Tool (${tools.length})`}</h2>
+                    <p className="section-subtitle">{isEn ? "Displayed on the Tools page" : "Hiển thị tại trang Tool trong workspace"}</p>
                   </div>
                 </div>
                 {loadingData ? (
-                  <p className="muted">Đang tải...</p>
+                  <LoadingSkeleton rows={4} label={isEn ? "Loading items" : "Đang tải nội dung"}/>
                 ) : tools.length === 0 ? (
                   <EmptyState
                     icon={Wrench}
-                    title="Chưa có tool nào"
-                    description="Dùng biểu mẫu bên cạnh để đăng tool đầu tiên."
+                    title={isEn ? "No tools yet" : "Chưa có tool nào"}
+                    description={isEn ? "Use the form beside this list to publish the first tool." : "Dùng biểu mẫu bên cạnh để đăng tool đầu tiên."}
                   />
                 ) : (
                   <div className="list">
@@ -648,14 +669,14 @@ function AdminPageInner() {
                           <div className="list-main">
                             <div className="toolbar" style={{ justifyContent: "space-between" }}>
                               <strong>{item.title}</strong>
-                              <span className="badge badge-blue">{item.category}</span>
+                              <span className="badge badge-blue">{localizeToolCategory(item.category, isEn)}</span>
                             </div>
                             <p>{item.summary}</p>
                             <div className="toolbar" style={{ marginTop: 8 }}>
-                              <span className="badge">{item.pricing || "Xem chi tiết"}</span>
+                              <span className="badge">{item.pricing || (isEn ? "View details" : "Xem chi tiết")}</span>
                               {safeUrl && (
                                 <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
-                                  Mở link <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
+                                  {isEn ? "Open link" : "Mở liên kết"} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
                                 </a>
                               )}
                               <button
@@ -666,7 +687,7 @@ function AdminPageInner() {
                                 onClick={() => void removeItem("tools", item.id, item.title)}
                               >
                                 <Trash2 size={12} />
-                                Xóa
+                                {isEn ? "Delete" : "Xóa"}
                               </button>
                             </div>
                           </div>
@@ -680,13 +701,13 @@ function AdminPageInner() {
               <section className="card card-pad">
                 <div className="panel-head">
                   <div>
-                    <h2 className="section-title">Thêm Tool mới</h2>
-                    <p className="section-subtitle">Xuất bản ngay lên trang Tool</p>
+                    <h2 className="section-title">{isEn ? "Add a tool" : "Thêm Tool mới"}</h2>
+                    <p className="section-subtitle">{isEn ? "Publish on the Tools page immediately" : "Xuất bản ngay lên trang Tool"}</p>
                   </div>
                 </div>
                 <form onSubmit={createTool}>
                   <div className="field">
-                    <label htmlFor="tool-title">Tên công cụ</label>
+                    <label htmlFor="tool-title">{isEn ? "Tool name" : "Tên công cụ"}</label>
                     <input
                       id="tool-title"
                       required
@@ -694,29 +715,29 @@ function AdminPageInner() {
                       maxLength={160}
                       value={toolTitle}
                       onChange={(e) => setToolTitle(e.target.value)}
-                      placeholder="Ví dụ: Notion Student Plus"
+                      placeholder={isEn ? "Example: Notion Student Plus" : "Ví dụ: Notion Student Plus"}
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="tool-category">Danh mục</label>
+                    <label htmlFor="tool-category">{isEn ? "Category" : "Danh mục"}</label>
                     <select id="tool-category" value={toolCategory} onChange={(e) => setToolCategory(e.target.value)}>
                       {TOOL_CATEGORIES.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                        <option key={c} value={c}>{localizeToolCategory(c, isEn)}</option>
                       ))}
                     </select>
                   </div>
                   <div className="field">
-                    <label htmlFor="tool-pricing">Chi phí / Gói</label>
+                    <label htmlFor="tool-pricing">{isEn ? "Price / Plan" : "Chi phí / Gói"}</label>
                     <input
                       id="tool-pricing"
                       maxLength={120}
                       value={toolPricing}
                       onChange={(e) => setToolPricing(e.target.value)}
-                      placeholder="Miễn phí cho sinh viên"
+                      placeholder={isEn ? "Free for students" : "Miễn phí cho sinh viên"}
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="tool-url">Liên kết chính thức</label>
+                    <label htmlFor="tool-url">{isEn ? "Official link" : "Liên kết chính thức"}</label>
                     <input
                       id="tool-url"
                       type="url"
@@ -727,7 +748,7 @@ function AdminPageInner() {
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="tool-summary">Mô tả công cụ</label>
+                    <label htmlFor="tool-summary">{isEn ? "Tool description" : "Mô tả công cụ"}</label>
                     <textarea
                       id="tool-summary"
                       rows={4}
@@ -736,12 +757,12 @@ function AdminPageInner() {
                       maxLength={2000}
                       value={toolSummary}
                       onChange={(e) => setToolSummary(e.target.value)}
-                      placeholder="Công cụ giúp ích gì cho việc học và thực hành..."
+                      placeholder={isEn ? "How does this tool help with learning and practice?" : "Công cụ giúp ích gì cho việc học và thực hành..."}
                     />
                   </div>
                   <button className="btn btn-primary" type="submit" style={{ width: "100%" }} disabled={creatingTool}>
                     <Plus size={15} />
-                    {creatingTool ? "Đang đăng..." : "Đăng Tool"}
+                    {creatingTool ? (isEn ? "Publishing..." : "Đang đăng...") : (isEn ? "Publish tool" : "Đăng Tool")}
                   </button>
                 </form>
               </section>
@@ -753,17 +774,17 @@ function AdminPageInner() {
               <section className="card card-pad">
                 <div className="panel-head">
                   <div>
-                    <h2 className="section-title">Cơ hội đã đăng ({opportunities.length})</h2>
-                    <p className="section-subtitle">Hiển thị tại trang Kiếm tiền</p>
+                    <h2 className="section-title">{isEn ? `Published opportunities (${opportunities.length})` : `Cơ hội đã đăng (${opportunities.length})`}</h2>
+                    <p className="section-subtitle">{isEn ? "Displayed on the Opportunities page" : "Hiển thị tại trang Kiếm tiền"}</p>
                   </div>
                 </div>
                 {loadingData ? (
-                  <p className="muted">Đang tải...</p>
+                  <LoadingSkeleton rows={4} label={isEn ? "Loading items" : "Đang tải nội dung"}/>
                 ) : opportunities.length === 0 ? (
                   <EmptyState
                     icon={BriefcaseBusiness}
-                    title="Chưa có cơ hội nào"
-                    description="Dùng biểu mẫu bên cạnh để đăng cơ hội đầu tiên."
+                    title={isEn ? "No opportunities yet" : "Chưa có cơ hội nào"}
+                    description={isEn ? "Use the form beside this list to publish the first opportunity." : "Dùng biểu mẫu bên cạnh để đăng cơ hội đầu tiên."}
                   />
                 ) : (
                   <div className="list">
@@ -775,14 +796,14 @@ function AdminPageInner() {
                           <div className="list-main">
                             <div className="toolbar" style={{ justifyContent: "space-between" }}>
                               <strong>{item.title}</strong>
-                              <span className="badge badge-blue">{item.category}</span>
+                              <span className="badge badge-blue">{localizeOpportunityCategory(item.category, isEn)}</span>
                             </div>
                             <p>{item.summary}</p>
                             <div className="toolbar" style={{ marginTop: 8 }}>
-                              <span className="badge">{item.reward || "Xem chi tiết"}</span>
+                              <span className="badge">{item.reward || (isEn ? "View details" : "Xem chi tiết")}</span>
                               {safeUrl && (
                                 <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
-                                  Mở link <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
+                                  {isEn ? "Open link" : "Mở liên kết"} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
                                 </a>
                               )}
                               <button
@@ -793,7 +814,7 @@ function AdminPageInner() {
                                 onClick={() => void removeItem("opportunities", item.id, item.title)}
                               >
                                 <Trash2 size={12} />
-                                Xóa
+                                {isEn ? "Delete" : "Xóa"}
                               </button>
                             </div>
                           </div>
@@ -807,13 +828,13 @@ function AdminPageInner() {
               <section className="card card-pad">
                 <div className="panel-head">
                   <div>
-                    <h2 className="section-title">Thêm cơ hội mới</h2>
-                    <p className="section-subtitle">Xuất bản lên trang Kiếm tiền & cơ hội</p>
+                    <h2 className="section-title">{isEn ? "Add an opportunity" : "Thêm cơ hội mới"}</h2>
+                    <p className="section-subtitle">{isEn ? "Publish on the Opportunities page" : "Xuất bản lên trang Kiếm tiền & cơ hội"}</p>
                   </div>
                 </div>
                 <form onSubmit={createOpportunity}>
                   <div className="field">
-                    <label htmlFor="opp-title">Tiêu đề cơ hội</label>
+                    <label htmlFor="opp-title">{isEn ? "Opportunity title" : "Tiêu đề cơ hội"}</label>
                     <input
                       id="opp-title"
                       required
@@ -821,29 +842,29 @@ function AdminPageInner() {
                       maxLength={160}
                       value={oppTitle}
                       onChange={(e) => setOppTitle(e.target.value)}
-                      placeholder="Ví dụ: Học bổng Kỹ sư tài năng 2026"
+                      placeholder={isEn ? "Example: Future Engineers Scholarship 2026" : "Ví dụ: Học bổng Kỹ sư tài năng 2026"}
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="opp-category">Danh mục</label>
+                    <label htmlFor="opp-category">{isEn ? "Category" : "Danh mục"}</label>
                     <select id="opp-category" value={oppCategory} onChange={(e) => setOppCategory(e.target.value)}>
                       {OPP_CATEGORIES.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                        <option key={c} value={c}>{localizeOpportunityCategory(c, isEn)}</option>
                       ))}
                     </select>
                   </div>
                   <div className="field">
-                    <label htmlFor="opp-reward">Phần thưởng / Mức hỗ trợ</label>
+                    <label htmlFor="opp-reward">{isEn ? "Reward / Support" : "Phần thưởng / Mức hỗ trợ"}</label>
                     <input
                       id="opp-reward"
                       maxLength={120}
                       value={oppReward}
                       onChange={(e) => setOppReward(e.target.value)}
-                      placeholder="Ví dụ: 5.000.000đ / Học bổng 100%"
+                      placeholder={isEn ? "Example: VND 5,000,000 / 100% scholarship" : "Ví dụ: 5.000.000đ / Học bổng 100%"}
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="opp-url">Nguồn chính thức</label>
+                    <label htmlFor="opp-url">{isEn ? "Official source" : "Nguồn chính thức"}</label>
                     <input
                       id="opp-url"
                       type="url"
@@ -854,7 +875,7 @@ function AdminPageInner() {
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="opp-summary">Mô tả chi tiết</label>
+                    <label htmlFor="opp-summary">{isEn ? "Detailed description" : "Mô tả chi tiết"}</label>
                     <textarea
                       id="opp-summary"
                       rows={4}
@@ -863,12 +884,12 @@ function AdminPageInner() {
                       maxLength={2000}
                       value={oppSummary}
                       onChange={(e) => setOppSummary(e.target.value)}
-                      placeholder="Điều kiện tham gia, quyền lợi và thông tin quan trọng..."
+                      placeholder={isEn ? "Eligibility, benefits and important details..." : "Điều kiện tham gia, quyền lợi và thông tin quan trọng..."}
                     />
                   </div>
                   <button className="btn btn-primary" type="submit" style={{ width: "100%" }} disabled={creatingOpp}>
                     <Plus size={15} />
-                    {creatingOpp ? "Đang đăng..." : "Đăng cơ hội"}
+                    {creatingOpp ? (isEn ? "Publishing..." : "Đang đăng...") : (isEn ? "Publish opportunity" : "Đăng cơ hội")}
                   </button>
                 </form>
               </section>
@@ -880,9 +901,14 @@ function AdminPageInner() {
   );
 }
 
+function AdminPageFallback() {
+  const { locale } = useApp();
+  return <LoadingSkeleton rows={5} label={locale === "en" ? "Loading admin workspace" : "Đang tải khu vực quản trị"}/>;
+}
+
 export default function AdminPage() {
   return (
-    <Suspense fallback={<div className="card card-pad">Đang tải khu vực quản trị...</div>}>
+    <Suspense fallback={<AdminPageFallback />}>
       <AdminPageInner />
     </Suspense>
   );

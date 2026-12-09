@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { DocumentData } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { signStoragePath, storagePathFromValue } from "@/lib/media-server";
 
 export const runtime = "nodejs";
 
@@ -9,8 +10,10 @@ function toIso(value: unknown): string | null {
   try { return (value as { toDate: () => Date }).toDate().toISOString(); } catch { return null; }
 }
 
-function publicPost(data: DocumentData, id: string) {
-  return { id, title: String(data.title ?? ""), content: String(data.content ?? "").slice(0, 700), category: String(data.category ?? ""), imageUrl: typeof data.imageUrl === "string" ? data.imageUrl : null, createdAt: toIso(data.createdAt) };
+async function publicPost(data: DocumentData, id: string) {
+  const imagePath = storagePathFromValue(data.imagePath || data.imageUrl);
+  const imageUrl = imagePath && imagePath.startsWith(`forum-images/${String(data.authorId || "")}/`) ? await signStoragePath(imagePath) : null;
+  return { id, title: String(data.title ?? ""), content: String(data.content ?? "").slice(0, 700), category: String(data.category ?? ""), imageUrl, createdAt: toIso(data.createdAt) };
 }
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -62,15 +65,27 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       commentsQuery.orderBy("createdAt", "desc").limit(8).get(),
       materialsQuery.orderBy("createdAt", "desc").limit(8).get(),
     ]);
+    if (!memberAccount.exists || memberAccount.get("status") !== "active") {
+      return NextResponse.json({ message: "Không tìm thấy hồ sơ." }, { status: 404, headers: { "Cache-Control": "no-store" } });
+    }
 
     const visibleComments: Array<{ id: string; postId: string; content: string; createdAt: string | null }> = [];
+    const commentParentIds = [...new Set(recentComments.docs.map(comment => String(comment.get("postId") || "")).filter(Boolean))];
+    const commentParents = await Promise.all(commentParentIds.map(postId => db.collection("forumPosts").doc(postId).get()));
+    const visibleParentIds = new Set(commentParents.filter(parent => parent.exists && parent.get("status") === "published").map(parent => parent.id));
     for (const comment of recentComments.docs) {
       const postId = String(comment.get("postId") || "");
-      if (!postId) continue;
-      const parentPost = await db.collection("forumPosts").doc(postId).get();
-      if (!parentPost.exists || parentPost.get("status") !== "published") continue;
+      if (!visibleParentIds.has(postId)) continue;
       visibleComments.push({ id: comment.id, postId, content: String(comment.get("content") || "").slice(0, 500), createdAt: toIso(comment.get("createdAt")) });
     }
+
+    const avatarPath = storagePathFromValue(profile.avatarUrl);
+    const coverPath = storagePathFromValue(profile.coverUrl);
+    const [avatarUrl, coverUrl, signedPosts] = await Promise.all([
+      avatarPath && avatarPath.startsWith(`avatars/${memberUid}/`) ? signStoragePath(avatarPath) : Promise.resolve(null),
+      coverPath && coverPath.startsWith(`profile-covers/${memberUid}/`) ? signStoragePath(coverPath) : Promise.resolve(null),
+      Promise.all(recentPosts.docs.map(document => publicPost(document.data(), document.id))),
+    ]);
 
     return NextResponse.json({
       profile: {
@@ -78,14 +93,14 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         fullName: String(profile.fullName || "STP Member"), username: String(profile.username || "member"),
         bio: String(profile.bio || ""), role: String(profile.role || "member"),
         emailVerified: profile.emailVerified === true,
-        avatarUrl: typeof profile.avatarUrl === "string" ? profile.avatarUrl : null,
-        coverUrl: typeof profile.coverUrl === "string" ? profile.coverUrl : null,
+        avatarUrl, avatarPath: avatarPath && avatarPath.startsWith(`avatars/${memberUid}/`) ? avatarPath : null,
+        coverUrl, coverPath: coverPath && coverPath.startsWith(`profile-covers/${memberUid}/`) ? coverPath : null,
         profileVisibility: profile.profileVisibility === "private" ? "private" : "members",
         createdAt: toIso(profile.createdAt),
       },
       stats: { followers: followers.data().count, following: following.data().count, posts: posts.data().count, comments: comments.data().count, materials: materials.data().count, likes: Number.isFinite(Number(memberAccount.get("receivedLikesCount"))) ? Math.max(0, Math.floor(Number(memberAccount.get("receivedLikesCount") || 0))) : 0 },
       activity: {
-        posts: recentPosts.docs.map(doc => publicPost(doc.data(), doc.id)),
+        posts: signedPosts,
         comments: visibleComments,
         materials: recentMaterials.docs.map(doc => ({ id: doc.id, title: String(doc.get("title") || ""), summary: String(doc.get("summary") || "").slice(0, 500), category: String(doc.get("category") || ""), createdAt: toIso(doc.get("createdAt")) })),
       },

@@ -25,7 +25,7 @@ export async function GET(request: Request) {
     const { db } = await requireAdmin(request);
     const url = new URL(request.url);
     const status = url.searchParams.get("status");
-    const allowed = ["pending", "reviewing", "rejected", "processed"];
+    const allowed = ["pending", "reviewing", "approved", "failed", "processing", "rejected"];
     const requestCollection = db.collection("accountDeletionRequests");
     const snapshot = status && allowed.includes(status)
       ? await requestCollection.where("status", "==", status).orderBy("createdAt", "desc").limit(100).get()
@@ -56,8 +56,11 @@ export async function POST(request: Request) {
     const body = JSON.parse(raw) as { id?: unknown; status?: unknown };
     const id = typeof body.id === "string" ? body.id.trim() : "";
     const status = body.status;
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || !["reviewing", "rejected", "processed"].includes(String(status))) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || !["reviewing", "rejected", "approved"].includes(String(status))) {
       return NextResponse.json({ message: "Invalid request or status." }, { status: 400 });
+    }
+    if (status === "approved" && role !== "super_admin") {
+      return NextResponse.json({ message: "Only a Super Admin can approve irreversible account deletion." }, { status: 403 });
     }
     const ref = db.collection("accountDeletionRequests").doc(id);
     await db.runTransaction(async transaction => {
@@ -65,6 +68,8 @@ export async function POST(request: Request) {
       if (!snap.exists) throw new Error("NOT_FOUND");
       const current = String(snap.get("status") || "pending");
       if (["rejected", "processed"].includes(current)) throw new Error("ALREADY_CLOSED");
+      if (current === "approved" && status !== "approved") throw new Error("ALREADY_APPROVED");
+      if (current === "processing") throw new Error("ALREADY_PROCESSING");
       transaction.update(ref, {
         status,
         reviewerUid: uid,
@@ -80,6 +85,7 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof Error && error.message === "NOT_FOUND") return NextResponse.json({ message: "Request not found." }, { status: 404 });
     if (error instanceof Error && error.message === "ALREADY_CLOSED") return NextResponse.json({ message: "This request is already closed." }, { status: 409 });
+    if (error instanceof Error && ["ALREADY_APPROVED", "ALREADY_PROCESSING"].includes(error.message)) return NextResponse.json({ message: "This request is already approved or processing." }, { status: 409 });
     if (error instanceof Error && error.message === "FORBIDDEN") return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     return NextResponse.json({ message: "Unable to update deletion request." }, { status: 400 });
   }

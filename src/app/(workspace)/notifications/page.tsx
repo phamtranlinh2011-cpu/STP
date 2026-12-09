@@ -69,6 +69,24 @@ function noticeIcon(type?: NoticeType) {
   return Wrench;
 }
 
+function noticeTitle(item: Notice, isEn: boolean): string {
+  if (item.type === "like") return isEn ? "Someone liked your post" : "Có người thích bài viết của bạn";
+  if (item.type === "comment") return isEn ? "New comment on your post" : "Có bình luận mới trên bài viết của bạn";
+  if (item.type === "follow") return isEn ? "You have a new follower" : "Có người mới theo dõi bạn";
+  return item.title;
+}
+
+function noticeBody(item: Notice, isEn: boolean): string {
+  const actor = item.actorName?.trim() || (isEn ? "A member" : "Một thành viên");
+  if (item.type === "like") return isEn ? `${actor} liked your post.` : `${actor} đã thích bài viết của bạn.`;
+  if (item.type === "follow") return isEn ? `${actor} started following you.` : `${actor} đã bắt đầu theo dõi bạn.`;
+  if (item.type === "comment") {
+    const content = item.body.startsWith(`${item.actorName || ""}:`) ? item.body.slice((item.actorName || "").length + 1).trim() : item.body;
+    return `${actor}: ${content}`;
+  }
+  return item.body;
+}
+
 export default function NotificationsPage() {
   const router = useRouter();
   const { user, locale } = useApp();
@@ -201,7 +219,7 @@ export default function NotificationsPage() {
           return <article className={`notification-row ${item.isRead ? "read" : "unread"}`} key={item.id}>
             <button className="notification-open" type="button" onClick={() => void openNotice(item)} aria-label={isEn ? "Open notification" : "Mở thông báo"}>
               <span className={`notification-icon type-${item.type || "other"}`}><Icon size={18}/></span>
-              <span className="notification-copy"><span className="notification-title-line"><strong>{item.title}</strong>{!item.isRead && <i/>}</span><span>{item.actorName && <b>{item.actorName} · </b>}{item.body}</span><small><Clock3 size={11}/>{relativeTime(item.createdAt, isEn)}</small>
+              <span className="notification-copy"><span className="notification-title-line"><strong>{noticeTitle(item, isEn)}</strong>{!item.isRead && <i/>}</span><span>{noticeBody(item, isEn)}</span><small><Clock3 size={11}/>{relativeTime(item.createdAt, isEn)}</small>
               </span>
             </button>
             <div className="notification-row-actions">{!item.isRead && <button type="button" title={isEn ? "Mark read" : "Đánh dấu đã đọc"} aria-label={isEn ? "Mark read" : "Đánh dấu đã đọc"} disabled={busyIds.includes(item.id)} onClick={() => void markRead(item)}><Check size={15}/></button>}<button type="button" title={isEn ? "Delete" : "Xóa"} aria-label={isEn ? "Delete" : "Xóa"} disabled={busyIds.includes(item.id)} onClick={() => void removeNotification(item)}><Trash2 size={15}/></button></div>

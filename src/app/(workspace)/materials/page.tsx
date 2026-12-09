@@ -31,10 +31,14 @@ import {
 import { PageHeading } from "@/components/ui/page-heading";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
+import { includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
+import { normalizeSearchText } from "@/lib/search-index.mjs";
 
 type MaterialStatus = "pending" | "published" | "rejected" | "archived";
 
@@ -73,21 +77,22 @@ function toMillis(ts: unknown): number {
   return 0;
 }
 
-function statusBadge(status: MaterialStatus) {
-  if (status === "published") {
-    return { label: "Đã duyệt", className: "badge badge-green", Icon: CheckCircle2 };
-  }
-  if (status === "rejected") {
-    return { label: "Từ chối", className: "badge badge-red", Icon: XCircle };
-  }
-  if (status === "archived") {
-    return { label: "Đã lưu trữ", className: "badge", Icon: Clock3 };
-  }
-  return { label: "Chờ admin duyệt", className: "badge badge-blue", Icon: Clock3 };
+function localizeMaterialLabel(value: string, isEn: boolean) {
+  if (!isEn) return value;
+  const labels: Record<string, string> = { "Giáo trình": "Textbooks", "Đề thi & Ôn tập": "Exams & Revision", "Slide & Ghi chú": "Slides & Notes", "Lập trình": "Programming", "Kỹ năng": "Skills", "Khác": "Other", "Ghi chú": "Notes", "Tài liệu tham khảo": "Reference material" };
+  return labels[value] || value;
+}
+
+function statusBadge(status: MaterialStatus, isEn: boolean) {
+  if (status === "published") return { label: isEn ? "Approved" : "Đã duyệt", className: "badge badge-green", Icon: CheckCircle2 };
+  if (status === "rejected") return { label: isEn ? "Rejected" : "Từ chối", className: "badge badge-red", Icon: XCircle };
+  if (status === "archived") return { label: isEn ? "Archived" : "Đã lưu trữ", className: "badge", Icon: Clock3 };
+  return { label: isEn ? "Pending review" : "Chờ admin duyệt", className: "badge badge-blue", Icon: Clock3 };
 }
 
 export default function MaterialsPage() {
-  const { user, userRole } = useApp();
+  const { user, userRole, locale } = useApp();
+  const isEn = locale === "en";
   const [items, setItems] = useState<MaterialItem[]>([]);
   const [myItems, setMyItems] = useState<MaterialItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -125,7 +130,9 @@ export default function MaterialsPage() {
           const snap = await getDocs(
             query(collection(db, "materials"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(50)),
           );
-          if (active) setItems(snap.docs.map((d) => ({ id: d.id, ...d.data() } as MaterialItem)));
+          const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MaterialItem));
+          const withTarget = await includeSearchTarget(db, "materials", rows);
+          if (active) setItems(withTarget);
         } catch (indexErr) {
           const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
           if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
@@ -135,13 +142,14 @@ export default function MaterialsPage() {
             const sorted = fallbackSnap.docs
               .map((d) => ({ id: d.id, ...d.data() } as MaterialItem))
               .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-            if (active) setItems(sorted);
+            const withTarget = await includeSearchTarget(db, "materials", sorted);
+            if (active) setItems(withTarget);
           } else {
             throw indexErr;
           }
         }
       } catch (err) {
-        if (active) setError("Không thể tải danh sách tài liệu từ Firestore.");
+        if (active) setError(isEn ? "Unable to load materials from Firestore." : "Không thể tải danh sách tài liệu từ Firestore.");
         if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
           handleFirestoreError(err, OperationType.LIST, "materials");
         }
@@ -193,11 +201,11 @@ export default function MaterialsPage() {
     setNotice("");
 
     if (!user || !db) {
-      setError("Bạn cần đăng nhập để đăng tài liệu.");
+      setError(isEn ? "Please sign in to submit a material." : "Bạn cần đăng nhập để đăng tài liệu.");
       return;
     }
     if (!user.emailVerified) {
-      setError("Vui lòng xác minh email trước khi đăng tài liệu.");
+      setError(isEn ? "Verify your email before submitting a material." : "Vui lòng xác minh email trước khi đăng tài liệu.");
       return;
     }
 
@@ -209,15 +217,15 @@ export default function MaterialsPage() {
     const validUrl = rawUrl ? safeExternalUrl(rawUrl) : null;
 
     if (cleanTitle.length < 3) {
-      setError("Tiêu đề tài liệu cần ít nhất 3 ký tự.");
+      setError(isEn ? "The material title must contain at least 3 characters." : "Tiêu đề tài liệu cần ít nhất 3 ký tự.");
       return;
     }
     if (cleanSummary.length < 10) {
-      setError("Mô tả tài liệu cần ít nhất 10 ký tự.");
+      setError(isEn ? "The summary must contain at least 10 characters." : "Mô tả tài liệu cần ít nhất 10 ký tự.");
       return;
     }
     if (rawUrl && !validUrl) {
-      setError("Liên kết tài liệu phải bắt đầu bằng https:// hoặc http://.");
+      setError(isEn ? "The material link must start with https:// or http://." : "Liên kết tài liệu phải bắt đầu bằng https:// hoặc http://.");
       return;
     }
 
@@ -227,7 +235,7 @@ export default function MaterialsPage() {
       try {
         const userSnap = await getDoc(doc(db, "users", user.uid));
         if (!userSnap.exists()) {
-          setError("Hồ sơ thành viên đang được khởi tạo, vui lòng thử lại sau vài giây.");
+          setError(isEn ? "Your member profile is still being created. Please try again in a few seconds." : "Hồ sơ thành viên đang được khởi tạo, vui lòng thử lại sau vài giây.");
           return;
         }
         const profileName = userSnap.data()?.fullName;
@@ -270,9 +278,9 @@ export default function MaterialsPage() {
       setSummary("");
       setSourceUrl("");
       setOpenForm(false);
-      setNotice("Đã gửi tài liệu! Tài liệu đang ở trạng thái chờ quản trị viên duyệt trước khi hiển thị công khai.");
+      setNotice(isEn ? "Material submitted. It will appear publicly after administrator approval." : "Đã gửi tài liệu! Tài liệu đang ở trạng thái chờ quản trị viên duyệt trước khi hiển thị công khai.");
     } catch (err) {
-      setError("Không thể gửi tài liệu. Vui lòng thử lại.");
+      setError(isEn ? "Unable to submit the material. Please try again." : "Không thể gửi tài liệu. Vui lòng thử lại.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         handleFirestoreError(err, OperationType.CREATE, "materials");
       }
@@ -289,7 +297,7 @@ export default function MaterialsPage() {
       await deleteDoc(doc(db, "materials", item.id));
       setMyItems((prev) => prev.filter((x) => x.id !== item.id));
     } catch (err) {
-      setError("Không thể xóa tài liệu này.");
+      setError(isEn ? "Unable to remove this material." : "Không thể xóa tài liệu này.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         handleFirestoreError(err, OperationType.DELETE, `materials/${item.id}`);
       }
@@ -298,14 +306,13 @@ export default function MaterialsPage() {
     }
   }
 
+  useSearchTargetHighlight(items);
   const filtered = useMemo(
     () =>
       items.filter(
         (x) =>
           (category === "Tất cả" || x.category === category) &&
-          `${x.title} ${x.summary} ${x.category} ${x.format ?? ""} ${x.authorName}`
-            .toLowerCase()
-            .includes(search.toLowerCase()),
+          normalizeSearchText(`${x.title} ${x.summary} ${x.category} ${x.format ?? ""} ${x.authorName}`).includes(normalizeSearchText(search)),
       ),
     [items, category, search],
   );
@@ -314,18 +321,18 @@ export default function MaterialsPage() {
     <>
       <PageHeading
         eyebrow="STUDY MATERIALS"
-        title="Tài liệu học tập"
-        description="Kho giáo trình, đề cương, slide và tài liệu ôn tập do cộng đồng đóng góp và đã được quản trị viên duyệt."
+        title={isEn ? "Learning materials" : "Tài liệu học tập"}
+        description={isEn ? "A community library of textbooks, outlines, slides and revision materials reviewed by STP administrators." : "Kho giáo trình, đề cương, slide và tài liệu ôn tập do cộng đồng đóng góp và đã được quản trị viên duyệt."}
         action={
           <div className="toolbar">
             {isAdmin && (
               <Link href="/admin?tab=materials" className="btn btn-outline">
-                Duyệt tài liệu
+                {isEn ? "Review materials" : "Duyệt tài liệu"}
               </Link>
             )}
             <button type="button" className="btn btn-primary" onClick={() => setOpenForm((v) => !v)}>
               <Plus size={15} />
-              Đăng tài liệu
+              {isEn ? "Submit material" : "Đăng tài liệu"}
             </button>
           </div>
         }
@@ -335,17 +342,17 @@ export default function MaterialsPage() {
         <section className="card card-pad" style={{ marginBottom: 18 }}>
           <div className="panel-head">
             <div>
-              <h2 className="section-title">Đóng góp tài liệu mới</h2>
+              <h2 className="section-title">{isEn ? "Contribute a new material" : "Đóng góp tài liệu mới"}</h2>
               <p className="section-subtitle">
-                Tài liệu sau khi gửi sẽ ở trạng thái chờ duyệt và chỉ hiển thị công khai sau khi admin xác nhận.
+                {isEn ? "Submissions stay pending and become public only after administrator approval." : "Tài liệu sau khi gửi sẽ ở trạng thái chờ duyệt và chỉ hiển thị công khai sau khi admin xác nhận."}
               </p>
             </div>
-            <span className="badge badge-blue">Chờ duyệt trước khi đăng</span>
+            <span className="badge badge-blue">{isEn ? "Approval required" : "Chờ duyệt trước khi đăng"}</span>
           </div>
 
           <form onSubmit={submitMaterial}>
             <div className="field">
-              <label htmlFor="material-title">Tiêu đề tài liệu</label>
+              <label htmlFor="material-title">{isEn ? 'Material title' : 'Tiêu đề tài liệu'}</label>
               <input
                 id="material-title"
                 required
@@ -353,13 +360,13 @@ export default function MaterialsPage() {
                 maxLength={160}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Ví dụ: Tổng hợp đề thi Cấu trúc dữ liệu & Giải thuật"
+                placeholder={isEn ? "Example: Data Structures and Algorithms exam collection" : "Ví dụ: Tổng hợp đề thi Cấu trúc dữ liệu & Giải thuật"}
               />
             </div>
 
             <div className="form-grid">
               <div className="field">
-                <label htmlFor="material-category">Danh mục</label>
+                <label htmlFor="material-category">{isEn ? 'Category' : 'Danh mục'}</label>
                 <select
                   id="material-category"
                   value={submitCategory}
@@ -367,17 +374,17 @@ export default function MaterialsPage() {
                 >
                   {submissionCategories.map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      {isEn ? ({"Giáo trình":"Textbooks","Đề thi & Ôn tập":"Exams & Revision","Slide & Ghi chú":"Slides & Notes","Lập trình":"Programming","Kỹ năng":"Skills","Khác":"Other"}[c] || c) : c}
                     </option>
                   ))}
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="material-format">Định dạng</label>
+                <label htmlFor="material-format">{isEn ? 'Format' : 'Định dạng'}</label>
                 <select id="material-format" value={format} onChange={(e) => setFormat(e.target.value)}>
                   {formats.map((f) => (
                     <option key={f} value={f}>
-                      {f}
+                      {isEn ? ({"PDF / Drive":"PDF / Drive","Slide":"Slides","Ghi chú":"Notes","Source code":"Source code","Video / Tham khảo":"Video / References"}[f] || f) : f}
                     </option>
                   ))}
                 </select>
@@ -385,7 +392,7 @@ export default function MaterialsPage() {
             </div>
 
             <div className="field">
-              <label htmlFor="material-url">Liên kết tài liệu (Google Drive, GitHub, OneDrive...)</label>
+              <label htmlFor="material-url">{isEn ? 'Material link (Google Drive, GitHub, OneDrive...)' : 'Liên kết tài liệu (Google Drive, GitHub, OneDrive...)'}</label>
               <input
                 id="material-url"
                 type="url"
@@ -397,7 +404,7 @@ export default function MaterialsPage() {
             </div>
 
             <div className="field">
-              <label htmlFor="material-summary">Mô tả nội dung</label>
+              <label htmlFor="material-summary">{isEn ? 'Description' : 'Mô tả nội dung'}</label>
               <textarea
                 id="material-summary"
                 rows={4}
@@ -406,17 +413,17 @@ export default function MaterialsPage() {
                 maxLength={2000}
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
-                placeholder="Mô tả môn học, học kỳ, nội dung chính và lưu ý khi sử dụng tài liệu..."
+                placeholder={isEn ? "Describe the course, semester, key topics and usage notes..." : "Mô tả môn học, học kỳ, nội dung chính và lưu ý khi sử dụng tài liệu..."}
               />
             </div>
 
             <div className="toolbar">
               <button className="btn btn-primary" type="submit" disabled={submitting}>
                 <Send size={14} />
-                {submitting ? "Đang gửi..." : "Gửi chờ duyệt"}
+                {submitting ? (isEn ? "Submitting..." : "Đang gửi...") : (isEn ? "Submit for review" : "Gửi chờ duyệt")}
               </button>
               <button type="button" className="btn btn-outline" onClick={() => setOpenForm(false)} disabled={submitting}>
-                Hủy
+                {isEn ? "Cancel" : "Hủy"}
               </button>
             </div>
           </form>
@@ -434,7 +441,7 @@ export default function MaterialsPage() {
               className="search-input"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm giáo trình, đề cương, slide, tác giả..."
+              placeholder={isEn ? "Search textbooks, outlines, slides or authors..." : "Tìm giáo trình, đề cương, slide, tác giả..."}
             />
           </div>
           <SlidersHorizontal size={17} color="var(--muted)" />
@@ -448,21 +455,15 @@ export default function MaterialsPage() {
               className={`btn ${category === c ? "btn-primary" : "btn-outline"}`}
               style={{ minHeight: 33, padding: "0 12px" }}
             >
-              {c}
+              {isEn ? ({"Tất cả":"All","Giáo trình":"Textbooks","Đề thi & Ôn tập":"Exams & Revision","Slide & Ghi chú":"Slides & Notes","Lập trình":"Programming","Kỹ năng":"Skills","Khác":"Other"}[c] || c) : c}
             </button>
           ))}
         </div>
       </div>
 
-      {loading ? (
-        <div className="card card-pad">Đang tải danh sách tài liệu...</div>
-      ) : filtered.length === 0 ? (
+      {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/> : error && !items.length ? <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={error} retryLabel={isEn ? "Try again" : "Thử lại"} retry={() => { setLoading(true); setError(""); if (db) void getDocs(query(collection(db, "materials"), where("status", "==", "published"), limit(50))).then(async snap => setItems(await includeSearchTarget(db, "materials", snap.docs.map(d => ({id:d.id,...d.data()} as MaterialItem))))).catch(() => setError(isEn ? "Unable to load materials." : "Không thể tải tài liệu.")).finally(() => setLoading(false)); }}/>: filtered.length === 0 ? (
         <section className="card">
-          <EmptyState
-            icon={BookOpen}
-            title="Chưa có tài liệu được duyệt"
-            description="Hãy đóng góp tài liệu hữu ích bằng nút Đăng tài liệu. Tài liệu sẽ hiển thị tại đây sau khi quản trị viên duyệt."
-          />
+          <EmptyState icon={BookOpen} title={isEn ? "No approved materials" : "Chưa có tài liệu được duyệt"} description={isEn ? "Use Submit material to contribute a useful resource. It will appear after review." : "Hãy đóng góp tài liệu hữu ích bằng nút Đăng tài liệu. Tài liệu sẽ hiển thị tại đây sau khi quản trị viên duyệt."}/>
         </section>
       ) : (
         <div className="grid two-col">
@@ -471,15 +472,15 @@ export default function MaterialsPage() {
             return (
               <article className="card item-card" key={item.id} id={item.id}>
                 <div className="item-meta">
-                  <span className="badge badge-blue">{item.category}</span>
-                  <span className="badge badge-green">Đã duyệt</span>
+                  <span className="badge badge-blue">{localizeMaterialLabel(item.category, isEn)}</span>
+                  <span className="badge badge-green">{isEn ? "Approved" : "Đã duyệt"}</span>
                   <span>·</span>
                   <span>{item.authorName}</span>
                 </div>
                 <h3>{item.title}</h3>
                 <p>{item.summary}</p>
                 <div className="item-footer">
-                  <span>{item.format || "Tài liệu tham khảo"}</span>
+                  <span>{localizeMaterialLabel(item.format || "Tài liệu tham khảo", isEn)}</span>
                   <span>
                     <CalendarClock size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
                     {formatDate(item.createdAt)}
@@ -489,7 +490,7 @@ export default function MaterialsPage() {
                   <BookmarkButton itemId={item.id} itemType="material" title={item.title} path="/materials" category={item.category} />
                   {safeUrl && (
                     <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
-                      Mở tài liệu <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
+                      {isEn ? "Open material" : "Mở tài liệu"} <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
                     </a>
                   )}
                 </div>
@@ -503,18 +504,18 @@ export default function MaterialsPage() {
         <section className="card card-pad" style={{ marginTop: 22 }}>
           <div className="panel-head">
             <div>
-              <h2 className="section-title">Tài liệu bạn đã gửi</h2>
-              <p className="section-subtitle">Theo dõi trạng thái xét duyệt từ quản trị viên STP</p>
+              <h2 className="section-title">{isEn ? "Your submissions" : "Tài liệu bạn đã gửi"}</h2>
+              <p className="section-subtitle">{isEn ? "Track review status from STP administrators" : "Theo dõi trạng thái xét duyệt từ quản trị viên STP"}</p>
             </div>
-            <span className="badge">{myItems.length} tài liệu</span>
+            <span className="badge">{myItems.length} {isEn ? "materials" : "tài liệu"}</span>
           </div>
 
           {loadingMine ? (
-            <p className="muted" style={{ margin: 0 }}>Đang tải tài liệu của bạn...</p>
+            <LoadingSkeleton rows={3} label={isEn ? "Loading your submissions" : "Đang tải tài liệu đã gửi"}/>
           ) : (
             <div className="list">
               {myItems.map((item) => {
-                const badge = statusBadge(item.status);
+                const badge = statusBadge(item.status, isEn);
                 const StatusIcon = badge.Icon;
                 const safeUrl = safeExternalUrl(item.sourceUrl);
                 const canDelete = item.status === "pending" || item.status === "rejected";
@@ -530,15 +531,15 @@ export default function MaterialsPage() {
                       </div>
                       <p>
                         {item.category}
-                        {item.format ? ` · ${item.format}` : ""} · Gửi ngày {formatDate(item.createdAt)}
+                        {item.format ? ` · ${item.format}` : ""} · {isEn ? "Submitted" : "Gửi ngày"} {formatDate(item.createdAt)}
                       </p>
                       {item.reviewNote && (
-                        <p style={{ color: "var(--red)", marginTop: 4 }}>Ghi chú duyệt: {item.reviewNote}</p>
+                        <p style={{ color: "var(--red)", marginTop: 4 }}>{isEn ? "Review note:" : "Ghi chú duyệt:"} {item.reviewNote}</p>
                       )}
                       <div className="toolbar" style={{ marginTop: 8 }}>
                         {safeUrl && (
                           <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
-                            Xem liên kết <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
+                            {isEn ? "View link" : "Xem liên kết"} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
                           </a>
                         )}
                         {canDelete && (
@@ -550,7 +551,7 @@ export default function MaterialsPage() {
                             onClick={() => void removeMySubmission(item)}
                           >
                             <Trash2 size={12} />
-                            {deletingId === item.id ? "Đang xóa..." : "Rút lại"}
+                            {deletingId === item.id ? (isEn ? "Removing..." : "Đang xóa...") : (isEn ? "Withdraw" : "Rút lại")}
                           </button>
                         )}
                       </div>
@@ -564,7 +565,7 @@ export default function MaterialsPage() {
       )}
 
       <div className="notice" style={{ marginTop: 18 }}>
-        Mọi tài liệu do thành viên đóng góp đều phải chờ quản trị viên kiểm duyệt trước khi hiển thị công khai. Vui lòng chia sẻ nguồn học liệu hợp lệ và không chứa mã độc.
+        {isEn ? "All member-contributed materials are reviewed before becoming public. Share legitimate learning resources that do not contain malware." : "Mọi tài liệu do thành viên đóng góp đều phải chờ quản trị viên kiểm duyệt trước khi hiển thị công khai. Vui lòng chia sẻ nguồn học liệu hợp lệ và không chứa mã độc."}
       </div>
     </>
   );

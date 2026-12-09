@@ -1,7 +1,6 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
-import { getStorage } from "firebase/storage";
 import appletConfig from "../../../firebase-applet-config.json";
 
 const config = {
@@ -35,7 +34,6 @@ export const db = firebaseApp
     : getFirestore(firebaseApp)
   : null;
 
-export const storage = firebaseApp ? getStorage(firebaseApp) : null;
 
 async function testConnection() {
   if (!db) return;

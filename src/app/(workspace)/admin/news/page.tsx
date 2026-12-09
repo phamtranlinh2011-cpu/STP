@@ -5,9 +5,12 @@ import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, ser
 import { Newspaper, Plus, Trash2 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logAdminAction } from "@/lib/audit-client";
+import { syncSearchIndex } from "@/lib/search-client";
 
 type NewsItem = { id: string; title: string; summary: string; category: string; status: "draft" | "published" | "archived"; publishedAt?: unknown; authorName?: string };
 export default function AdminNewsPage() {
@@ -50,6 +53,7 @@ export default function AdminNewsPage() {
     setBusy(item.id); setError(""); setNotice("");
     try {
       await updateDoc(doc(db, "news", item.id), { status });
+      if (status === "published" && user) void syncSearchIndex(user, "news", item.id).catch(() => setError(isEn ? "News published, but search indexing is delayed." : "Tin đã xuất bản nhưng chỉ mục tìm kiếm chưa cập nhật."));
       setRows((current) => current.map((row) => row.id === item.id ? { ...row, status } : row));
       await logAdminAction(`news.${status}`, "news", item.id, `Changed news status to ${status}: ${item.title}`);
     } catch { setError(isEn ? "Unable to update this news item." : "Không thể cập nhật tin tức."); }
@@ -69,6 +73,6 @@ export default function AdminNewsPage() {
     {error && <div className="alert">{error}</div>}{notice && <div className="alert success">{notice}</div>}
     <form className="card card-pad" onSubmit={(event) => void create(event)}><h2 className="section-title"><Plus size={17}/>{isEn ? "Create news" : "Tạo tin tức"}</h2><div className="field"><label>{isEn ? "Title" : "Tiêu đề"}</label><input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} required/></div><div className="field"><label>{isEn ? "Category" : "Danh mục"}</label><input value={category} onChange={(event) => setCategory(event.target.value)} maxLength={60} required/></div><div className="field"><label>{isEn ? "Summary" : "Nội dung tóm tắt"}</label><textarea value={summary} onChange={(event) => setSummary(event.target.value)} rows={4} maxLength={2000} required/></div><button className="btn btn-primary" disabled={busy === "new"}>{isEn ? "Save draft" : "Lưu bản nháp"}</button></form>
     <div className="section-header" style={{marginTop:22}}><h2 className="section-title">{isEn ? "Existing news" : "Tin tức hiện có"}</h2><span className="badge">{rows.length}</span></div>
-    {loading ? <section className="card card-pad">{isEn ? "Loading..." : "Đang tải..."}</section> : rows.length === 0 ? <section className="card"><EmptyState icon={Newspaper} title={isEn ? "No news items" : "Chưa có tin tức"} description={isEn ? "Create the first news draft above." : "Tạo bản tin đầu tiên ở phía trên."}/></section> : <div className="grid">{rows.map((item) => <article className="card item-card" key={item.id}><div className="item-meta"><span className="badge">{item.status}</span><span>{item.category}</span></div><h3>{item.title}</h3><p>{item.summary}</p><div className="toolbar">{item.status === "draft" && <button className="btn btn-primary" disabled={busy === item.id} onClick={() => void setStatus(item, "published")}>{isEn ? "Publish" : "Xuất bản"}</button>}{item.status === "published" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void setStatus(item, "draft")}>{isEn ? "Unpublish" : "Gỡ xuất bản"}</button>}{item.status !== "archived" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void setStatus(item, "archived")}>{isEn ? "Archive" : "Lưu trữ"}</button>}<button className="btn btn-danger" disabled={busy === item.id} onClick={() => void remove(item)}><Trash2 size={13}/>{isEn ? "Delete" : "Xóa"}</button></div></article>)}</div>}
+    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading news" : "Đang tải tin tức"}/> : error && rows.length === 0 ? <ErrorState title={isEn ? "News could not be loaded" : "Không thể tải tin tức"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : rows.length === 0 ? <section className="card"><EmptyState icon={Newspaper} title={isEn ? "No news items" : "Chưa có tin tức"} description={isEn ? "Create the first news draft above." : "Tạo bản tin đầu tiên ở phía trên."}/></section> : <div className="grid">{rows.map((item) => <article className="card item-card" key={item.id}><div className="item-meta"><span className="badge">{item.status}</span><span>{item.category}</span></div><h3>{item.title}</h3><p>{item.summary}</p><div className="toolbar">{item.status === "draft" && <button className="btn btn-primary" disabled={busy === item.id} onClick={() => void setStatus(item, "published")}>{isEn ? "Publish" : "Xuất bản"}</button>}{item.status === "published" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void setStatus(item, "draft")}>{isEn ? "Unpublish" : "Gỡ xuất bản"}</button>}{item.status !== "archived" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void setStatus(item, "archived")}>{isEn ? "Archive" : "Lưu trữ"}</button>}<button className="btn btn-danger" disabled={busy === item.id} onClick={() => void remove(item)}><Trash2 size={13}/>{isEn ? "Delete" : "Xóa"}</button></div></article>)}</div>}
   </>;
 }

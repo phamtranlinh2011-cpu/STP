@@ -115,7 +115,7 @@ html[data-theme="dark"] .ai-source-chip{color:#8ab8ff}
 .global-search-input input{width:100%;min-width:0;border:0;outline:0;background:transparent;color:var(--ink);font:inherit;font-size:13px}
 .global-search-results{overflow:auto;padding:7px;min-height:62px}
 .global-search-hit{position:relative;display:grid;gap:3px;padding:10px 34px 10px 11px;border-radius:10px;color:var(--ink);text-decoration:none}
-.global-search-hit:hover{background:var(--surface-2)}
+.global-search-hit:hover,.global-search-hit.active{background:var(--surface-2)}.global-search-hit.active{outline:2px solid color-mix(in srgb,var(--blue) 28%,transparent);outline-offset:-2px}
 .global-search-hit strong{font-size:12px}
 .global-search-hit>span:not(.global-search-hit-type){font-size:11px;color:var(--muted);line-height:1.4}
 .global-search-hit>svg{position:absolute;right:11px;top:14px;color:var(--muted)}
@@ -301,3 +301,56 @@ html[data-compact="true"] .card-pad{padding:16px}html[data-compact="true"] .item
 
 .topbar-preference-error{font-size:11px;color:var(--danger,#b42318);max-width:220px;line-height:1.3}
 @media(max-width:760px){.topbar-preference-error{display:none}}
+
+.skip-link{position:fixed;left:12px;top:12px;z-index:2000;padding:10px 14px;border-radius:10px;background:var(--blue);color:#fff;font-weight:700;transform:translateY(-160%);transition:transform .2s ease}.skip-link:focus{transform:translateY(0)}.content:focus{outline:none}
+.search-target-highlight{animation:search-target-pulse 2s ease both;outline:2px solid color-mix(in srgb,var(--blue) 65%,transparent);outline-offset:3px;border-radius:16px}
+@keyframes search-target-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--blue) 28%,transparent)}55%{box-shadow:0 0 0 12px transparent}100%{box-shadow:0 0 0 0 transparent}}
+@media(prefers-reduced-motion:reduce){.search-target-highlight{animation:none!important}}
+
+.auth-locale-row{display:flex;justify-content:flex-end;margin-bottom:12px}
+.auth-locale-row .lang-button{min-height:34px;padding:0 11px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text);font-size:12px;font-weight:650;cursor:pointer;transition:background .18s ease,border-color .18s ease,transform .18s ease}
+.auth-locale-row .lang-button:hover{background:var(--surface-2);transform:translateY(-1px)}
+@media(prefers-reduced-motion:reduce){.auth-locale-row .lang-button{transition:none}}
+
+
+/* Final responsive and accessibility pass */
+:where(input,select,textarea,[role="switch"],[role="checkbox"],[role="radio"]):focus-visible{outline:3px solid color-mix(in srgb,var(--blue) 72%,transparent);outline-offset:3px}
+:where(button,a,[role="button"],[tabindex]):focus:not(:focus-visible){outline:none}
+.search-target-highlight{scroll-margin-top:112px}
+@media(max-width:480px){
+  .page-container,.content{min-width:0}
+  .two-col,.three-col,.form-grid{grid-template-columns:minmax(0,1fr)!important}
+  .toolbar{align-items:stretch}
+  .toolbar>*{min-width:0}
+  .search-wrap{min-width:0;width:100%}
+  .panel-head{align-items:flex-start;flex-wrap:wrap}
+  .settings-section-heading h2{font-size:20px}
+  .settings-content{padding:14px}
+  .settings-account-card{align-items:flex-start;padding:12px}
+  .profile-stats-grid{gap:7px}
+  .profile-stat-card strong{font-size:18px}
+  .notification-center-head{align-items:flex-start;flex-wrap:wrap}
+  .notification-row{align-items:flex-start}
+  .notification-open{min-width:0}
+  .notification-row-actions{flex-direction:column;padding-top:9px}
+  .forum-post-card{padding:15px 12px 12px}
+  .forum-post-actions{right:9px;top:9px}
+  .forum-composer-head,.forum-composer-form{padding-left:14px;padding-right:14px}
+  .auth-form-side{padding:28px 17px}
+  .auth-wrap{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:360px){
+  .settings-nav-item{padding:9px;font-size:9px}
+  .profile-hero-actions{flex-wrap:wrap}
+  .profile-hero-actions .btn{min-width:100%}
+  .notification-icon{width:30px;height:30px}
+  .notification-title-line{align-items:flex-start}
+}
+@media(prefers-contrast:more){
+  :root{--line:color-mix(in srgb,var(--ink) 38%,var(--surface))}
+  .badge,.notification-icon,.settings-choice{border:1px solid currentColor}
+  :where(input,select,textarea,button,a):focus-visible{outline-width:4px;outline-offset:3px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}

@@ -16,9 +16,13 @@ import { ArrowLeft, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { auth, db, googleProvider } from "@/lib/firebase/client";
 import { doc, getDoc } from "firebase/firestore";
 import { Brand } from "@/components/brand";
+import { useApp } from "@/components/providers/app-provider";
 
 export default function LoginPage() {
   const router = useRouter();
+  const { locale, setLocale } = useApp();
+  const isEn = locale === "en";
+  const tr = (vi: string, en: string) => isEn ? en : vi;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -29,7 +33,7 @@ export default function LoginPage() {
     e.preventDefault();
     setError("");
     if (!auth) {
-      setError("Firebase chưa được cấu hình. Hãy kiểm tra kết nối Firebase.");
+      setError(tr("Firebase chưa được cấu hình. Hãy kiểm tra kết nối Firebase.", "Firebase is not configured. Check your Firebase settings." ));
       return;
     }
     setBusy(true);
@@ -45,7 +49,7 @@ export default function LoginPage() {
             });
             const data = (await response.json()) as { customToken?: string; message?: string };
             if (!response.ok || typeof data.customToken !== "string" || !data.customToken) {
-              throw new Error(data.message || "Thông tin đăng nhập không chính xác.");
+              throw new Error(data.message || tr("Thông tin đăng nhập không chính xác.", "The sign-in details are incorrect." ));
             }
             return signInWithCustomToken(auth, data.customToken);
           })();
@@ -53,12 +57,12 @@ export default function LoginPage() {
       if (!credential.user.emailVerified) {
         await sendEmailVerification(credential.user);
         await signOut(auth);
-        setError("Email chưa được xác minh. STP đã gửi lại email xác minh cho bạn.");
+        setError(tr("Email chưa được xác minh. STP đã gửi lại email xác minh cho bạn.", "Your email is not verified. STP has sent another verification email." ));
         return;
       }
       if (!db) {
         await signOut(auth);
-        setError("Không thể kiểm tra hồ sơ thành viên. Vui lòng thử lại sau.");
+        setError(tr("Không thể kiểm tra hồ sơ thành viên. Vui lòng thử lại sau.", "Unable to check your member profile. Please try again." ));
         return;
       }
       try {
@@ -72,13 +76,13 @@ export default function LoginPage() {
         if (!profileSnap.exists() || profileSnap.data().status !== "active") {
           await signOut(auth);
           setError(profileSnap.exists() && profileSnap.data().status === "suspended"
-            ? "Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên."
-            : "Tài khoản chưa hoàn tất đăng ký hoặc chưa được kích hoạt. Vui lòng liên hệ quản trị viên.");
+            ? tr("Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.", "Your STP account is suspended. Contact an administrator." )
+            : tr("Tài khoản chưa hoàn tất đăng ký hoặc chưa được kích hoạt. Vui lòng liên hệ quản trị viên.", "Your registration is incomplete or your account is not active. Contact an administrator." ));
           return;
         }
       } catch {
         await signOut(auth);
-        setError("Không thể xác minh trạng thái tài khoản. Hãy kiểm tra kết nối và thử lại.");
+        setError(tr("Không thể xác minh trạng thái tài khoản. Hãy kiểm tra kết nối và thử lại.", "Unable to verify account status. Check your connection and try again." ));
         return;
       }
       const tokenResult = await credential.user.getIdTokenResult(true);
@@ -89,11 +93,11 @@ export default function LoginPage() {
           ? String((caught as { code?: unknown }).code)
           : "";
       if (code === "auth/operation-not-allowed") {
-        setError("Đăng nhập bằng Email/Mật khẩu chưa được bật trên Firebase Authentication. Hãy dùng Google bên dưới.");
+        setError(tr("Đăng nhập bằng Email/Mật khẩu chưa được bật trên Firebase Authentication. Hãy dùng Google bên dưới.", "Email/password sign-in is disabled in Firebase Authentication. Use Google below." ));
       } else if (code.startsWith("auth/")) {
-        setError("Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.");
+        setError(tr("Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.", "Email or password is incorrect, or the account does not exist." ));
       } else {
-        setError(caught instanceof Error ? caught.message : "Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.");
+        setError(caught instanceof Error ? caught.message : tr("Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.", "Email or password is incorrect, or the account does not exist." ));
       }
     } finally {
       setBusy(false);
@@ -103,7 +107,7 @@ export default function LoginPage() {
   async function loginWithGoogle() {
     setError("");
     if (!auth) {
-      setError("Firebase chưa được cấu hình.");
+      setError(tr("Firebase chưa được cấu hình.", "Firebase is not configured." ));
       return;
     }
     setBusy(true);
@@ -131,7 +135,7 @@ export default function LoginPage() {
         } else {
           await signOut(auth);
         }
-        setError("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.");
+        setError(tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
         return;
       }
       const tokenResult = await credential.user.getIdTokenResult(true);
@@ -142,14 +146,14 @@ export default function LoginPage() {
           ? String((caught as { code?: unknown }).code)
           : "";
       if (code === "auth/unauthorized-domain") {
-        const host = typeof window !== "undefined" ? window.location.hostname : "domain hiện tại";
-        setError(`Domain "${host}" chưa được cấp quyền trong Firebase Console (Authentication → Settings → Authorized domains).`);
+        const host = typeof window !== "undefined" ? window.location.hostname : (isEn ? "your current domain" : "domain hiện tại");
+        setError((isEn ? `Domain "${host}" is not authorized in Firebase Console (Authentication → Settings → Authorized domains).` : `Domain "${host}" chưa được cấp quyền trong Firebase Console (Authentication → Settings → Authorized domains).`));
       } else if (code === "auth/popup-blocked") {
-        setError("Trình duyệt đang chặn cửa sổ đăng nhập Google. Hãy cho phép popup và thử lại.");
+        setError(tr("Trình duyệt đang chặn cửa sổ đăng nhập Google. Hãy cho phép popup và thử lại.", "Your browser blocked the Google sign-in popup. Allow popups and try again." ));
       } else if (code === "auth/popup-closed-by-user") {
-        setError("Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.");
+        setError(tr("Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.", "You closed the Google sign-in window before completing the process." ));
       } else {
-        setError("Không thể đăng nhập bằng Google. Hãy thử lại hoặc kiểm tra cửa sổ bật lên.");
+        setError(tr("Không thể đăng nhập bằng Google. Hãy thử lại hoặc kiểm tra cửa sổ bật lên.", "Unable to sign in with Google. Try again or check your popup settings." ));
       }
     } finally {
       setBusy(false);
@@ -162,20 +166,21 @@ export default function LoginPage() {
         <Brand />
         <div>
           <div className="hero-kicker">SHARE · TRAIN · PROGRESS</div>
-          <h1>Một nơi để cùng nhau phát triển.</h1>
-          <p>Kết nối sinh viên, theo dõi hành trình rèn luyện và khám phá cơ hội mới cùng STP.</p>
+          <h1>{tr("Một nơi để cùng nhau phát triển.", "A place to grow together.")}</h1>
+          <p>{tr("Kết nối sinh viên, theo dõi hành trình rèn luyện và khám phá cơ hội mới cùng STP.", "Connect with students, track your progress and discover new opportunities with STP.")}</p>
         </div>
         <small>STP · Student community project</small>
       </aside>
       <section className="auth-form-side">
         <form className="auth-form" onSubmit={submit}>
+        <div className="auth-locale-row"><button type="button" className="lang-button" onClick={() => void setLocale(isEn ? "vi" : "en").catch(() => undefined)} aria-label={isEn ? "Switch to Vietnamese" : "Chuyển sang tiếng Anh"}>{isEn ? "EN · Tiếng Việt" : "VI · English"}</button></div>
           <Link href="/" className="text-link">
-            <ArrowLeft size={13} style={{ verticalAlign: "middle" }} /> Về trang chủ
+            <ArrowLeft size={13} style={{ verticalAlign: "middle" }} />{tr("Về trang chủ", "Back to home")}
           </Link>
-          <h2 style={{ marginTop: 22 }}>Chào mừng trở lại</h2>
-          <p>Đăng nhập để tiếp tục sử dụng STP.</p>
+          <h2 style={{ marginTop: 22 }}>{tr("Chào mừng trở lại", "Welcome back")}</h2>
+          <p>{tr("Đăng nhập để tiếp tục sử dụng STP.", "Sign in to continue using STP.")}</p>
           <div className="field">
-            <label htmlFor="login-identifier">Gmail hoặc Username</label>
+            <label htmlFor="login-identifier">{tr("Gmail hoặc Username", "Email or username")}</label>
             <input
               id="login-identifier"
               type="text"
@@ -184,11 +189,11 @@ export default function LoginPage() {
               autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@gmail.com hoặc tên người dùng"
+              placeholder={tr("name@gmail.com hoặc tên người dùng", "name@gmail.com or username")}
             />
           </div>
           <div className="field">
-            <label htmlFor="login-password">Mật khẩu</label>
+            <label htmlFor="login-password">{tr("Mật khẩu", "Password")}</label>
             <div className="password-wrap">
               <input
                 id="login-password"
@@ -199,13 +204,13 @@ export default function LoginPage() {
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Nhập mật khẩu"
+                placeholder={tr("Nhập mật khẩu", "Enter your password")}
               />
               <button
                 type="button"
                 className="password-toggle"
                 onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                aria-label={showPassword ? tr("Ẩn mật khẩu", "Hide password" ) : tr("Hiện mật khẩu", "Show password" )}
                 aria-pressed={showPassword}
               >
                 {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -214,15 +219,15 @@ export default function LoginPage() {
           </div>
           <div style={{ textAlign: "right", margin: "-3px 0 18px" }}>
             <Link href="/forgot-password" className="text-link">
-              Quên mật khẩu?
+              {tr("Quên mật khẩu?", "Forgot password?")}
             </Link>
           </div>
           {error && <div className="alert">{error}</div>}
           <button className="btn btn-primary" type="submit" style={{ width: "100%" }} disabled={busy}>
             <LockKeyhole size={15} />
-            {busy ? "Đang đăng nhập..." : "Đăng nhập"}
+            {busy ? tr("Đang đăng nhập...", "Signing in..." ) : tr("Đăng nhập", "Sign in" )}
           </button>
-          <div className="divider-label">Hoặc</div>
+          <div className="divider-label">{tr("Hoặc", "OR")}</div>
           <button
             type="button"
             className="btn btn-outline"
@@ -230,11 +235,11 @@ export default function LoginPage() {
             onClick={loginWithGoogle}
             disabled={busy}
           >
-            Đăng nhập bằng Google
+            {tr("Đăng nhập bằng Google", "Continue with Google")}
           </button>
-          <div className="divider-label">Chưa có tài khoản?</div>
+          <div className="divider-label">{tr("Chưa có tài khoản?", "Don't have an account?")}</div>
           <Link href="/register" className="btn btn-outline" style={{ width: "100%" }}>
-            Tạo tài khoản STP
+            {tr("Tạo tài khoản STP", "Create an STP account")}
           </Link>
         </form>
       </section>

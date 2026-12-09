@@ -1,6 +1,7 @@
 import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
 import appletConfig from "../../../firebase-applet-config.json";
 
 export const hasAdminCredentials = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
@@ -73,4 +74,11 @@ export function adminDb() {
 
 export function getDefaultApp() {
   return getApps().length ? getApp() : getTokenVerifierApp();
+}
+
+export function adminStorageBucket() {
+  const app = getAdminApp();
+  const bucketName = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket;
+  if (!bucketName) throw new Error("NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET is not configured.");
+  return getStorage(app).bucket(bucketName);
 }

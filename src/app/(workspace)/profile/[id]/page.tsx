@@ -4,21 +4,23 @@ import Image from "next/image";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
-import { addDoc, collection, doc, getDoc, getDocs, query, serverTimestamp, where, writeBatch } from "firebase/firestore";
-import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
+import { addDoc, collection, doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import {
   Award, Ban, CalendarDays, Check, Clipboard, Eye, FileText, Flag, Hash, Heart, ImagePlus,
   Mail, MessageCircle, PencilLine, ShieldCheck, ThumbsUp, UserRound, Users, X,
 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
-import { db, storage } from "@/lib/firebase/client";
+import { db } from "@/lib/firebase/client";
 import { formatDate, initials } from "@/lib/utils";
+import { optimizeImageFile } from "@/lib/image-optimizer";
 
 type Profile = {
   memberId: string; uid: string; fullName: string; username: string; bio: string; role: string;
-  emailVerified: boolean; avatarUrl: string | null; coverUrl: string | null;
+  emailVerified: boolean; avatarUrl: string | null; coverUrl: string | null; avatarPath?: string | null; coverPath?: string | null;
   profileVisibility: "members" | "private"; createdAt: string | null;
 };
 type Stats = { followers: number; following: number; posts: number; comments: number; materials: number; likes: number };
@@ -43,6 +45,7 @@ export default function MemberProfilePage() {
   const [activity, setActivity] = useState<Activity>(EMPTY_ACTIVITY);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [editing, setEditing] = useState(false);
   const [editFullName, setEditFullName] = useState("");
   const [editBio, setEditBio] = useState("");
@@ -63,7 +66,7 @@ export default function MemberProfilePage() {
 
   const loadProfile = useCallback(async () => {
     if (!isValidFormat || !user || !user.emailVerified) { setNotFound(!isValidFormat); setLoading(false); return; }
-    setLoading(true); setNotFound(false); setFeedback(null);
+    setLoading(true); setNotFound(false); setLoadError(""); setFeedback(null);
     try {
       const token = await user.getIdToken();
       const response = await fetch(`/api/profile/${rawId}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
@@ -85,8 +88,8 @@ export default function MemberProfilePage() {
             const fallback: Profile = {
               memberId: rawId, uid: String(data.uid || ""), fullName: String(data.fullName || "STP Member"),
               username: String(data.username || "member"), bio: String(data.bio || ""), role: String(data.role || "member"),
-              emailVerified: data.emailVerified === true, avatarUrl: typeof data.avatarUrl === "string" ? data.avatarUrl : null,
-              coverUrl: typeof data.coverUrl === "string" ? data.coverUrl : null,
+              emailVerified: data.emailVerified === true, avatarUrl: null,
+              coverUrl: null,
               profileVisibility: data.profileVisibility === "private" ? "private" : "members", createdAt: null,
             };
             setProfile(fallback); setEditFullName(fallback.fullName); setEditBio(fallback.bio); setEditUsername(fallback.username);
@@ -95,8 +98,9 @@ export default function MemberProfilePage() {
         setFeedback({ type: "error", text: isEn ? "Some profile statistics are temporarily unavailable." : "Một số thống kê hồ sơ hiện chưa tải được." });
       }
     } catch {
-      setNotFound(true);
-      setFeedback({ type: "error", text: isEn ? "Unable to load this profile." : "Không thể tải hồ sơ thành viên." });
+      setProfile(null);
+      setNotFound(false);
+      setLoadError(isEn ? "Unable to load this profile. Check your connection and try again." : "Không thể tải hồ sơ thành viên. Hãy kiểm tra kết nối và thử lại.");
     } finally { setLoading(false); }
   }, [isValidFormat, rawId, user, isEn]);
 
@@ -109,11 +113,11 @@ export default function MemberProfilePage() {
     async function loadFollowState() {
       if (!db || !user || !profile || user.uid === profile.uid) { if (active) { setIsFollowing(false); setBlockedByMe(false); } return; }
       try {
-        const [snap, blockSnap] = await Promise.all([
-          getDocs(query(collection(db, "follows"), where("followerUid", "==", user.uid))),
+        const [followSnap, blockSnap] = await Promise.all([
+          getDoc(doc(db, "follows", `${user.uid}_${profile.uid}`)),
           getDoc(doc(db, "userBlocks", `${user.uid}_${profile.uid}`)),
         ]);
-        if (active) { setIsFollowing(snap.docs.some(item => item.data().followingUid === profile.uid)); setBlockedByMe(blockSnap.exists()); }
+        if (active) { setIsFollowing(followSnap.exists()); setBlockedByMe(blockSnap.exists()); }
       } catch { if (active) { setIsFollowing(false); setBlockedByMe(false); } }
     }
     void loadFollowState();
@@ -189,25 +193,31 @@ export default function MemberProfilePage() {
   async function uploadProfileImage(kind: "avatar" | "cover", event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0] || null;
     event.target.value = "";
-    if (!file || !user || !db || !storage || !profile || !isOwnProfile) return;
+    if (!file || !user || !db || !profile || !isOwnProfile) return;
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) { setFeedback({ type: "error", text: isEn ? "Use JPG, PNG or WebP." : "Chỉ hỗ trợ JPG, PNG hoặc WebP." }); return; }
-    const maxSize = kind === "avatar" ? 3 * 1024 * 1024 : 5 * 1024 * 1024;
-    if (file.size > maxSize) { setFeedback({ type: "error", text: kind === "avatar" ? (isEn ? "Avatar must be 3 MB or smaller." : "Ảnh đại diện tối đa 3 MB.") : (isEn ? "Cover must be 5 MB or smaller." : "Ảnh bìa tối đa 5 MB.") }); return; }
+    const maxSize = kind === "avatar" ? 3 * 1024 * 1024 : 4 * 1024 * 1024;
+    if (file.size > maxSize) { setFeedback({ type: "error", text: kind === "avatar" ? (isEn ? "Avatar must be 3 MB or smaller." : "Ảnh đại diện tối đa 3 MB.") : (isEn ? "Cover must be 4 MB or smaller." : "Ảnh bìa tối đa 4 MB.") }); return; }
     setUploading(kind); setFeedback(null);
     try {
-      const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
-      const objectPath = `${kind === "avatar" ? "avatars" : "profile-covers"}/${user.uid}/${Date.now()}-${crypto.randomUUID()}.${ext}`;
-      const fileRef = storageRef(storage, objectPath);
-      await uploadBytes(fileRef, file, { contentType: file.type, customMetadata: { ownerUid: user.uid } });
-      const url = await getDownloadURL(fileRef);
+      const token = await user.getIdToken();
+      const optimizedFile = await optimizeImageFile(file, kind === "avatar" ? 1024 : 1920, 0.84);
+      const form = new FormData();
+      form.append("purpose", kind);
+      form.append("file", optimizedFile);
+      const uploadResponse = await fetch("/api/media/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, cache: "no-store" });
+      const uploadResult = await uploadResponse.json() as { path?: string; signedUrl?: string; message?: string };
+      if (!uploadResponse.ok || !uploadResult.path || !uploadResult.signedUrl) throw new Error(uploadResult.message || "Image upload failed");
       const field = kind === "avatar" ? "avatarUrl" : "coverUrl";
-      const previousUrl = profile[field];
+      const pathField = kind === "avatar" ? "avatarPath" : "coverPath";
+      const previousPath = profile[pathField] || null;
       const batch = writeBatch(db);
-      batch.update(doc(db, "users", user.uid), { [field]: url, updatedAt: serverTimestamp() });
-      batch.update(doc(db, "publicProfiles", profile.memberId), { [field]: url, updatedAt: serverTimestamp() });
+      batch.update(doc(db, "users", user.uid), { [field]: uploadResult.path, updatedAt: serverTimestamp() });
+      batch.update(doc(db, "publicProfiles", profile.memberId), { [field]: uploadResult.path, updatedAt: serverTimestamp() });
       await batch.commit();
-      if (previousUrl && previousUrl !== url) { try { await deleteObject(storageRef(storage, previousUrl)); } catch { /* old media cleanup is best effort */ } }
-      setProfile(current => current ? { ...current, [field]: url } : current);
+      if (previousPath && previousPath !== uploadResult.path) {
+        try { await fetch("/api/media/upload", { method: "DELETE", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ path: previousPath }), cache: "no-store" }); } catch { /* old media cleanup is best effort */ }
+      }
+      setProfile(current => current ? { ...current, [field]: uploadResult.signedUrl!, [pathField]: uploadResult.path! } : current);
       setFeedback({ type: "success", text: kind === "avatar" ? (isEn ? "Avatar updated." : "Đã cập nhật ảnh đại diện.") : (isEn ? "Cover image updated." : "Đã cập nhật ảnh bìa.") });
     } catch {
       setFeedback({ type: "error", text: isEn ? "Could not upload image. Check Firebase Storage rules." : "Không thể tải ảnh lên. Hãy kiểm tra Firebase Storage Rules." });
@@ -261,7 +271,7 @@ export default function MemberProfilePage() {
   return <>
     <PageHeading eyebrow={isOwnProfile ? "YOUR SPACE" : "MEMBER PROFILE"} title={isOwnProfile ? (isEn ? "My profile" : "Trang cá nhân") : `${isEn ? "Member profile" : "Hồ sơ thành viên"} #${rawId}`} description={isOwnProfile ? (isEn ? "Your public profile and community activity." : "Hồ sơ công khai và hoạt động cộng đồng của bạn.") : (isEn ? "Public information shared by this STP member." : "Thông tin công khai do thành viên STP chia sẻ.")} action={<form onSubmit={handleLookup} className="profile-lookup"><input className="search-input" value={lookupId} onChange={e => setLookupId(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder={isEn ? "Member ID" : "Tìm mã thành viên"} inputMode="numeric" maxLength={6}/><button type="submit" className="btn btn-outline">{isEn ? "View" : "Xem"}</button></form>}/>
 
-    {loading ? <section className="card card-pad">{isEn ? "Loading profile..." : "Đang tải hồ sơ..."}</section> : notFound || !profile ? <section className="card"><EmptyState icon={UserRound} title={isEn ? "Profile not found" : "Không tìm thấy hồ sơ thành viên"} description={isEn ? "The profile may not exist or is private." : "Hồ sơ không tồn tại hoặc đang ở chế độ riêng tư."}/>{ownMemberId && <div className="profile-center-action"><Link href={`/profile/${ownMemberId}`} className="btn btn-primary">{isEn ? "View my profile" : "Về hồ sơ của tôi"}</Link></div>}</section> : <>
+    {loading ? <LoadingSkeleton rows={6} label={isEn ? "Loading member profile" : "Đang tải hồ sơ thành viên"}/> : loadError ? <ErrorState title={isEn ? "Profile could not be loaded" : "Không thể tải hồ sơ"} description={loadError} retry={() => void loadProfile()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : notFound || !profile ? <section className="card"><EmptyState icon={UserRound} title={isEn ? "Profile not found" : "Không tìm thấy hồ sơ thành viên"} description={isEn ? "The profile may not exist or is private." : "Hồ sơ không tồn tại hoặc đang ở chế độ riêng tư."}/>{ownMemberId && <div className="profile-center-action"><Link href={`/profile/${ownMemberId}`} className="btn btn-primary">{isEn ? "View my profile" : "Về hồ sơ của tôi"}</Link></div>}</section> : <>
       {feedback && <div className={`alert ${feedback.type === "success" ? "success" : ""}`} role="status">{feedback.text}</div>}
       <section className="card profile-hero-card">
         <div className="profile-cover" style={profile.coverUrl ? { backgroundImage: `linear-gradient(180deg,rgba(7,20,42,.06),rgba(7,20,42,.35)),url("${profile.coverUrl}")` } : undefined}>
@@ -269,7 +279,7 @@ export default function MemberProfilePage() {
         </div>
         <div className="profile-hero-body">
           <div className="profile-avatar-wrap">
-            {profile.avatarUrl ? <Image src={profile.avatarUrl} alt={profile.fullName} width={112} height={112} unoptimized className="profile-avatar-image"/> : <div className="profile-avatar">{initials(profile.fullName)}</div>}
+            {profile.avatarUrl ? <Image src={profile.avatarUrl} alt={profile.fullName} width={112} height={112} sizes="112px" loading="eager" unoptimized className="profile-avatar-image"/> : <div className="profile-avatar">{initials(profile.fullName)}</div>}
             {isOwnProfile && <label className="profile-avatar-edit" title={isEn ? "Change avatar" : "Đổi ảnh đại diện"}><ImagePlus size={15}/><input type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={Boolean(uploading)} onChange={event => void uploadProfileImage("avatar", event)}/></label>}
           </div>
           <div className="profile-identity"><div className="profile-name-line"><h2>{profile.fullName}</h2><span className="badge badge-blue"><Hash size={11}/>{profile.memberId}</span>{profile.emailVerified && <span className="badge badge-green"><ShieldCheck size={12}/>{isEn ? "Verified" : "Đã xác minh"}</span>}</div><p>@{profile.username}</p><span className="profile-role-label">{profile.role === "admin" || profile.role === "super_admin" ? (isEn ? "Administrator" : "Quản trị viên") : (isEn ? "STP member" : "Thành viên STP")}</span></div>

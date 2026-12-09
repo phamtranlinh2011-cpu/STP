@@ -10,31 +10,35 @@ import {
 import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
 import { auth } from "@/lib/firebase/client";
 import { Brand } from "@/components/brand";
+import { useApp } from "@/components/providers/app-provider";
 
-function mapRegisterError(caught: unknown): string {
+function mapRegisterError(caught: unknown, isEn: boolean): string {
   const code =
     typeof caught === "object" && caught && "code" in caught
       ? String((caught as { code?: unknown }).code)
       : "";
   if (code === "auth/email-already-in-use") {
-    return "Gmail này đã được đăng ký tài khoản. Hãy đăng nhập hoặc dùng Google.";
+    return isEn ? "This email is already registered. Please sign in." : "Gmail này đã được đăng ký tài khoản. Hãy đăng nhập hoặc dùng Google.";
   }
   if (code === "auth/operation-not-allowed") {
-    return "Đăng ký bằng Email/Mật khẩu chưa được bật trong Firebase Auth. Vui lòng bật Email/Password trong Firebase Console hoặc liên hệ quản trị viên.";
+    return isEn ? "Email/password registration is disabled in Firebase Authentication. Contact an administrator." : "Đăng ký bằng Email/Mật khẩu chưa được bật trong Firebase Auth. Vui lòng bật Email/Password trong Firebase Console hoặc liên hệ quản trị viên.";
   }
   if (code === "auth/weak-password") {
-    return "Mật khẩu chưa đủ mạnh theo yêu cầu bảo mật.";
+    return isEn ? "The password does not meet the security requirements." : "Mật khẩu chưa đủ mạnh theo yêu cầu bảo mật.";
   }
   if (code === "auth/invalid-email") {
-    return "Địa chỉ Gmail không hợp lệ.";
+    return isEn ? "The email address is invalid." : "Địa chỉ Gmail không hợp lệ.";
   }
   if (code === "auth/too-many-requests") {
-    return "Bạn đã thao tác quá nhiều lần. Vui lòng thử lại sau.";
+    return isEn ? "Too many attempts. Please try again later." : "Bạn đã thao tác quá nhiều lần. Vui lòng thử lại sau.";
   }
-  return caught instanceof Error ? caught.message : "Đã có lỗi khi đăng ký.";
+  return caught instanceof Error ? caught.message : (isEn ? "An error occurred during registration." : "Đã có lỗi khi đăng ký.");
 }
 
 export default function RegisterPage() {
+  const { locale, setLocale } = useApp();
+  const isEn = locale === "en";
+  const tr = (vi: string, en: string) => isEn ? en : vi;
   const [fullName, setFullName] = useState("");
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -52,15 +56,15 @@ export default function RegisterPage() {
     event.preventDefault();
     setError("");
     if (!auth) {
-      setError("Firebase chưa được cấu hình.");
+      setError(tr("Firebase chưa được cấu hình.", "Firebase is not configured." ));
       return;
     }
     if (password !== confirm) {
-      setError("Mật khẩu xác nhận không trùng khớp.");
+      setError(tr("Mật khẩu xác nhận không trùng khớp.", "The passwords do not match." ));
       return;
     }
     if (!agree) {
-      setError("Vui lòng đồng ý với quy định và chính sách STP.");
+      setError(tr("Vui lòng đồng ý với quy định và chính sách STP.", "Please accept the STP terms and privacy policy." ));
       return;
     }
 
@@ -82,7 +86,7 @@ export default function RegisterPage() {
         message?: string;
         customToken?: string;
       };
-      if (!response.ok) throw new Error(data.message || "Không thể tạo tài khoản.");
+      if (!response.ok) throw new Error(data.message || tr("Không thể tạo tài khoản.", "Unable to create the account." ));
 
       if (typeof data.customToken === "string" && data.customToken.length > 0) {
         const credential = await signInWithCustomToken(auth, data.customToken);
@@ -94,9 +98,9 @@ export default function RegisterPage() {
 
 
 
-      throw new Error("Không thể khởi tạo phiên đăng ký.");
+      throw new Error(tr("Không thể khởi tạo phiên đăng ký.", "Unable to initialize the registration session." ));
     } catch (caught) {
-      setError(mapRegisterError(caught));
+      setError(mapRegisterError(caught, isEn));
     } finally {
       setBusy(false);
     }
@@ -108,60 +112,61 @@ export default function RegisterPage() {
         <Brand />
         <div className="auth-aside-message">
           <div className="hero-kicker">YOUR STUDENT COMMUNITY</div>
-          <h1>Chia sẻ điều bạn biết. Khám phá điều bạn chưa biết.</h1>
-          <p>Tham gia STP để kết nối, theo dõi điểm rèn luyện và tìm kiếm cơ hội phát triển.</p>
+          <h1>{tr("Chia sẻ điều bạn biết. Khám phá điều bạn chưa biết.", "Share what you know. Discover what you do not.")}</h1>
+          <p>{tr("Tham gia STP để kết nối, theo dõi điểm rèn luyện và tìm kiếm cơ hội phát triển.", "Join STP to connect, track your progress and discover opportunities.")}</p>
         </div>
         <small>STP · Share Training Points</small>
       </aside>
 
       <section className="auth-form-side">
         <form className="auth-form" onSubmit={submit}>
+        <div className="auth-locale-row"><button type="button" className="lang-button" onClick={() => void setLocale(isEn ? "vi" : "en").catch(() => undefined)} aria-label={isEn ? "Switch to Vietnamese" : "Chuyển sang tiếng Anh"}>{isEn ? "EN · Tiếng Việt" : "VI · English"}</button></div>
           <Link href="/" className="text-link auth-back-link">
-            <ArrowLeft size={13} /> Về trang chủ
+            <ArrowLeft size={13} />{tr("Về trang chủ", "Back to home")}
           </Link>
-          <h2 style={{ marginTop: 18 }}>Tạo tài khoản</h2>
-          <p>Đăng ký thành viên STP bằng thông tin sinh viên.</p>
+          <h2 style={{ marginTop: 18 }}>{tr("Tạo tài khoản", "Create account")}</h2>
+          <p>{tr("Đăng ký thành viên STP bằng thông tin sinh viên.", "Register for STP using your student information.")}</p>
 
           {done ? (
             <div className="alert success">
-              <strong>Đăng ký thành công!</strong><br />
-              STP đã gửi email xác minh tới {email}. Hãy mở Gmail và xác minh trước khi đăng nhập.
+              <strong>{tr("Đăng ký thành công!", "Registration successful!")}</strong><br />
+              {tr("STP đã gửi email xác minh tới", "STP sent a verification email to")} {email}. {tr("Hãy mở Gmail và xác minh trước khi đăng nhập.", "Open your inbox and verify your email before signing in.")}
             </div>
           ) : (
             <>
               <div className="form-grid register-grid">
                 <div className="field">
-                  <label htmlFor="register-fullname">Họ và tên</label>
-                  <input id="register-fullname" name="fullName" autoComplete="name" required minLength={2} maxLength={60} value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Nguyễn Văn A" />
+                  <label htmlFor="register-fullname">{tr("Họ và tên", "Full name")}</label>
+                  <input id="register-fullname" name="fullName" autoComplete="name" required minLength={2} maxLength={60} value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder={tr("Nguyễn Văn A", "Alex Nguyen")} />
                 </div>
                 <div className="field">
                   <label htmlFor="register-username">Username</label>
-                  <input id="register-username" name="username" autoComplete="username" required minLength={3} maxLength={20} pattern="[A-Za-z0-9_.]{3,20}" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="nguyenvana" />
+                  <input id="register-username" name="username" autoComplete="username" required minLength={3} maxLength={20} pattern="[A-Za-z0-9_.]{3,20}" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={tr("nguyenvana", "alexnguyen")} />
                 </div>
               </div>
 
               <div className="field">
-                <label htmlFor="register-email">Gmail</label>
+                <label htmlFor="register-email">{tr("Gmail", "Email")}</label>
                 <input id="register-email" name="email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@gmail.com" />
-                <small>Chỉ chấp nhận địa chỉ Gmail (@gmail.com).</small>
+                <small>{tr("Chỉ chấp nhận địa chỉ Gmail (@gmail.com).", "Only Gmail addresses (@gmail.com) are accepted.")}</small>
               </div>
 
               <div className="field">
-                <label htmlFor="register-student-id">Mã sinh viên</label>
-                <input id="register-student-id" name="studentId" required minLength={5} maxLength={20} pattern="(?:[A-Za-z0-9]|-){5,20}" value={studentId} onChange={(event) => setStudentId(event.target.value.toUpperCase())} placeholder="TDTU student ID" />
-                <small>Mã sinh viên chỉ được sử dụng cho một tài khoản.</small>
+                <label htmlFor="register-student-id">{tr("Mã sinh viên", "Student ID")}</label>
+                <input id="register-student-id" name="studentId" required minLength={5} maxLength={20} pattern="(?:[A-Za-z0-9]|-){5,20}" value={studentId} onChange={(event) => setStudentId(event.target.value.toUpperCase())} placeholder={tr("Mã sinh viên TDTU", "TDTU student ID")} />
+                <small>{tr("Mã sinh viên chỉ được sử dụng cho một tài khoản.", "Each student ID can only be used for one account.")}</small>
               </div>
 
               <div className="form-grid register-grid">
                 <div className="field">
-                  <label htmlFor="register-password">Mật khẩu</label>
+                  <label htmlFor="register-password">{tr("Mật khẩu", "Password")}</label>
                   <div className="password-wrap">
-                    <input id="register-password" name="password" type={showPassword ? "text" : "password"} required minLength={10} maxLength={64} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Tối thiểu 10 ký tự" />
+                    <input id="register-password" name="password" type={showPassword ? "text" : "password"} required minLength={10} maxLength={64} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={tr("Tối thiểu 10 ký tự", "At least 10 characters")} />
                     <button
                       type="button"
                       className="password-toggle"
                       onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                      aria-label={showPassword ? tr("Ẩn mật khẩu", "Hide password" ) : tr("Hiện mật khẩu", "Show password" )}
                       aria-pressed={showPassword}
                     >
                       {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -169,14 +174,14 @@ export default function RegisterPage() {
                   </div>
                 </div>
                 <div className="field">
-                  <label htmlFor="register-confirm-password">Xác nhận mật khẩu</label>
+                  <label htmlFor="register-confirm-password">{tr("Xác nhận mật khẩu", "Confirm password")}</label>
                   <div className="password-wrap">
-                    <input id="register-confirm-password" name="confirmPassword" type={showConfirm ? "text" : "password"} required minLength={10} maxLength={64} autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} placeholder="Nhập lại mật khẩu" />
+                    <input id="register-confirm-password" name="confirmPassword" type={showConfirm ? "text" : "password"} required minLength={10} maxLength={64} autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} placeholder={tr("Nhập lại mật khẩu", "Re-enter your password")} />
                     <button
                       type="button"
                       className="password-toggle"
                       onClick={() => setShowConfirm((prev) => !prev)}
-                      aria-label={showConfirm ? "Ẩn mật khẩu xác nhận" : "Hiện mật khẩu xác nhận"}
+                      aria-label={showConfirm ? tr("Ẩn mật khẩu xác nhận", "Hide confirmation password" ) : tr("Hiện mật khẩu xác nhận", "Show confirmation password" )}
                       aria-pressed={showConfirm}
                     >
                       {showConfirm ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -187,20 +192,20 @@ export default function RegisterPage() {
 
               <label className="check-row">
                 <input type="checkbox" checked={agree} onChange={(event) => setAgree(event.target.checked)} />
-                <span>Tôi đã đọc và đồng ý với <Link className="text-link" href="/terms">Quy định sử dụng STP</Link> và <Link className="text-link" href="/privacy">Chính sách quyền riêng tư</Link>.</span>
+                <span>{tr("Tôi đã đọc và đồng ý với", "I have read and agree to the")} <Link className="text-link" href="/terms">{tr("Quy định sử dụng STP", "STP Terms of Use")}</Link> {tr("và", "and")} <Link className="text-link" href="/privacy">{tr("Chính sách quyền riêng tư", "Privacy Policy")}</Link>.</span>
               </label>
 
               {error && <div className="alert" role="alert">{error}</div>}
               <button className="btn btn-primary register-submit" type="submit" disabled={busy}>
-                <UserPlus size={15} />{busy ? "Đang tạo tài khoản..." : "Đăng ký STP"}
+                <UserPlus size={15} />{busy ? tr("Đang tạo tài khoản...", "Creating account..." ) : tr("Đăng ký STP", "Register for STP" )}
               </button>
-              <p className="muted register-footnote">Đăng ký thành viên cần hoàn tất biểu mẫu để STP lưu hồ sơ và xác nhận điều khoản ở máy chủ. Tài khoản đã đăng ký có thể đăng nhập bằng Google tại trang Đăng nhập.</p>
+              <p className="muted register-footnote">{tr("Đăng ký thành viên cần hoàn tất biểu mẫu để STP lưu hồ sơ và xác nhận điều khoản ở máy chủ. Tài khoản đã đăng ký có thể đăng nhập bằng Google tại trang Đăng nhập.", "Member registration requires the full form so STP can store your profile and record acceptance on the server. Existing members can use Google on the sign-in page.")}</p>
             </>
           )}
 
-          <div className="divider-label">Đã có tài khoản?</div>
-          <Link href="/login" className="btn btn-outline register-login-link">Đăng nhập</Link>
-          <p className="muted register-footnote">Thông tin họ tên và mã sinh viên cần được đối chiếu với nguồn dữ liệu chính thức hoặc quy trình duyệt của quản trị viên; kiểm tra định dạng không chứng minh danh tính thật.</p>
+          <div className="divider-label">{tr("Đã có tài khoản?", "Already have an account?")}</div>
+          <Link href="/login" className="btn btn-outline register-login-link">{tr("Đăng nhập", "Sign in")}</Link>
+          <p className="muted register-footnote">{tr("Thông tin họ tên và mã sinh viên cần được đối chiếu với nguồn dữ liệu chính thức hoặc quy trình duyệt của quản trị viên; kiểm tra định dạng không chứng minh danh tính thật.", "Your name and student ID must be verified against an official source or administrator review; format validation alone does not prove identity.")}</p>
         </form>
       </section>
     </div>
