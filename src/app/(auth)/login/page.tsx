@@ -1,10 +1,153 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
-import { signInWithEmailAndPassword, signInWithCustomToken, sendEmailVerification, signOut } from "firebase/auth";
+import {
+  signInWithEmailAndPassword,
+  signInWithCustomToken,
+  signInWithPopup,
+  sendEmailVerification,
+  signOut,
+} from "firebase/auth";
 import { ArrowLeft, LockKeyhole } from "lucide-react";
-import { auth } from "@/lib/firebase/client";
+import { auth, googleProvider } from "@/lib/firebase/client";
 import { Brand } from "@/components/brand";
 
-export default function LoginPage(){const[email,setEmail]=useState("");const[password,setPassword]=useState("");const[error,setError]=useState("");const[busy,setBusy]=useState(false);async function submit(e:FormEvent){e.preventDefault();setError("");if(!auth){setError("Firebase chưa được cấu hình. Hãy kiểm tra file .env.local.");return;}setBusy(true);try{const identifier=email.trim().toLowerCase();const credential=identifier.includes("@")?await signInWithEmailAndPassword(auth,identifier,password):await (async()=>{const response=await fetch("/api/auth/username-login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:identifier,password})});const data=await response.json() as {customToken?:string};if(!response.ok||!data.customToken)throw new Error("Thông tin đăng nhập không chính xác.");return signInWithCustomToken(auth,data.customToken);})();await credential.user.reload();if(!credential.user.emailVerified){await sendEmailVerification(credential.user);await signOut(auth);setError("Email chưa được xác minh. STP đã gửi lại email xác minh cho bạn.");return;}const tokenResult=await credential.user.getIdTokenResult(true);window.location.href=tokenResult.claims.mustChangePassword===true?"/settings?forcePasswordChange=1":"/";}catch{setError("Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.");}finally{setBusy(false);}}return <div className="auth-wrap"><aside className="auth-aside"><Brand/><div><div className="hero-kicker">SHARE · TRAIN · PROGRESS</div><h1>Một nơi để cùng nhau phát triển.</h1><p>Kết nối sinh viên, theo dõi hành trình rèn luyện và khám phá cơ hội mới cùng STP.</p></div><small>STP · Student community project</small></aside><section className="auth-form-side"><form className="auth-form" onSubmit={submit}><Link href="/" className="text-link"><ArrowLeft size={13} style={{verticalAlign:"middle"}}/> Về trang chủ</Link><h2 style={{marginTop:22}}>Chào mừng trở lại</h2><p>Đăng nhập để tiếp tục sử dụng STP.</p><div className="field"><label>Gmail hoặc Username</label><input type="text" required maxLength={254} autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} placeholder="name@gmail.com hoặc tên người dùng"/></div><div className="field"><label>Mật khẩu</label><input type="password" required minLength={1} maxLength={128} autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Nhập mật khẩu"/></div><div style={{textAlign:"right",margin:"-3px 0 18px"}}><Link href="/forgot-password" className="text-link">Quên mật khẩu?</Link></div>{error&&<div className="alert">{error}</div>}<button className="btn btn-primary" type="submit" style={{width:"100%"}} disabled={busy}><LockKeyhole size={15}/>{busy?"Đang đăng nhập...":"Đăng nhập"}</button><div className="divider-label">Chưa có tài khoản?</div><Link href="/register" className="btn btn-outline" style={{width:"100%"}}>Tạo tài khoản STP</Link></form></section></div>}
+export default function LoginPage() {
+  const router = useRouter();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (!auth) {
+      setError("Firebase chưa được cấu hình. Hãy kiểm tra kết nối Firebase.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const identifier = email.trim().toLowerCase();
+      const credential = identifier.includes("@")
+        ? await signInWithEmailAndPassword(auth, identifier, password)
+        : await (async () => {
+            const response = await fetch("/api/auth/username-login", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ username: identifier, password }),
+            });
+            const data = (await response.json()) as { customToken?: string };
+            if (!response.ok || !data.customToken) {
+              throw new Error("Thông tin đăng nhập không chính xác.");
+            }
+            return signInWithCustomToken(auth, data.customToken);
+          })();
+      await credential.user.reload();
+      if (!credential.user.emailVerified) {
+        await sendEmailVerification(credential.user);
+        await signOut(auth);
+        setError("Email chưa được xác minh. STP đã gửi lại email xác minh cho bạn.");
+        return;
+      }
+      const tokenResult = await credential.user.getIdTokenResult(true);
+      router.push(tokenResult.claims.mustChangePassword === true ? "/settings?forcePasswordChange=1" : "/");
+    } catch {
+      setError("Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loginWithGoogle() {
+    setError("");
+    if (!auth) {
+      setError("Firebase chưa được cấu hình.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      const tokenResult = await credential.user.getIdTokenResult(true);
+      router.push(tokenResult.claims.mustChangePassword === true ? "/settings?forcePasswordChange=1" : "/");
+    } catch {
+      setError("Không thể đăng nhập bằng Google. Hãy thử lại hoặc kiểm tra cửa sổ bật lên.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="auth-wrap">
+      <aside className="auth-aside">
+        <Brand />
+        <div>
+          <div className="hero-kicker">SHARE · TRAIN · PROGRESS</div>
+          <h1>Một nơi để cùng nhau phát triển.</h1>
+          <p>Kết nối sinh viên, theo dõi hành trình rèn luyện và khám phá cơ hội mới cùng STP.</p>
+        </div>
+        <small>STP · Student community project</small>
+      </aside>
+      <section className="auth-form-side">
+        <form className="auth-form" onSubmit={submit}>
+          <Link href="/" className="text-link">
+            <ArrowLeft size={13} style={{ verticalAlign: "middle" }} /> Về trang chủ
+          </Link>
+          <h2 style={{ marginTop: 22 }}>Chào mừng trở lại</h2>
+          <p>Đăng nhập để tiếp tục sử dụng STP.</p>
+          <div className="field">
+            <label>Gmail hoặc Username</label>
+            <input
+              type="text"
+              required
+              maxLength={254}
+              autoComplete="username"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@gmail.com hoặc tên người dùng"
+            />
+          </div>
+          <div className="field">
+            <label>Mật khẩu</label>
+            <input
+              type="password"
+              required
+              minLength={1}
+              maxLength={128}
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Nhập mật khẩu"
+            />
+          </div>
+          <div style={{ textAlign: "right", margin: "-3px 0 18px" }}>
+            <Link href="/forgot-password" className="text-link">
+              Quên mật khẩu?
+            </Link>
+          </div>
+          {error && <div className="alert">{error}</div>}
+          <button className="btn btn-primary" type="submit" style={{ width: "100%" }} disabled={busy}>
+            <LockKeyhole size={15} />
+            {busy ? "Đang đăng nhập..." : "Đăng nhập"}
+          </button>
+          <div className="divider-label">Hoặc</div>
+          <button
+            type="button"
+            className="btn btn-outline"
+            style={{ width: "100%" }}
+            onClick={loginWithGoogle}
+            disabled={busy}
+          >
+            Đăng nhập bằng Google
+          </button>
+          <div className="divider-label">Chưa có tài khoản?</div>
+          <Link href="/register" className="btn btn-outline" style={{ width: "100%" }}>
+            Tạo tài khoản STP
+          </Link>
+        </form>
+      </section>
+    </div>
+  );
+}

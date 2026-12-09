@@ -1,6 +1,25 @@
-import { cert, getApps, initializeApp } from "firebase-admin/app";
+import { cert, getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
+import appletConfig from "../../../firebase-applet-config.json";
+
+export const hasAdminCredentials = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+
+function getTokenVerifierApp() {
+  const existingApp = getApps().find((app) => app.name === "[DEFAULT]") ?? getApps()[0];
+  if (existingApp) return existingApp;
+
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (raw) {
+    return getAdminApp();
+  }
+
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || appletConfig.projectId;
+  if (!projectId || projectId === "remixed-project-id") {
+    throw new Error("Firebase projectId is not configured.");
+  }
+  return initializeApp({ projectId });
+}
 
 function getAdminApp() {
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
@@ -8,8 +27,8 @@ function getAdminApp() {
     throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON is not configured.");
   }
 
-  const existingApp = getApps()[0];
-  if (existingApp) return existingApp;
+  const existingAdminApp = getApps().find((app) => app.name === "stp-admin");
+  if (existingAdminApp) return existingAdminApp;
 
   const serviceAccount = JSON.parse(raw) as {
     project_id?: string;
@@ -23,19 +42,35 @@ function getAdminApp() {
     );
   }
 
-  return initializeApp({
-    credential: cert({
-      projectId: serviceAccount.project_id,
-      clientEmail: serviceAccount.client_email,
-      privateKey: serviceAccount.private_key.replace(/\\n/g, "\n"),
-    }),
-  });
+  return initializeApp(
+    {
+      credential: cert({
+        projectId: serviceAccount.project_id,
+        clientEmail: serviceAccount.client_email,
+        privateKey: serviceAccount.private_key.replace(/\\n/g, "\n"),
+      }),
+    },
+    getApps().length ? "stp-admin" : undefined,
+  );
 }
 
 export function adminAuth() {
-  return getAuth(getAdminApp());
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    return getAuth(getAdminApp());
+  }
+  return getAuth(getTokenVerifierApp());
 }
 
 export function adminDb() {
-  return getFirestore(getAdminApp());
+  const app = getAdminApp();
+  const databaseId =
+    process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId;
+  if (databaseId && databaseId !== "(default)") {
+    return getFirestore(app, databaseId);
+  }
+  return getFirestore(app);
+}
+
+export function getDefaultApp() {
+  return getApps().length ? getApp() : getTokenVerifierApp();
 }

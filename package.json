@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -p 3000 -H 0.0.0.0",
     "build": "next build",
-    "start": "next start",
+    "start": "next start -p 3000 -H 0.0.0.0",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "emulators": "npx firebase-tools emulators:start --only auth,firestore,storage",
@@ -23,13 +23,14 @@
     "react-dom": "^19.2.3"
   },
   "devDependencies": {
+    "@eslint/eslintrc": "^3.3.1",
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@types/node": "^22.19.0",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
     "eslint": "^9.38.0",
     "eslint-config-next": "^16.5.1",
-    "typescript": "^5.9.3",
-    "@eslint/eslintrc": "^3.3.1"
+    "typescript": "^5.9.3"
   },
   "engines": {
     "node": "22.x"

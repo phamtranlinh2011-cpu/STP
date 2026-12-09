@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "@/lib/firebase/admin";
+import appletConfig from "../../../../../firebase-applet-config.json";
 
 export const runtime = "nodejs";
 
@@ -77,7 +78,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: "Username hoặc mật khẩu không chính xác." }, { status: 401 });
     }
 
-    const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
+    const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY || appletConfig.apiKey;
     if (!apiKey) return NextResponse.json({ message: "Dịch vụ đăng nhập chưa được cấu hình." }, { status: 503 });
 
     const forwardedFor = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();

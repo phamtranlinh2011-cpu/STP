@@ -1,17 +1,19 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { Turnstile } from "@marsidev/react-turnstile";
-import { signInWithCustomToken, sendEmailVerification, signOut } from "firebase/auth";
+import { signInWithCustomToken, signInWithPopup, sendEmailVerification, signOut } from "firebase/auth";
 import { ArrowLeft, UserPlus } from "lucide-react";
-import { auth } from "@/lib/firebase/client";
+import { auth, googleProvider } from "@/lib/firebase/client";
 import { Brand } from "@/components/brand";
 
 const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
 const localCaptchaBypass = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_TURNSTILE_DEV_BYPASS === "true";
 
 export default function RegisterPage() {
+  const router = useRouter();
   const [fullName, setFullName] = useState("");
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -74,6 +76,23 @@ export default function RegisterPage() {
       // Turnstile tokens are single-use; replace the widget so the user can retry.
       setCaptcha("");
       if (siteKey) setCaptchaKey((value) => value + 1);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function registerWithGoogle() {
+    setError("");
+    if (!auth) {
+      setError("Firebase chưa được cấu hình.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      router.push("/");
+    } catch {
+      setError("Không thể đăng ký nhanh bằng Google. Hãy thử lại.");
     } finally {
       setBusy(false);
     }
@@ -155,13 +174,17 @@ export default function RegisterPage() {
                 ) : localCaptchaBypass ? (
                   <div className="notice">Đang bật bypass CAPTCHA chỉ dành cho localhost. Không bật cờ này trên production.</div>
                 ) : (
-                  <div className="notice">Chưa cấu hình Cloudflare Turnstile. Hãy thêm NEXT_PUBLIC_TURNSTILE_SITE_KEY vào .env.local.</div>
+                  <div className="notice">Chưa cấu hình Cloudflare Turnstile. Bạn có thể dùng đăng nhập nhanh bằng Google bên dưới hoặc thêm NEXT_PUBLIC_TURNSTILE_SITE_KEY vào .env.local.</div>
                 )}
               </div>
 
               {error && <div className="alert" role="alert">{error}</div>}
               <button className="btn btn-primary register-submit" type="submit" disabled={busy || (!siteKey && !localCaptchaBypass)}>
                 <UserPlus size={15} />{busy ? "Đang tạo tài khoản..." : "Đăng ký STP"}
+              </button>
+              <div className="divider-label">Hoặc</div>
+              <button type="button" className="btn btn-outline register-login-link" onClick={registerWithGoogle} disabled={busy}>
+                Tiếp tục với Google
               </button>
             </>
           )}

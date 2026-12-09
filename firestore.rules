@@ -1,118 +1,389 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
-    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
-    function isAdmin() { return signedIn() && request.auth.token.mustChangePassword != true && (request.auth.token.role == 'admin' || request.auth.token.role == 'super_admin'); }
-    function memberName(uid) { return get(/databases/$(database)/documents/users/$(uid)).data.fullName; }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isSelf(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'deffqsqw@gmail.com'
+      );
+    }
+    function memberName(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.fullName;
+    }
+
+    function isValidPreferences(prefs) {
+      return prefs is map
+        && prefs.keys().hasAll(['theme', 'locale'])
+        && prefs.keys().hasOnly(['theme', 'locale'])
+        && prefs.theme in ['light', 'dark']
+        && prefs.locale in ['vi', 'en'];
+    }
+
+    function isValidUserCreate(data) {
+      return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
+        && data.keys().hasOnly(['fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences'])
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
+        && data.role == 'member'
+        && data.status == 'active'
+        && data.bio is string && data.bio.size() <= 500
+        && (!('studentIdMasked' in data) || (data.studentIdMasked is string && data.studentIdMasked.size() <= 20))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && data.createdAt == request.time
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && (!('emailVerifiedAt' in data) || data.emailVerifiedAt == request.time)
+        && isValidPreferences(data.preferences);
+    }
+
+    function isValidUserUpdate(data) {
+      return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
+        && data.keys().hasOnly(['fullName', 'username', 'studentIdMasked', 'role', 'status', 'bio', 'avatarUrl', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences'])
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
+        && data.role in ['member', 'admin', 'super_admin']
+        && data.status in ['pending_email', 'active', 'suspended']
+        && data.bio is string && data.bio.size() <= 500
+        && (!('studentIdMasked' in data) || (data.studentIdMasked is string && data.studentIdMasked.size() <= 20))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && (!('emailVerifiedAt' in data) || data.emailVerifiedAt is timestamp)
+        && isValidPreferences(data.preferences);
+    }
+
+    function isValidForumPostCreate(data) {
+      return data.keys().hasAll(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
+        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.title is string && data.title.size() >= 6 && data.title.size() <= 120
+        && data.content is string && data.content.size() >= 15 && data.content.size() <= 6000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.status == 'published'
+        && data.reactionCount is int && data.reactionCount == 0
+        && data.createdAt == request.time;
+    }
+
+    function isValidForumPostUpdate(data) {
+      return data.keys().hasAll(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
+        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'updatedAt'])
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.title is string && data.title.size() >= 6 && data.title.size() <= 120
+        && data.content is string && data.content.size() >= 15 && data.content.size() <= 6000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.status in ['published', 'hidden', 'archived']
+        && data.reactionCount is int && data.reactionCount >= 0
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidForumCommentCreate(data) {
+      return data.keys().hasAll(['postId', 'authorId', 'authorName', 'content', 'createdAt'])
+        && data.keys().hasOnly(['postId', 'authorId', 'authorName', 'content', 'createdAt'])
+        && data.postId is string && isValidId(data.postId)
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && data.createdAt == request.time;
+    }
+
+    function isValidForumCommentUpdate(data) {
+      return data.keys().hasAll(['postId', 'authorId', 'authorName', 'content', 'createdAt'])
+        && data.keys().hasOnly(['postId', 'authorId', 'authorName', 'content', 'createdAt', 'updatedAt'])
+        && data.postId is string && isValidId(data.postId)
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidNews(data) {
+      return data.keys().hasAll(['title', 'summary', 'category', 'status', 'publishedAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'status', 'publishedAt', 'authorName'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.status in ['draft', 'published', 'archived']
+        && data.publishedAt is timestamp
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 60));
+    }
+
+    function isValidOpportunity(data) {
+      return data.keys().hasAll(['title', 'summary', 'category', 'status', 'createdAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'reward', 'deadline', 'sourceUrl', 'verified', 'status', 'createdAt'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && (!('reward' in data) || (data.reward is string && data.reward.size() <= 120))
+        && (!('deadline' in data) || data.deadline is timestamp)
+        && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
+        && (!('verified' in data) || data.verified is bool)
+        && data.status in ['draft', 'published', 'archived']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotificationCreate(data) {
+      return data.keys().hasAll(['uid', 'title', 'body', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'title', 'body', 'isRead', 'createdAt'])
+        && data.uid is string && isValidId(data.uid)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+        && data.isRead == false
+        && data.createdAt == request.time;
+    }
+
+    function isValidNotificationUpdate(data) {
+      return data.keys().hasAll(['uid', 'title', 'body', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'title', 'body', 'isRead', 'createdAt', 'readAt'])
+        && data.uid is string && isValidId(data.uid)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+        && data.isRead is bool
+        && data.createdAt is timestamp
+        && (!('readAt' in data) || data.readAt == request.time);
+    }
+
+    function isValidReportCreate(data) {
+      return data.keys().hasAll(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status'])
+        && data.keys().hasOnly(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status'])
+        && data.reporterId is string && isValidId(data.reporterId)
+        && data.targetId is string && isValidId(data.targetId)
+        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity']
+        && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
+        && data.status == 'open'
+        && data.createdAt == request.time;
+    }
+
+    function isValidReportUpdate(data) {
+      return data.keys().hasAll(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status'])
+        && data.keys().hasOnly(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status', 'updatedAt'])
+        && data.reporterId is string && isValidId(data.reporterId)
+        && data.targetId is string && isValidId(data.targetId)
+        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity']
+        && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
+        && data.status in ['open', 'reviewing', 'resolved']
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
 
     match /users/{uid} {
-      allow read: if isSelf(uid) || isAdmin();
-      allow create: if false; // Account creation is server-side only.
-      allow update: if isSelf(uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['preferences','bio','avatarUrl','updatedAt'])
-        && request.resource.data.preferences is map
-        && request.resource.data.preferences.keys().hasOnly(['theme','locale'])
-        && request.resource.data.preferences.theme in ['light','dark']
-        && request.resource.data.preferences.locale in ['vi','en']
-        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 500))
-        && (!('avatarUrl' in request.resource.data) || (request.resource.data.avatarUrl is string && request.resource.data.avatarUrl.size() <= 2048))
-        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp);
-      allow delete: if isAdmin();
+      allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isSelf(uid) && isValidUserCreate(incoming());
+      allow update: if isValidId(uid) && isValidUserUpdate(incoming()) && (
+        isAdmin() ||
+        (
+          isSelf(uid)
+          && existing().status != 'suspended'
+          && incoming().role == existing().role
+          && incoming().username == existing().username
+          && incoming().fullName == existing().fullName
+          && incoming().createdAt == existing().createdAt
+          && incoming().status == existing().status
+          && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'bio', 'avatarUrl', 'updatedAt'])
+          && incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(uid) && isAdmin();
     }
-    match /privateUsers/{uid} { allow read: if isSelf(uid) || isAdmin(); allow write: if false; }
-    match /emailClaims/{id} { allow read, write: if false; }
-    match /usernameClaims/{id} { allow read, write: if false; }
-    match /studentIdClaims/{id} { allow read, write: if false; }
+
+    match /privateUsers/{uid} {
+      allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /emailClaims/{claimId} { allow read, write: if false; }
+    match /usernameClaims/{claimId} { allow read, write: if false; }
+    match /studentIdClaims/{claimId} { allow read, write: if false; }
+
     match /forumPosts/{postId} {
-      allow read: if resource.data.status == 'published' || isAdmin();
-      allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['title','content','category','authorId','authorName','createdAt','status','reactionCount'])
-        && request.resource.data.authorId == request.auth.uid
-        && request.resource.data.authorName is string
-        && request.resource.data.authorName.size() <= 60
-        && request.resource.data.authorName == memberName(request.auth.uid)
-        && request.resource.data.category is string
-        && request.resource.data.category.size() <= 60
-        && request.resource.data.createdAt is timestamp
-        && request.resource.data.reactionCount == 0
-        && request.resource.data.title is string && request.resource.data.title.size() >= 6
-        && request.resource.data.title.size() <= 120 && request.resource.data.content is string
-        && request.resource.data.content.size() >= 15 && request.resource.data.content.size() <= 6000
-        && request.resource.data.status == 'published';
-      allow update: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin())
-        && request.resource.data.authorId == resource.data.authorId
-        && request.resource.data.authorName == resource.data.authorName
-        && request.resource.data.status == resource.data.status
-        && request.resource.data.reactionCount == resource.data.reactionCount
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','content','category','updatedAt'])
-        && request.resource.data.title is string && request.resource.data.title.size() >= 6
-        && request.resource.data.title.size() <= 120
-        && request.resource.data.content is string && request.resource.data.content.size() >= 15
-        && request.resource.data.content.size() <= 6000
-        && request.resource.data.category is string && request.resource.data.category.size() >= 1
-        && request.resource.data.category.size() <= 60
-        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp);
-      allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      allow get: if isValidId(postId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(postId)
+        && isVerifiedUser()
+        && isValidForumPostCreate(incoming())
+        && incoming().authorId == request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && incoming().authorName == memberName(request.auth.uid);
+      allow update: if isValidId(postId)
+        && isVerifiedUser()
+        && isValidForumPostUpdate(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().authorId == request.auth.uid
+            && existing().status != 'archived'
+            && incoming().authorId == existing().authorId
+            && incoming().authorName == existing().authorName
+            && incoming().status == existing().status
+            && incoming().reactionCount == existing().reactionCount
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'updatedAt'])
+            && incoming().updatedAt == request.time
+          )
+        );
+      allow delete: if isValidId(postId) && isVerifiedUser() && (existing().authorId == request.auth.uid || isAdmin());
     }
+
     match /forumComments/{commentId} {
-      allow read: if isAdmin() || (signedIn() && exists(/databases/$(database)/documents/forumPosts/$(resource.data.postId)) && get(/databases/$(database)/documents/forumPosts/$(resource.data.postId)).data.status == 'published');
-      allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['postId','authorId','authorName','content','createdAt'])
-        && request.resource.data.postId is string
-        && exists(/databases/$(database)/documents/forumPosts/$(request.resource.data.postId))
-        && get(/databases/$(database)/documents/forumPosts/$(request.resource.data.postId)).data.status == 'published'
-        && request.resource.data.authorId == request.auth.uid
-        && request.resource.data.authorName is string
-        && request.resource.data.authorName.size() <= 60
-        && request.resource.data.authorName == memberName(request.auth.uid)
-        && request.resource.data.createdAt is timestamp
-        && request.resource.data.content is string
-        && request.resource.data.content.size() >= 1
-        && request.resource.data.content.size() <= 2000;
-      allow update: if signedIn()
-        && (resource.data.authorId == request.auth.uid || isAdmin())
-        && request.resource.data.authorId == resource.data.authorId
-        && request.resource.data.postId == resource.data.postId
-        && request.resource.data.authorName == resource.data.authorName
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content','updatedAt'])
-        && request.resource.data.content is string
-        && request.resource.data.content.size() >= 1
-        && request.resource.data.content.size() <= 2000
-        && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp);
-      allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      allow get: if isValidId(commentId) && (
+        isAdmin() ||
+        (
+          isVerifiedUser()
+          && existing().postId is string
+          && isValidId(existing().postId)
+          && exists(/databases/$(database)/documents/forumPosts/$(existing().postId))
+          && get(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.status == 'published'
+        )
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser()
+        && existing().postId is string
+        && isValidId(existing().postId)
+        && exists(/databases/$(database)/documents/forumPosts/$(existing().postId))
+        && get(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.status == 'published'
+      );
+      allow create: if isValidId(commentId)
+        && isVerifiedUser()
+        && isValidForumCommentCreate(incoming())
+        && incoming().authorId == request.auth.uid
+        && exists(/databases/$(database)/documents/forumPosts/$(incoming().postId))
+        && get(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.status == 'published'
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && incoming().authorName == memberName(request.auth.uid);
+      allow update: if isValidId(commentId)
+        && isVerifiedUser()
+        && isValidForumCommentUpdate(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().authorId == request.auth.uid
+            && incoming().authorId == existing().authorId
+            && incoming().postId == existing().postId
+            && incoming().authorName == existing().authorName
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
+            && incoming().updatedAt == request.time
+          )
+        );
+      allow delete: if isValidId(commentId) && isVerifiedUser() && (existing().authorId == request.auth.uid || isAdmin());
     }
-    match /news/{newsId} { allow read: if resource.data.status == 'published'; allow write: if isAdmin(); }
-    match /opportunities/{id} { allow read: if resource.data.status == 'published'; allow write: if isAdmin(); }
-    match /drlConnections/{uid} { allow read: if isSelf(uid) || isAdmin(); allow write: if false; }
-    match /drlRecords/{id} { allow read: if signedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
-    match /drlScans/{id} { allow read: if signedIn() && resource.data.uid == request.auth.uid; allow write: if false; }
-    match /notifications/{id} {
-      allow read: if signedIn() && resource.data.uid == request.auth.uid || isAdmin();
-      allow update: if signedIn() && resource.data.uid == request.auth.uid
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead','readAt'])
-        && request.resource.data.isRead is bool
-        && request.resource.data.isRead == true
-        && request.resource.data.readAt is timestamp;
-      allow create, delete: if isAdmin();
+
+    match /news/{newsId} {
+      allow get: if isValidId(newsId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(newsId) && isAdmin() && isValidNews(incoming()) && incoming().publishedAt == request.time;
+      allow update: if isValidId(newsId) && isAdmin() && isValidNews(incoming()) && existing().status != 'archived'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'status', 'authorName', 'publishedAt']);
+      allow delete: if isValidId(newsId) && isAdmin();
     }
-    match /reports/{id} {
-      allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['reporterId','targetId','targetType','reason','createdAt','status'])
-        && request.resource.data.reporterId == request.auth.uid
-        && request.resource.data.targetId is string
-        && request.resource.data.targetId.size() <= 128
-        && request.resource.data.targetType in ['forumPost','forumComment','news','opportunity']
-        && request.resource.data.reason is string
-        && request.resource.data.reason.size() >= 5
-        && request.resource.data.reason.size() <= 1000
-        && request.resource.data.createdAt is timestamp
-        && request.resource.data.status == 'open';
-      allow read, update: if isAdmin();
+
+    match /opportunities/{opportunityId} {
+      allow get: if isValidId(opportunityId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(opportunityId) && isAdmin() && isValidOpportunity(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(opportunityId) && isAdmin() && isValidOpportunity(incoming()) && existing().status != 'archived'
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'reward', 'deadline', 'sourceUrl', 'verified', 'status']);
+      allow delete: if isValidId(opportunityId) && isAdmin();
     }
-    match /auditLogs/{id} { allow read: if isAdmin(); allow write: if false; }
-    match /authLoginAttempts/{id} { allow read, write: if false; }
-    match /{document=**} { allow read, write: if false; }
+
+    match /drlConnections/{uid} {
+      allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /drlRecords/{recordId} {
+      allow get: if isValidId(recordId) && ((isVerifiedUser() && existing().uid == request.auth.uid) || isAdmin());
+      allow list: if (isVerifiedUser() && existing().uid == request.auth.uid) || isAdmin();
+      allow write: if false;
+    }
+
+    match /drlScans/{scanId} {
+      allow get: if isValidId(scanId) && ((isVerifiedUser() && existing().uid == request.auth.uid) || isAdmin());
+      allow list: if (isVerifiedUser() && existing().uid == request.auth.uid) || isAdmin();
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && ((isVerifiedUser() && existing().uid == request.auth.uid) || isAdmin());
+      allow list: if (isVerifiedUser() && existing().uid == request.auth.uid) || isAdmin();
+      allow create: if isValidId(notificationId) && isAdmin() && isValidNotificationCreate(incoming());
+      allow update: if isValidId(notificationId)
+        && isVerifiedUser()
+        && isValidNotificationUpdate(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().uid == request.auth.uid
+            && existing().isRead == false
+            && incoming().uid == existing().uid
+            && incoming().title == existing().title
+            && incoming().body == existing().body
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt'])
+            && incoming().isRead == true
+            && incoming().readAt == request.time
+          )
+        );
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(reportId)
+        && isVerifiedUser()
+        && isValidReportCreate(incoming())
+        && incoming().reporterId == request.auth.uid;
+      allow update: if isValidId(reportId)
+        && isAdmin()
+        && isValidReportUpdate(incoming())
+        && existing().status != 'resolved'
+        && incoming().reporterId == existing().reporterId
+        && incoming().targetId == existing().targetId
+        && incoming().targetType == existing().targetType
+        && incoming().reason == existing().reason
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /authLoginAttempts/{attemptId} {
+      allow read, write: if false;
+    }
+
+    match /test/{docId} {
+      allow read, write: if false;
+    }
   }
 }

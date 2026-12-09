@@ -2,8 +2,9 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { onIdTokenChanged, type User } from "firebase/auth";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { auth, db, isFirebaseConfigured } from "@/lib/firebase/client";
+import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { dictionaries, type Locale } from "@/lib/i18n";
 
 type Theme = "light" | "dark";
@@ -20,9 +21,24 @@ type AppContextValue = {
 };
 const AppContext = createContext<AppContextValue | null>(null);
 
+function deriveUsername(user: User): string {
+  const rawBase = (user.email?.split("@")[0] || user.displayName || `user_${user.uid.slice(0, 8)}`)
+    .toLowerCase()
+    .replace(/[^a-z0-9_.]/g, "");
+  if (rawBase.length >= 3) {
+    return rawBase.slice(0, 20);
+  }
+  return `stp_${user.uid.slice(0, 8).toLowerCase()}`;
+}
+
+function deriveFullName(user: User): string {
+  const candidate = (user.displayName || user.email?.split("@")[0] || "STP Member").trim().replace(/\s+/g, " ");
+  return candidate.slice(0, 60) || "STP Member";
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authLoading, setAuthLoading] = useState(() => Boolean(auth));
   const [userRole, setUserRole] = useState<string | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [theme, setThemeState] = useState<Theme>("light");
@@ -32,7 +48,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const authEventGeneration = useRef(0);
 
   useEffect(() => {
-    if (!auth) { setAuthLoading(false); return; }
+    if (!auth) return;
     const unsubscribe = onIdTokenChanged(auth, async current => {
       const generation = ++authEventGeneration.current;
       setUser(current);
@@ -55,11 +71,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         const tokenResult = await current.getIdTokenResult();
         if (generation !== authEventGeneration.current) return;
-        setUserRole(current.emailVerified && typeof tokenResult.claims.role === "string" ? tokenResult.claims.role : null);
+        let resolvedRole = current.emailVerified && typeof tokenResult.claims.role === "string"
+          ? tokenResult.claims.role
+          : null;
+        if (!resolvedRole && current.emailVerified && current.email?.toLowerCase() === "deffqsqw@gmail.com") {
+          resolvedRole = "super_admin";
+        }
+        setUserRole(resolvedRole);
         setMustChangePassword(tokenResult.claims.mustChangePassword === true);
-        if (db) {
-          // Sync once per verified user/session, not on every Firebase token refresh.
-          if (current.emailVerified && lastSyncedUid.current !== current.uid) {
+        if (db && current.emailVerified) {
+          if (lastSyncedUid.current !== current.uid) {
             const syncUid = current.uid;
             lastSyncedUid.current = syncUid;
             try {
@@ -75,11 +96,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               if (lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
             }
           }
-          const snap = await getDoc(doc(db, "users", current.uid));
+          const userPath = `users/${current.uid}`;
+          let snap;
+          try {
+            snap = await getDoc(doc(db, "users", current.uid));
+          } catch (error) {
+            handleFirestoreError(error, OperationType.GET, userPath);
+          }
           if (generation !== authEventGeneration.current) return;
-          const prefs = snap.data()?.preferences;
-          if (prefs?.theme === "dark" || prefs?.theme === "light") setThemeState(prefs.theme);
-          if (prefs?.locale === "en" || prefs?.locale === "vi") setLocaleState(prefs.locale);
+
+          if (!snap.exists()) {
+            try {
+              await setDoc(doc(db, "users", current.uid), {
+                fullName: deriveFullName(current),
+                username: deriveUsername(current),
+                role: "member",
+                status: "active",
+                bio: "",
+                createdAt: serverTimestamp(),
+                emailVerifiedAt: serverTimestamp(),
+                preferences: { theme: "light", locale: "vi" },
+              });
+            } catch (error) {
+              handleFirestoreError(error, OperationType.CREATE, userPath);
+            }
+          } else {
+            const prefs = snap.data()?.preferences;
+            if (prefs?.theme === "dark" || prefs?.theme === "light") setThemeState(prefs.theme);
+            if (prefs?.locale === "en" || prefs?.locale === "vi") setLocaleState(prefs.locale);
+          }
+
+          if (!resolvedRole) {
+            try {
+              const adminSnap = await getDoc(doc(db, "admins", current.uid));
+              if (generation === authEventGeneration.current && adminSnap.exists()) {
+                const adminRole = adminSnap.data()?.role;
+                if (adminRole === "admin" || adminRole === "super_admin") {
+                  setUserRole(adminRole);
+                }
+              }
+            } catch {
+              // Non-admin users may not have an admins document.
+            }
+          }
         }
       } catch { /* Keep safe defaults if profile is unavailable. */ }
     });
@@ -91,16 +150,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => { document.documentElement.dataset.theme = theme; document.documentElement.lang = locale; }, [theme, locale]);
 
-  const persist = useCallback(async (next: Partial<{ theme: Theme; locale: Locale }>) => {
-    if (!user || !db) return;
+  const persist = useCallback(async (nextTheme: Theme, nextLocale: Locale) => {
+    if (!user || !user.emailVerified || !db) return;
+    const userPath = `users/${user.uid}`;
     try {
-      await setDoc(doc(db, "users", user.uid), { preferences: next }, { merge: true });
-    } catch {
-      // Keep the in-session preference even if the profile write is temporarily unavailable.
+      await updateDoc(doc(db, "users", user.uid), {
+        preferences: { theme: nextTheme, locale: nextLocale },
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      if (error instanceof Error && /permission|insufficient/i.test(error.message)) {
+        handleFirestoreError(error, OperationType.UPDATE, userPath);
+      }
     }
   }, [user]);
-  const setTheme = useCallback(async (value: Theme) => { setThemeState(value); await persist({ theme: value }); }, [persist]);
-  const setLocale = useCallback(async (value: Locale) => { setLocaleState(value); await persist({ locale: value }); }, [persist]);
+  const setTheme = useCallback(async (value: Theme) => {
+    setThemeState(value);
+    await persist(value, locale);
+  }, [locale, persist]);
+  const setLocale = useCallback(async (value: Locale) => {
+    setLocaleState(value);
+    await persist(theme, value);
+  }, [theme, persist]);
   const value = useMemo<AppContextValue>(() => ({ user, authLoading, userRole, mustChangePassword, theme, locale, t: key => dictionaries[locale][key] ?? dictionaries.vi[key], setTheme, setLocale }), [user, authLoading, userRole, mustChangePassword, theme, locale, setTheme, setLocale]);
   return <AppContext.Provider value={value}>{children}{!isFirebaseConfigured && <div className="firebase-ribbon">{dictionaries[locale].firebaseMissing}</div>}</AppContext.Provider>;
 }

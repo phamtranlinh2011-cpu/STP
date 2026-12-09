@@ -6,7 +6,42 @@ import { Bookmark, CalendarDays, Newspaper, Search } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { db } from "@/lib/firebase/client";
+import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate } from "@/lib/utils";
 
-type NewsItem={id:string;title:string;summary:string;category:string;publishedAt?:unknown;authorName?:string};
-export default function NewsPage(){const[items,setItems]=useState<NewsItem[]>([]);const[loading,setLoading]=useState(true);const[search,setSearch]=useState("");useEffect(()=>{async function load(){if(!db){setLoading(false);return;}try{const snap=await getDocs(query(collection(db,"news"),where("status","==","published"),orderBy("publishedAt","desc"),limit(30)));setItems(snap.docs.map(d=>({id:d.id,...d.data()} as NewsItem)));}catch{/* empty state when Firestore is not seeded */}finally{setLoading(false);}}void load();},[]);const filtered=items.filter(x=>`${x.title} ${x.summary} ${x.category}`.toLowerCase().includes(search.toLowerCase()));return <><PageHeading eyebrow="STP EDITORIAL" title="Tin tức" description="Cập nhật thông báo, sự kiện, học bổng và thông tin hữu ích cho sinh viên."/><div className="toolbar" style={{marginBottom:18}}><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Tìm kiếm tin tức..."/></div><span className="badge">{items.length} tin</span></div>{loading?<div className="card card-pad">Đang tải tin tức...</div>:filtered.length===0?<section className="card"><EmptyState icon={Newspaper} title="Chưa có tin tức" description="Tin tức sẽ được cập nhật tại đây khi ban biên tập STP xuất bản nội dung."/></section>:<div className="grid three-col">{filtered.map(item=><article className="card item-card" key={item.id}><div className="item-meta"><span className="badge badge-blue">{item.category}</span></div><h3>{item.title}</h3><p>{item.summary}</p><div className="item-footer"><span><CalendarDays size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatDate(item.publishedAt)}</span><Bookmark size={14}/></div></article>)}</div>}</>}
+type NewsItem = { id: string; title: string; summary: string; category: string; publishedAt?: unknown; authorName?: string };
+
+export default function NewsPage() {
+  const [items, setItems] = useState<NewsItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    async function load() {
+      if (!db) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const snap = await getDocs(
+          query(collection(db, "news"), where("status", "==", "published"), orderBy("publishedAt", "desc"), limit(30)),
+        );
+        setItems(snap.docs.map((d) => ({ id: d.id, ...d.data() } as NewsItem)));
+      } catch (err) {
+        if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+          handleFirestoreError(err, OperationType.LIST, "news");
+        }
+      } finally {
+        setLoading(false);
+      }
+    }
+    void load();
+  }, []);
+
+  const filtered = items.filter((x) => `${x.title} ${x.summary} ${x.category}`.toLowerCase().includes(search.toLowerCase()));
+  return <>
+    <PageHeading eyebrow="STP EDITORIAL" title="Tin tức" description="Cập nhật thông báo, sự kiện, học bổng và thông tin hữu ích cho sinh viên." />
+    <div className="toolbar" style={{ marginBottom: 18 }}><div className="search-wrap"><Search size={16} /><input className="search-input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Tìm kiếm tin tức..." /></div><span className="badge">{items.length} tin</span></div>
+    {loading ? <div className="card card-pad">Đang tải tin tức...</div> : filtered.length === 0 ? <section className="card"><EmptyState icon={Newspaper} title="Chưa có tin tức" description="Tin tức sẽ được cập nhật tại đây khi ban biên tập STP xuất bản nội dung." /></section> : <div className="grid three-col">{filtered.map((item) => <article className="card item-card" key={item.id}><div className="item-meta"><span className="badge badge-blue">{item.category}</span></div><h3>{item.title}</h3><p>{item.summary}</p><div className="item-footer"><span><CalendarDays size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />{formatDate(item.publishedAt)}</span><Bookmark size={14} /></div></article>)}</div>}
+  </>;
+}

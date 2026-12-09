@@ -1,0 +1,279 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-facing member profile and user preferences for STP.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
+        "studentIdMasked": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
+        "status": { "type": "string", "enum": ["pending_email", "active", "suspended"] },
+        "bio": { "type": "string", "maxLength": 500 },
+        "avatarUrl": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "emailVerifiedAt": { "type": "string", "format": "date-time" },
+        "preferences": {
+          "type": "object",
+          "description": "Theme and language preferences."
+        }
+      },
+      "required": ["fullName", "username", "role", "status", "bio", "createdAt", "preferences"]
+    },
+    "PrivateUser": {
+      "title": "PrivateUser",
+      "description": "Sensitive account verification metadata restricted to owner or admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "studentId": { "type": "string", "minLength": 5, "maxLength": 20 },
+        "accountType": { "type": "string", "maxLength": 32 },
+        "verificationStatus": { "type": "string", "enum": ["pending", "pending_email", "verified"] },
+        "termsVersion": { "type": "string", "maxLength": 32 },
+        "termsAcceptedAt": { "type": "string", "format": "date-time" },
+        "emailVerifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "verificationStatus"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-managed administrator role markers.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["admin", "super_admin"] },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "grantedAt"]
+    },
+    "IdentifierClaim": {
+      "title": "IdentifierClaim",
+      "description": "HMAC-hashed uniqueness claim for email, username, or student ID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "ForumPost": {
+      "title": "ForumPost",
+      "description": "Community discussion post created by a verified member.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 6, "maxLength": 120 },
+        "content": { "type": "string", "minLength": 15, "maxLength": 6000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["published", "hidden", "archived"] },
+        "reactionCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "content", "category", "authorId", "authorName", "status", "reactionCount", "createdAt"]
+    },
+    "ForumComment": {
+      "title": "ForumComment",
+      "description": "Comment on a published forum post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "authorName", "content", "createdAt"]
+    },
+    "NewsItem": {
+      "title": "NewsItem",
+      "description": "Editorial news article managed by administrators.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "publishedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "summary", "category", "status", "publishedAt"]
+    },
+    "OpportunityItem": {
+      "title": "OpportunityItem",
+      "description": "Verified student opportunity listing.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "reward": { "type": "string", "maxLength": 120 },
+        "deadline": { "type": "string", "format": "date-time" },
+        "sourceUrl": { "type": "string", "maxLength": 2048 },
+        "verified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "summary", "category", "status", "createdAt"]
+    },
+    "DrlConnection": {
+      "title": "DrlConnection",
+      "description": "Student DRL connector state per user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["disconnected", "connected", "error"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "status", "updatedAt"]
+    },
+    "DrlRecord": {
+      "title": "DrlRecord",
+      "description": "Semester training points record for a student.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "semester": { "type": "string", "maxLength": 32 },
+        "score": { "type": "number" },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "semester", "score", "syncedAt"]
+    },
+    "DrlScan": {
+      "title": "DrlScan",
+      "description": "Audit record of a DRL sync scan.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "completed", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "status", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "User notification document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 500 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "body", "isRead", "createdAt"]
+    },
+    "ReportItem": {
+      "title": "ReportItem",
+      "description": "Moderation report submitted by a verified member.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["forumPost", "forumComment", "news", "opportunity"] },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetId", "targetType", "reason", "status", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Server-generated administrative audit log entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "createdAt"]
+    },
+    "AuthLoginAttempt": {
+      "title": "AuthLoginAttempt",
+      "description": "Server-only rate-limiting state for username sign-in.",
+      "type": "object",
+      "properties": {
+        "windowStartedAt": { "type": "number" },
+        "attempts": { "type": "integer" },
+        "blockedUntil": { "type": "number" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["windowStartedAt", "attempts", "blockedUntil", "expiresAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Member profiles and persisted preferences."
+    },
+    "/privateUsers/{uid}": {
+      "schema": { "$ref": "#/entities/PrivateUser" },
+      "description": "Private PII and verification records."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Trusted administrator membership registry."
+    },
+    "/emailClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/IdentifierClaim" },
+      "description": "Hashed Gmail uniqueness claims."
+    },
+    "/usernameClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/IdentifierClaim" },
+      "description": "Hashed username uniqueness claims."
+    },
+    "/studentIdClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/IdentifierClaim" },
+      "description": "Hashed student ID uniqueness claims."
+    },
+    "/forumPosts/{postId}": {
+      "schema": { "$ref": "#/entities/ForumPost" },
+      "description": "Community forum posts."
+    },
+    "/forumComments/{commentId}": {
+      "schema": { "$ref": "#/entities/ForumComment" },
+      "description": "Comments linked to published forum posts."
+    },
+    "/news/{newsId}": {
+      "schema": { "$ref": "#/entities/NewsItem" },
+      "description": "Published STP news articles."
+    },
+    "/opportunities/{opportunityId}": {
+      "schema": { "$ref": "#/entities/OpportunityItem" },
+      "description": "Published student opportunities."
+    },
+    "/drlConnections/{uid}": {
+      "schema": { "$ref": "#/entities/DrlConnection" },
+      "description": "Per-user DRL connector configuration."
+    },
+    "/drlRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/DrlRecord" },
+      "description": "User training point records."
+    },
+    "/drlScans/{scanId}": {
+      "schema": { "$ref": "#/entities/DrlScan" },
+      "description": "User DRL sync history."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User notifications."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReportItem" },
+      "description": "User moderation reports."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Administrative audit log records."
+    },
+    "/authLoginAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/AuthLoginAttempt" },
+      "description": "Server-only rate limiting records."
+    }
+  }
+}
