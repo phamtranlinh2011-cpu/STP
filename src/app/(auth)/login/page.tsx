@@ -10,7 +10,7 @@ import {
   sendEmailVerification,
   signOut,
 } from "firebase/auth";
-import { ArrowLeft, LockKeyhole } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { auth, googleProvider } from "@/lib/firebase/client";
 import { Brand } from "@/components/brand";
 
@@ -18,6 +18,7 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -40,7 +41,7 @@ export default function LoginPage() {
               body: JSON.stringify({ username: identifier, password }),
             });
             const data = (await response.json()) as { customToken?: string; message?: string };
-            if (!response.ok || !data.customToken) {
+            if (!response.ok || typeof data.customToken !== "string" || !data.customToken) {
               throw new Error(data.message || "Thông tin đăng nhập không chính xác.");
             }
             return signInWithCustomToken(auth, data.customToken);
@@ -108,8 +109,9 @@ export default function LoginPage() {
           <h2 style={{ marginTop: 22 }}>Chào mừng trở lại</h2>
           <p>Đăng nhập để tiếp tục sử dụng STP.</p>
           <div className="field">
-            <label>Gmail hoặc Username</label>
+            <label htmlFor="login-identifier">Gmail hoặc Username</label>
             <input
+              id="login-identifier"
               type="text"
               required
               maxLength={254}
@@ -120,17 +122,29 @@ export default function LoginPage() {
             />
           </div>
           <div className="field">
-            <label>Mật khẩu</label>
-            <input
-              type="password"
-              required
-              minLength={1}
-              maxLength={128}
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Nhập mật khẩu"
-            />
+            <label htmlFor="login-password">Mật khẩu</label>
+            <div className="password-wrap">
+              <input
+                id="login-password"
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={1}
+                maxLength={128}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Nhập mật khẩu"
+              />
+              <button
+                type="button"
+                className="password-toggle"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                aria-pressed={showPassword}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
           </div>
           <div style={{ textAlign: "right", margin: "-3px 0 18px" }}>
             <Link href="/forgot-password" className="text-link">

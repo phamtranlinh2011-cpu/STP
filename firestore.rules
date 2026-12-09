@@ -179,6 +179,63 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidToolCreate(data) {
+      return data.keys().hasAll(['title', 'summary', 'category', 'status', 'createdAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'pricing', 'sourceUrl', 'verified', 'status', 'createdAt'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && (!('pricing' in data) || (data.pricing is string && data.pricing.size() <= 120))
+        && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
+        && (!('verified' in data) || data.verified is bool)
+        && data.status in ['draft', 'published', 'archived']
+        && data.createdAt == request.time;
+    }
+
+    function isValidToolUpdate(data) {
+      return data.keys().hasAll(['title', 'summary', 'category', 'status', 'createdAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'pricing', 'sourceUrl', 'verified', 'status', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && (!('pricing' in data) || (data.pricing is string && data.pricing.size() <= 120))
+        && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
+        && (!('verified' in data) || data.verified is bool)
+        && data.status in ['draft', 'published', 'archived']
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidMaterialCreate(data) {
+      return data.keys().hasAll(['title', 'summary', 'category', 'authorId', 'authorName', 'status', 'createdAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'format', 'sourceUrl', 'authorId', 'authorName', 'status', 'createdAt'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && (!('format' in data) || (data.format is string && data.format.size() <= 60))
+        && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && (data.status == 'pending' || (isAdmin() && data.status in ['pending', 'published']))
+        && data.createdAt == request.time;
+    }
+
+    function isValidMaterialUpdate(data) {
+      return data.keys().hasAll(['title', 'summary', 'category', 'authorId', 'authorName', 'status', 'createdAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'format', 'sourceUrl', 'authorId', 'authorName', 'reviewNote', 'status', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && (!('format' in data) || (data.format is string && data.format.size() <= 60))
+        && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500))
+        && data.status in ['pending', 'published', 'rejected', 'archived']
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
     function isValidNotificationCreate(data) {
       return data.keys().hasAll(['uid', 'title', 'body', 'isRead', 'createdAt'])
         && data.keys().hasOnly(['uid', 'title', 'body', 'isRead', 'createdAt'])
@@ -205,7 +262,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status'])
         && data.reporterId is string && isValidId(data.reporterId)
         && data.targetId is string && isValidId(data.targetId)
-        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity']
+        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity', 'tool', 'material']
         && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
         && data.status == 'open'
         && data.createdAt == request.time;
@@ -216,7 +273,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status', 'updatedAt'])
         && data.reporterId is string && isValidId(data.reporterId)
         && data.targetId is string && isValidId(data.targetId)
-        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity']
+        && data.targetType in ['forumPost', 'forumComment', 'news', 'opportunity', 'tool', 'material']
         && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000
         && data.status in ['open', 'reviewing', 'resolved']
         && data.createdAt is timestamp
@@ -425,6 +482,51 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'reward', 'deadline', 'sourceUrl', 'verified', 'status']);
       allow delete: if isValidId(opportunityId) && isAdmin();
+    }
+
+    match /tools/{toolId} {
+      allow get: if isValidId(toolId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(toolId) && isAdmin() && isValidToolCreate(incoming());
+      allow update: if isValidId(toolId)
+        && isAdmin()
+        && isValidToolUpdate(incoming())
+        && existing().status != 'archived'
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'pricing', 'sourceUrl', 'verified', 'status', 'updatedAt']);
+      allow delete: if isValidId(toolId) && isAdmin();
+    }
+
+    match /materials/{materialId} {
+      allow get: if isValidId(materialId) && (existing().status == 'published' || (isVerifiedUser() && existing().authorId == request.auth.uid) || isAdmin());
+      allow list: if existing().status == 'published' || (isVerifiedUser() && existing().authorId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(materialId)
+        && isVerifiedUser()
+        && isValidMaterialCreate(incoming())
+        && incoming().authorId == request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && incoming().authorName == memberName(request.auth.uid);
+      allow update: if isValidId(materialId)
+        && isVerifiedUser()
+        && isValidMaterialUpdate(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().authorId == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().authorId == existing().authorId
+            && incoming().authorName == existing().authorName
+            && incoming().status == 'pending'
+            && incoming().createdAt == existing().createdAt
+            && !('reviewNote' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'format', 'sourceUrl', 'updatedAt'])
+            && incoming().updatedAt == request.time
+          )
+        );
+      allow delete: if isValidId(materialId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().authorId == request.auth.uid && existing().status in ['pending', 'rejected'])
+      );
     }
 
     match /drlConnections/{uid} {

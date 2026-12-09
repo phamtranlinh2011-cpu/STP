@@ -1,0 +1,500 @@
+"use client";
+
+import { KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
+import {
+  BotMessageSquare,
+  ExternalLink,
+  Globe,
+  RotateCcw,
+  SendHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { useApp } from "@/components/providers/app-provider";
+
+type GroundingSource = {
+  title: string;
+  uri: string;
+};
+
+type ChatMessage = {
+  id: string;
+  role: "user" | "model";
+  text: string;
+  sources?: GroundingSource[];
+};
+
+const SUGGESTIONS = {
+  vi: [
+    "Cách tích lũy điểm rèn luyện hiệu quả mỗi học kỳ?",
+    "Mẹo viết bài chia sẻ kiến thức hay trên Forum STP?",
+    "Tìm thông tin học bổng sinh viên nổi bật năm nay",
+  ],
+  en: [
+    "How can students effectively earn training points each semester?",
+    "Tips for writing helpful posts on the STP Forum?",
+    "Find notable undergraduate scholarships open this year",
+  ],
+} as const;
+
+function safeLinkUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      nodes.push(<strong key={`${keyPrefix}-b-${idx++}`}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      nodes.push(
+        <code key={`${keyPrefix}-c-${idx++}`} className="ai-inline-code">
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else if (token.startsWith("[")) {
+      const labelEnd = token.indexOf("](");
+      const label = token.slice(1, labelEnd);
+      const url = safeLinkUrl(token.slice(labelEnd + 2, -1));
+      if (url) {
+        nodes.push(
+          <a
+            key={`${keyPrefix}-a-${idx++}`}
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="ai-md-link"
+          >
+            {label}
+          </a>,
+        );
+      } else {
+        nodes.push(token);
+      }
+    }
+    lastIndex = pattern.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
+function RichMessageText({ text }: { text: string }) {
+  const lines = text.split(/\r?\n/);
+  const blocks: ReactNode[] = [];
+  let listItems: { ordered: boolean; content: string }[] = [];
+  let listKey = 0;
+
+  const flushList = () => {
+    if (listItems.length === 0) return;
+    const isOrdered = listItems[0].ordered;
+    const Tag = isOrdered ? "ol" : "ul";
+    blocks.push(
+      <Tag key={`list-${listKey++}`} className="ai-md-list">
+        {listItems.map((item, i) => (
+          <li key={`li-${listKey}-${i}`}>{renderInlineMarkdown(item.content, `li-${listKey}-${i}`)}</li>
+        ))}
+      </Tag>,
+    );
+    listItems = [];
+  };
+
+  lines.forEach((rawLine, index) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList();
+      return;
+    }
+
+    const bulletMatch = line.match(/^[-*•]\s+(.+)$/);
+    const orderedMatch = line.match(/^\d+\.\s+(.+)$/);
+    if (bulletMatch) {
+      if (listItems.length > 0 && listItems[0].ordered) flushList();
+      listItems.push({ ordered: false, content: bulletMatch[1] });
+      return;
+    }
+    if (orderedMatch) {
+      if (listItems.length > 0 && !listItems[0].ordered) flushList();
+      listItems.push({ ordered: true, content: orderedMatch[1] });
+      return;
+    }
+
+    flushList();
+
+    const headingMatch = line.match(/^#{1,3}\s+(.+)$/);
+    if (headingMatch) {
+      blocks.push(
+        <div key={`h-${index}`} className="ai-md-heading">
+          {renderInlineMarkdown(headingMatch[1], `h-${index}`)}
+        </div>,
+      );
+      return;
+    }
+
+    blocks.push(
+      <p key={`p-${index}`} className="ai-md-p">
+        {renderInlineMarkdown(line, `p-${index}`)}
+      </p>,
+    );
+  });
+
+  flushList();
+  return <div className="ai-md">{blocks}</div>;
+}
+
+export function StpAiChat() {
+  const { locale } = useApp();
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+
+  const threadRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const idCounter = useRef(0);
+
+  const isEn = locale === "en";
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  useEffect(() => {
+    if (open) {
+      inputRef.current?.focus();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [messages, sending, open]);
+
+  async function sendMessage(rawPrompt?: string, isRetry = false) {
+    const text = (rawPrompt ?? input).trim();
+    if (!text || sending) return;
+
+    setError("");
+    setLastFailedPrompt(null);
+    if (!rawPrompt) setInput("");
+
+    const baseHistory =
+      isRetry &&
+      messages.length > 0 &&
+      messages[messages.length - 1].role === "user" &&
+      messages[messages.length - 1].text === text
+        ? messages.slice(0, -1)
+        : messages;
+    const historySnapshot = baseHistory.slice(-16).map((m) => ({
+      role: m.role,
+      text: m.text,
+    }));
+
+    if (!isRetry) {
+      const userMsg: ChatMessage = {
+        id: `u-${++idCounter.current}`,
+        role: "user",
+        text,
+      };
+      setMessages((prev) => [...prev, userMsg]);
+    }
+
+    setSending(true);
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: text,
+          history: historySnapshot,
+          locale,
+        }),
+      });
+      const data = (await response.json()) as {
+        reply?: string;
+        sources?: GroundingSource[];
+        message?: string;
+      };
+
+      if (!response.ok || !data.reply) {
+        throw new Error(
+          data.message ||
+            (isEn
+              ? "Unable to reach the AI assistant right now."
+              : "Không thể kết nối tới trợ lý AI lúc này."),
+        );
+      }
+
+      const modelMsg: ChatMessage = {
+        id: `m-${++idCounter.current}`,
+        role: "model",
+        text: data.reply,
+        sources: Array.isArray(data.sources) ? data.sources : [],
+      };
+      setMessages((prev) => [...prev, modelMsg]);
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : isEn
+            ? "An unexpected error occurred."
+            : "Đã xảy ra lỗi khi trò chuyện.",
+      );
+      setLastFailedPrompt(text);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void sendMessage();
+    }
+  }
+
+  function resetChat() {
+    if (sending) return;
+    setMessages([]);
+    setError("");
+    setLastFailedPrompt(null);
+    inputRef.current?.focus();
+  }
+
+  const prompts = isEn ? SUGGESTIONS.en : SUGGESTIONS.vi;
+
+  return (
+    <div className="ai-widget-root">
+      <AnimatePresence>
+        {open && (
+          <motion.section
+            className="ai-drawer"
+            role="dialog"
+            aria-label={isEn ? "STP AI Assistant" : "Trợ lý STP AI"}
+            initial={{ opacity: 0, y: 18, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 14, scale: 0.96 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+          >
+            <header className="ai-drawer-head">
+              <div className="ai-head-brand">
+                <div className="ai-head-avatar" aria-hidden="true">
+                  <Sparkles size={17} />
+                </div>
+                <div className="ai-head-copy">
+                  <strong>{isEn ? "STP AI Assistant" : "Trợ lý STP AI"}</strong>
+                  <span>
+                    <Globe size={11} />
+                    {isEn ? "Gemini · Google Search Grounding" : "Gemini · Tìm kiếm Google"}
+                  </span>
+                </div>
+              </div>
+              <div className="ai-head-actions">
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    className="ai-head-btn"
+                    onClick={resetChat}
+                    disabled={sending}
+                    title={isEn ? "New conversation" : "Cuộc trò chuyện mới"}
+                    aria-label={isEn ? "Reset conversation" : "Làm mới hội thoại"}
+                  >
+                    <RotateCcw size={15} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ai-head-btn"
+                  onClick={() => setOpen(false)}
+                  title={isEn ? "Close" : "Đóng"}
+                  aria-label={isEn ? "Close AI chat" : "Đóng khung chat AI"}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </header>
+
+            <div className="ai-thread" ref={threadRef}>
+              {messages.length === 0 ? (
+                <div className="ai-welcome">
+                  <div className="ai-welcome-badge">
+                    <BotMessageSquare size={22} />
+                  </div>
+                  <h3>{isEn ? "Hello! How can I help?" : "Xin chào! Mình có thể giúp gì?"}</h3>
+                  <p>
+                    {isEn
+                      ? "Ask about training points (DRL), study tips, opportunities, or let me look up fresh info via Google Search."
+                      : "Hỏi mình về điểm rèn luyện (DRL), mẹo học tập, cơ hội sinh viên hoặc tra cứu thông tin mới qua Google Search."}
+                  </p>
+                  <div className="ai-suggestions">
+                    {prompts.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        className="ai-suggestion-btn"
+                        onClick={() => void sendMessage(prompt)}
+                        disabled={sending}
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`ai-msg ${msg.role === "user" ? "ai-msg-user" : "ai-msg-model"}`}
+                  >
+                    <div className="ai-bubble">
+                      {msg.role === "user" ? (
+                        <p className="ai-user-text">{msg.text}</p>
+                      ) : (
+                        <RichMessageText text={msg.text} />
+                      )}
+                    </div>
+                    {msg.role === "model" && msg.sources && msg.sources.length > 0 && (
+                      <div className="ai-sources">
+                        <span className="ai-sources-label">
+                          <Globe size={11} />
+                          {isEn ? "Google Search sources" : "Nguồn tham khảo Google"}
+                        </span>
+                        <div className="ai-sources-list">
+                          {msg.sources.map((src) => (
+                            <a
+                              key={src.uri}
+                              href={src.uri}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="ai-source-chip"
+                              title={src.title}
+                            >
+                              <span>{src.title}</span>
+                              <ExternalLink size={10} />
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+
+              {sending && (
+                <div className="ai-msg ai-msg-model">
+                  <div className="ai-bubble ai-typing-bubble">
+                    <span className="ai-typing-dots" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span className="ai-typing-label">
+                      {isEn ? "Searching & thinking..." : "Đang tra cứu & soạn trả lời..."}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {error && (
+                <div className="ai-error-box" role="alert">
+                  <span>{error}</span>
+                  {lastFailedPrompt && (
+                    <button
+                      type="button"
+                      className="btn btn-outline ai-retry-btn"
+                      onClick={() => void sendMessage(lastFailedPrompt, true)}
+                      disabled={sending}
+                    >
+                      {isEn ? "Retry" : "Thử lại"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <form
+              className="ai-composer"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void sendMessage();
+              }}
+            >
+              <div className="ai-composer-box">
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  maxLength={2000}
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder={
+                    isEn ? "Ask STP AI anything..." : "Nhập câu hỏi cho STP AI..."
+                  }
+                  disabled={sending}
+                  aria-label={isEn ? "Message input" : "Ô nhập tin nhắn"}
+                />
+                <button
+                  type="submit"
+                  className="ai-send-btn"
+                  disabled={sending || input.trim().length === 0}
+                  aria-label={isEn ? "Send message" : "Gửi tin nhắn"}
+                >
+                  <SendHorizontal size={16} />
+                </button>
+              </div>
+              <div className="ai-composer-foot">
+                {isEn
+                  ? "Enter to send · Grounded with Google Search"
+                  : "Nhấn Enter để gửi · Tích hợp tra cứu Google"}
+              </div>
+            </form>
+          </motion.section>
+        )}
+      </AnimatePresence>
+
+      <motion.button
+        type="button"
+        className={`ai-fab ${open ? "is-open" : ""}`}
+        onClick={() => setOpen((prev) => !prev)}
+        whileHover={{ y: -2, scale: 1.02 }}
+        whileTap={{ scale: 0.96 }}
+        aria-expanded={open}
+        aria-label={open ? (isEn ? "Close AI assistant" : "Đóng trợ lý AI") : (isEn ? "Open STP AI chat" : "Mở trò chuyện STP AI")}
+      >
+        <span className="ai-fab-icon" aria-hidden="true">
+          {open ? <X size={19} /> : <Sparkles size={19} />}
+          {!open && <span className="ai-fab-dot" />}
+        </span>
+        <span className="ai-fab-label">{open ? (isEn ? "Close" : "Đóng") : "STP AI"}</span>
+      </motion.button>
+    </div>
+  );
+}

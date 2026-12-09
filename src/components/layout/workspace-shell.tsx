@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { Bell, BriefcaseBusiness, ChartNoAxesCombined, ChevronRight, House, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound } from "lucide-react";
+import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, ChevronRight, House, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench } from "lucide-react";
 import { Brand } from "@/components/brand";
+import { StpAiChat } from "@/components/chat/stp-ai-chat";
 import { useApp } from "@/components/providers/app-provider";
 import { initials } from "@/lib/utils";
 import { motion } from "motion/react";
@@ -14,7 +15,9 @@ const nav = [
   { href: "/drl", key: "drl" as const, icon: ChartNoAxesCombined },
   { href: "/forum", key: "forum" as const, icon: MessagesSquare },
   { href: "/news", key: "news" as const, icon: Newspaper },
-  { href: "/opportunities", key: "opportunities" as const, icon: BriefcaseBusiness }
+  { href: "/opportunities", key: "opportunities" as const, icon: BriefcaseBusiness },
+  { href: "/tools", key: "tools" as const, icon: Wrench },
+  { href: "/materials", key: "materials" as const, icon: BookOpen },
 ];
 
 const GUEST_OPEN_PATHS = new Set(["/", "/terms", "/privacy"]);
@@ -97,5 +100,6 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       </motion.div>
       <nav className="mobile-bottom">{nav.map(item => { const Icon=item.icon; return <Link key={item.href} href={item.href} className={isActive(item.href)?"active":""}><Icon/><span>{t(item.key)}</span></Link>; })}</nav>
     </main>
+    <StpAiChat />
   </div>;
 }

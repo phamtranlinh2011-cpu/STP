@@ -22,6 +22,8 @@
 7. **Timestamp Forgery**: User creates `forumPosts/{postId}` with backdated `createdAt` instead of `request.time`.
 8. **Orphaned / Unpublished Comment**: User creates `forumComments/{commentId}` referencing a non-existent or `hidden` `postId`.
 9. **Path ID Poisoning**: Client writes to `forumPosts/` with a 1500-character document ID or invalid characters.
-10. **Non-Admin News/Opportunity Write**: Regular verified member attempts to create or publish a document in `/news` or `/opportunities`.
-11. **Notification Re-open / Tamper**: User updates `notifications/{id}` changing `body` or resetting `isRead: false` after it was `true`.
-12. **Report Status Shortcutting**: Reporter attempts to create `reports/{id}` with `status: "resolved"` or update their own report after creation.
+10. **Non-Admin News/Opportunity/Tool Write**: Regular verified member attempts to create or publish a document in `/news`, `/opportunities`, or `/tools`.
+11. **Material Bypass Pending Moderation**: Regular verified member attempts to create a document in `/materials` with `status: "published"` or approve their own `pending` material.
+12. **Notification Re-open / Tamper**: User updates `notifications/{id}` changing `body` or resetting `isRead: false` after it was `true`.
+13. **Report Status Shortcutting**: Reporter attempts to create `reports/{id}` with `status: "resolved"` or update their own report after creation.
+

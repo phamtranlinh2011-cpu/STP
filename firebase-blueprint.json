@@ -161,6 +161,42 @@
       },
       "required": ["title", "summary", "category", "status", "createdAt"]
     },
+    "ToolItem": {
+      "title": "ToolItem",
+      "description": "Verified student tool or utility listing managed by administrators.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "pricing": { "type": "string", "maxLength": 120 },
+        "sourceUrl": { "type": "string", "maxLength": 2048 },
+        "verified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "summary", "category", "status", "createdAt"]
+    },
+    "MaterialItem": {
+      "title": "MaterialItem",
+      "description": "Student study material submission that requires administrator approval before public listing.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "format": { "type": "string", "maxLength": 60 },
+        "sourceUrl": { "type": "string", "maxLength": 2048 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "published", "rejected", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "summary", "category", "authorId", "authorName", "status", "createdAt"]
+    },
     "DrlConnection": {
       "title": "DrlConnection",
       "description": "Student DRL connector state per user.",
@@ -216,7 +252,7 @@
       "properties": {
         "reporterId": { "type": "string", "maxLength": 128 },
         "targetId": { "type": "string", "maxLength": 128 },
-        "targetType": { "type": "string", "enum": ["forumPost", "forumComment", "news", "opportunity"] },
+        "targetType": { "type": "string", "enum": ["forumPost", "forumComment", "news", "opportunity", "tool", "material"] },
         "reason": { "type": "string", "minLength": 5, "maxLength": 1000 },
         "status": { "type": "string", "enum": ["open", "reviewing", "resolved"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -300,6 +336,14 @@
     "/opportunities/{opportunityId}": {
       "schema": { "$ref": "#/entities/OpportunityItem" },
       "description": "Published student opportunities."
+    },
+    "/tools/{toolId}": {
+      "schema": { "$ref": "#/entities/ToolItem" },
+      "description": "Published student tools and utilities."
+    },
+    "/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/MaterialItem" },
+      "description": "Community study materials pending admin approval or published."
     },
     "/drlConnections/{uid}": {
       "schema": { "$ref": "#/entities/DrlConnection" },

@@ -12,7 +12,7 @@ import {
   updateProfile,
 } from "firebase/auth";
 import { doc, serverTimestamp, setDoc } from "firebase/firestore";
-import { ArrowLeft, UserPlus } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
 import { auth, db, googleProvider } from "@/lib/firebase/client";
 import { Brand } from "@/components/brand";
 
@@ -47,6 +47,8 @@ export default function RegisterPage() {
   const [studentId, setStudentId] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [notBot, setNotBot] = useState(false);
   const [agree, setAgree] = useState(false);
   const [error, setError] = useState("");
@@ -82,6 +84,7 @@ export default function RegisterPage() {
           password,
           notBot,
           agree,
+          clientModeSupport: true,
         }),
       });
       const data = (await response.json()) as {
@@ -97,7 +100,7 @@ export default function RegisterPage() {
       };
       if (!response.ok) throw new Error(data.message || "Không thể tạo tài khoản.");
 
-      if (data.customToken) {
+      if (typeof data.customToken === "string" && data.customToken.length > 0) {
         const credential = await signInWithCustomToken(auth, data.customToken);
         await sendEmailVerification(credential.user);
         await signOut(auth);
@@ -207,18 +210,40 @@ export default function RegisterPage() {
 
               <div className="field">
                 <label htmlFor="register-student-id">Mã sinh viên</label>
-                <input id="register-student-id" name="studentId" required minLength={5} maxLength={20} pattern={"[A-Za-z0-9\\-]{5,20}"} value={studentId} onChange={(event) => setStudentId(event.target.value.toUpperCase())} placeholder="TDTU student ID" />
+                <input id="register-student-id" name="studentId" required minLength={5} maxLength={20} pattern="(?:[A-Za-z0-9]|-){5,20}" value={studentId} onChange={(event) => setStudentId(event.target.value.toUpperCase())} placeholder="TDTU student ID" />
                 <small>Mã sinh viên chỉ được sử dụng cho một tài khoản.</small>
               </div>
 
               <div className="form-grid register-grid">
                 <div className="field">
                   <label htmlFor="register-password">Mật khẩu</label>
-                  <input id="register-password" name="password" type="password" required minLength={10} maxLength={64} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Tối thiểu 10 ký tự" />
+                  <div className="password-wrap">
+                    <input id="register-password" name="password" type={showPassword ? "text" : "password"} required minLength={10} maxLength={64} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Tối thiểu 10 ký tự" />
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
+                      aria-pressed={showPassword}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
                 </div>
                 <div className="field">
                   <label htmlFor="register-confirm-password">Xác nhận mật khẩu</label>
-                  <input id="register-confirm-password" name="confirmPassword" type="password" required minLength={10} maxLength={64} autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} placeholder="Nhập lại mật khẩu" />
+                  <div className="password-wrap">
+                    <input id="register-confirm-password" name="confirmPassword" type={showConfirm ? "text" : "password"} required minLength={10} maxLength={64} autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} placeholder="Nhập lại mật khẩu" />
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      onClick={() => setShowConfirm((prev) => !prev)}
+                      aria-label={showConfirm ? "Ẩn mật khẩu xác nhận" : "Hiện mật khẩu xác nhận"}
+                      aria-pressed={showConfirm}
+                    >
+                      {showConfirm ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
                 </div>
               </div>
 

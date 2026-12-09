@@ -45,6 +45,12 @@ export async function POST(request: Request) {
 
     const hashSecret = process.env.IDENTIFIER_HASH_SECRET;
     if (!hasAdminCredentials || !hashSecret || hashSecret.length < 32) {
+      if (body.clientModeSupport !== true) {
+        return NextResponse.json(
+          { message: "Trang đăng ký vừa được cập nhật. Vui lòng tải lại trang (F5) và thử lại." },
+          { status: 409, headers: { "Cache-Control": "no-store" } }
+        );
+      }
       return NextResponse.json(
         {
           mode: "client",

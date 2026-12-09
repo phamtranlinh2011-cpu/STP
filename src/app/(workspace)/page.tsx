@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { collection, doc, getCountFromServer, getDoc, query, where } from "firebase/firestore";
-import { ArrowRight, ArrowUpRight, Award, BookOpen, BriefcaseBusiness, CalendarDays, ChartNoAxesCombined, CircleDollarSign, GraduationCap, MessagesSquare, Newspaper, Sparkles, Users } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Award, BookOpen, BriefcaseBusiness, CalendarDays, ChartNoAxesCombined, CircleDollarSign, GraduationCap, MessagesSquare, Newspaper, Sparkles, Users, Wrench } from "lucide-react";
 import { motion } from "motion/react";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
@@ -12,7 +12,9 @@ import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
 const quick = [
   { href: "/drl", title: "Theo dõi điểm rèn luyện", desc: "Xem tiến độ và lịch sử DRL của bạn.", icon: ChartNoAxesCombined, color: "blue" },
   { href: "/forum", title: "Chia sẻ cùng cộng đồng", desc: "Đặt câu hỏi và trao đổi kiến thức.", icon: MessagesSquare, color: "red" },
-  { href: "/opportunities", title: "Khám phá cơ hội", desc: "Cuộc thi, học bổng và việc làm.", icon: BriefcaseBusiness, color: "blue" }
+  { href: "/opportunities", title: "Khám phá cơ hội", desc: "Cuộc thi, học bổng và việc làm.", icon: BriefcaseBusiness, color: "blue" },
+  { href: "/tools", title: "Tool hỗ trợ sinh viên", desc: "Công cụ học tập, lập trình và AI hữu ích.", icon: Wrench, color: "blue" },
+  { href: "/materials", title: "Kho tài liệu học tập", desc: "Giáo trình, đề cương và ghi chú đã kiểm duyệt.", icon: BookOpen, color: "blue" }
 ];
 const latest = [
   { icon: BookOpen, title: "Bắt đầu hành trình cùng STP", text: "Hoàn thiện hồ sơ và khám phá các khu vực của cộng đồng.", tag: "Hướng dẫn" },
