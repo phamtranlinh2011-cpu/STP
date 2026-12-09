@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createHmac } from "node:crypto";
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
@@ -9,6 +11,15 @@ for (const name of required) {
 }
 
 if (process.env.IDENTIFIER_HASH_SECRET.length < 32) throw new Error("IDENTIFIER_HASH_SECRET cần ít nhất 32 ký tự ngẫu nhiên và phải giữ ổn định lâu dài.");
+
+let appletDatabaseId = "";
+try {
+  const cfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), "firebase-applet-config.json"), "utf8"));
+  appletDatabaseId = cfg.firestoreDatabaseId || "";
+} catch {
+  appletDatabaseId = "";
+}
+const databaseId = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID || appletDatabaseId;
 
 const bootstrapStartedAt = Date.now();
 const username = (process.env.ADMIN_USERNAME || "").trim().toLowerCase();
@@ -31,7 +42,7 @@ const app = getApps()[0] || initializeApp({ credential: cert({
   privateKey: String(serviceAccount.private_key).replace(/\\n/g, "\n")
 }) });
 const auth = getAuth(app);
-const db = getFirestore(app);
+const db = databaseId && databaseId !== "(default)" ? getFirestore(app, databaseId) : getFirestore(app);
 const hash = value => createHmac("sha256", process.env.IDENTIFIER_HASH_SECRET).update(value).digest("hex");
 let user;
 let created = false;
@@ -59,6 +70,10 @@ try {
 
     transaction.set(usernameRef, { uid: user.uid, createdAt: FieldValue.serverTimestamp() });
     transaction.set(emailRef, { uid: user.uid, createdAt: FieldValue.serverTimestamp() });
+    transaction.set(db.collection("admins").doc(user.uid), {
+      role: "super_admin",
+      grantedAt: FieldValue.serverTimestamp()
+    }, { merge: true });
     transaction.set(db.collection("users").doc(user.uid), {
       fullName: "STP Administrator",
       username,
@@ -66,7 +81,14 @@ try {
       status: user.emailVerified ? "active" : "pending_email",
       bio: "Quản trị viên hệ thống STP.",
       createdAt: FieldValue.serverTimestamp(),
-      preferences: { theme: "light", locale: "vi" }
+      preferences: {
+        theme: "light",
+        locale: "vi",
+        emailNotifications: true,
+        drlReminders: true,
+        reducedMotion: false,
+        compactMode: false
+      }
     }, { merge: true });
     transaction.set(db.collection("privateUsers").doc(user.uid), {
       email,

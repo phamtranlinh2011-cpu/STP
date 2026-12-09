@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { adminAuth } from "@/lib/firebase/admin";
+import { adminAuth, hasAdminCredentials } from "@/lib/firebase/admin";
 import appletConfig from "../../../../../firebase-applet-config.json";
 
 export const runtime = "nodejs";
@@ -42,6 +42,10 @@ export async function POST(request: Request) {
     const passwordChangeRequiredAt = Number(decoded.mustChangePasswordAt);
     if (!record || !Number.isFinite(passwordUpdatedAt) || !Number.isFinite(passwordChangeRequiredAt) || passwordChangeRequiredAt <= 0 || passwordUpdatedAt <= passwordChangeRequiredAt) {
       return NextResponse.json({ message: "Hãy đổi mật khẩu khởi tạo sang mật khẩu mới trước khi hoàn tất." }, { status: 409 });
+    }
+
+    if (!hasAdminCredentials) {
+      return NextResponse.json({ message: "Máy chủ chưa cấu hình Service Account để cập nhật claim." }, { status: 503 });
     }
 
     const user = await adminAuth().getUser(decoded.uid);

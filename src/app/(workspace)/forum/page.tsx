@@ -11,6 +11,14 @@ import { useApp } from "@/components/providers/app-provider";
 
 type Post = { id: string; title: string; content: string; authorName: string; category: string; createdAt?: unknown };
 
+function toMillis(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === "object" && ts !== null && "toMillis" in ts && typeof (ts as { toMillis?: unknown }).toMillis === "function") {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  return 0;
+}
+
 export default function ForumPage() {
   const { user } = useApp();
   const [posts, setPosts] = useState<Post[]>([]);
@@ -29,15 +37,30 @@ export default function ForumPage() {
         return;
       }
       try {
-        const snap = await getDocs(
-          query(
-            collection(db, "forumPosts"),
-            where("status", "==", "published"),
-            orderBy("createdAt", "desc"),
-            limit(30),
-          ),
-        );
-        setPosts(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post)));
+        try {
+          const snap = await getDocs(
+            query(
+              collection(db, "forumPosts"),
+              where("status", "==", "published"),
+              orderBy("createdAt", "desc"),
+              limit(30),
+            ),
+          );
+          setPosts(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post)));
+        } catch (indexErr) {
+          const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
+          if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
+            const fallbackSnap = await getDocs(
+              query(collection(db, "forumPosts"), where("status", "==", "published"), limit(30)),
+            );
+            const sorted = fallbackSnap.docs
+              .map((d) => ({ id: d.id, ...d.data() } as Post))
+              .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+            setPosts(sorted);
+          } else {
+            throw indexErr;
+          }
+        }
       } catch (err) {
         setError("Không thể tải bài viết từ Firestore.");
         if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
@@ -64,6 +87,9 @@ export default function ForumPage() {
       let authorName = (user.displayName || "STP Member").trim().slice(0, 60);
       try {
         const userSnap = await getDoc(doc(db, "users", user.uid));
+        if (!userSnap.exists()) {
+          return setError("Hồ sơ thành viên đang được khởi tạo, vui lòng thử lại sau vài giây.");
+        }
         const profileName = userSnap.data()?.fullName;
         if (typeof profileName === "string" && profileName.trim().length > 0) {
           authorName = profileName.trim().slice(0, 60);

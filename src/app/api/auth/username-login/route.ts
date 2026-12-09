@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { Timestamp } from "firebase-admin/firestore";
-import { adminAuth, adminDb } from "@/lib/firebase/admin";
+import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 import appletConfig from "../../../../../firebase-applet-config.json";
 
 export const runtime = "nodejs";
@@ -76,6 +76,14 @@ export async function POST(request: Request) {
     const password = typeof body.password === "string" ? body.password : "";
     if (!/^[a-z0-9_.]{3,20}$/.test(username) || password.length < 1 || password.length > 128) {
       return NextResponse.json({ message: "Username hoặc mật khẩu không chính xác." }, { status: 401 });
+    }
+
+    const hashSecret = process.env.IDENTIFIER_HASH_SECRET;
+    if (!hasAdminCredentials || !hashSecret || hashSecret.length < 32) {
+      return NextResponse.json(
+        { message: "Đăng nhập bằng Username cần cấu hình Service Account trên máy chủ. Vui lòng nhập Gmail hoặc dùng Google." },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
     }
 
     const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY || appletConfig.apiKey;

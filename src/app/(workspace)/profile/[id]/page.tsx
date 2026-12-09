@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import { updateProfile } from "firebase/auth";
 import { doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { Award, CalendarDays, Check, Eye, Hash, Mail, PencilLine, ShieldCheck, UserRound, X } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
@@ -135,6 +136,12 @@ export default function MemberProfilePage() {
       });
       await batch.commit();
 
+      try {
+        await updateProfile(user, { displayName: cleanName });
+      } catch {
+        // Non-blocking Auth displayName sync.
+      }
+
       setProfile({ ...profile, fullName: cleanName, bio: cleanBio });
       setEditing(false);
       setFeedback({ type: "success", text: "Đã cập nhật hồ sơ thành công." });
@@ -186,6 +193,14 @@ export default function MemberProfilePage() {
 
       {loading ? (
         <div className="card card-pad">Đang tải hồ sơ thành viên...</div>
+      ) : user && !user.emailVerified ? (
+        <section className="card">
+          <EmptyState
+            icon={Mail}
+            title="Email chưa được xác minh"
+            description="Vui lòng xác minh địa chỉ Gmail của bạn để xem hồ sơ thành viên và nhận mã ID 6 số."
+          />
+        </section>
       ) : notFound || !profile ? (
         <section className="card">
           <EmptyState

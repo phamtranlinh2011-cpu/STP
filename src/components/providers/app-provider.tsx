@@ -161,30 +161,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               assignedId = await runTransaction(firestore, async transaction => {
                 const userRef = doc(firestore, "users", current.uid);
                 const counterRef = doc(firestore, "counters", "memberId");
-                const [freshUserSnap, counterSnap] = await Promise.all([
+                const pendingRef = doc(firestore, "pendingRegistrations", current.uid);
+                const [freshUserSnap, counterSnap, pendingSnap] = await Promise.all([
                   transaction.get(userRef),
                   transaction.get(counterRef),
+                  transaction.get(pendingRef),
                 ]);
 
                 const freshMemberId = freshUserSnap.exists() ? freshUserSnap.data()?.memberId : null;
                 if (typeof freshMemberId === "string" && /^[0-9]{6}$/.test(freshMemberId)) {
+                  if (pendingSnap.exists()) {
+                    transaction.delete(pendingRef);
+                  }
                   return freshMemberId;
                 }
 
+                const pendingData = pendingSnap.exists() ? pendingSnap.data() : null;
                 const nextNum = counterSnap.exists() ? Number(counterSnap.data()?.current || 0) + 1 : 1;
                 if (!Number.isInteger(nextNum) || nextNum < 1 || nextNum > 999999) {
                   throw new Error("Đã đạt giới hạn mã thành viên.");
                 }
                 const paddedId = String(nextNum).padStart(6, "0");
-                const fullName = freshUserSnap.exists() && typeof freshUserSnap.data()?.fullName === "string"
-                  ? freshUserSnap.data()!.fullName.slice(0, 60)
-                  : deriveFullName(current);
-                const username = freshUserSnap.exists() && typeof freshUserSnap.data()?.username === "string"
-                  ? freshUserSnap.data()!.username
-                  : deriveUsername(current);
-                const bio = freshUserSnap.exists() && typeof freshUserSnap.data()?.bio === "string"
-                  ? freshUserSnap.data()!.bio.slice(0, 500)
-                  : "";
+                const fullName =
+                  freshUserSnap.exists() && typeof freshUserSnap.data()?.fullName === "string"
+                    ? freshUserSnap.data()!.fullName.slice(0, 60)
+                    : typeof pendingData?.fullName === "string"
+                      ? pendingData.fullName.slice(0, 60)
+                      : deriveFullName(current);
+                const username =
+                  freshUserSnap.exists() && typeof freshUserSnap.data()?.username === "string"
+                    ? freshUserSnap.data()!.username
+                    : typeof pendingData?.username === "string"
+                      ? pendingData.username
+                      : deriveUsername(current);
+                const studentIdMasked =
+                  typeof pendingData?.studentIdMasked === "string"
+                    ? pendingData.studentIdMasked.slice(0, 20)
+                    : null;
+                const bio =
+                  freshUserSnap.exists() && typeof freshUserSnap.data()?.bio === "string"
+                    ? freshUserSnap.data()!.bio.slice(0, 500)
+                    : "";
                 const userPrefs = freshUserSnap.exists()
                   ? normalizePreferences(freshUserSnap.data()?.preferences)
                   : DEFAULT_PREFERENCES;
@@ -212,6 +229,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                     memberId: paddedId,
                     fullName,
                     username,
+                    ...(studentIdMasked ? { studentIdMasked } : {}),
                     role: "member",
                     status: "active",
                     bio,
@@ -224,6 +242,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                     memberId: paddedId,
                     updatedAt: serverTimestamp(),
                   });
+                }
+
+                if (pendingSnap.exists()) {
+                  transaction.delete(pendingRef);
                 }
 
                 return paddedId;

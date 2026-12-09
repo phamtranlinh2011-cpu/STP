@@ -28,7 +28,7 @@ export default function AdminPage() {
       }
 
       try {
-        const token = await user.getIdTokenResult(true);
+        const token = await user.getIdTokenResult();
         let nextRole = typeof token.claims.role === "string" ? token.claims.role : undefined;
         if (!nextRole && user.email?.toLowerCase() === "deffqsqw@gmail.com") {
           nextRole = "super_admin";

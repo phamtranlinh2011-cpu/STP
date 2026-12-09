@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
-import { adminAuth, adminDb } from "@/lib/firebase/admin";
+import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 
 export const runtime = "nodejs";
 const hash = (value: string) => {
@@ -42,6 +42,17 @@ export async function POST(request: Request) {
     if (password.length < 10 || password.length > 64 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) return NextResponse.json({ message: "Mật khẩu cần 10–64 ký tự, gồm ít nhất chữ và số." }, { status: 400 });
     if (body.notBot !== true) return NextResponse.json({ message: "Bạn cần xác nhận thông tin đăng ký là do bạn cung cấp." }, { status: 400 });
     if (body.agree !== true) return NextResponse.json({ message: "Bạn cần đồng ý với quy định STP." }, { status: 400 });
+
+    const hashSecret = process.env.IDENTIFIER_HASH_SECRET;
+    if (!hasAdminCredentials || !hashSecret || hashSecret.length < 32) {
+      return NextResponse.json(
+        {
+          mode: "client",
+          normalized: { fullName, username, email, studentId },
+        },
+        { status: 200, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     const auth = adminAuth();
     const db = adminDb();

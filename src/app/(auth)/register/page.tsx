@@ -3,10 +3,41 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
-import { signInWithCustomToken, signInWithPopup, sendEmailVerification, signOut } from "firebase/auth";
+import {
+  createUserWithEmailAndPassword,
+  signInWithCustomToken,
+  signInWithPopup,
+  sendEmailVerification,
+  signOut,
+  updateProfile,
+} from "firebase/auth";
+import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { ArrowLeft, UserPlus } from "lucide-react";
-import { auth, googleProvider } from "@/lib/firebase/client";
+import { auth, db, googleProvider } from "@/lib/firebase/client";
 import { Brand } from "@/components/brand";
+
+function mapRegisterError(caught: unknown): string {
+  const code =
+    typeof caught === "object" && caught && "code" in caught
+      ? String((caught as { code?: unknown }).code)
+      : "";
+  if (code === "auth/email-already-in-use") {
+    return "Gmail này đã được đăng ký tài khoản. Hãy đăng nhập hoặc dùng Google.";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Đăng ký bằng Email/Mật khẩu chưa được bật trong Firebase Auth. Vui lòng dùng nút 'Tiếp tục với Google' bên dưới hoặc bật Email/Password trong Firebase Console.";
+  }
+  if (code === "auth/weak-password") {
+    return "Mật khẩu chưa đủ mạnh theo yêu cầu bảo mật.";
+  }
+  if (code === "auth/invalid-email") {
+    return "Địa chỉ Gmail không hợp lệ.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Bạn đã thao tác quá nhiều lần. Vui lòng thử lại sau.";
+  }
+  return caught instanceof Error ? caught.message : "Đã có lỗi khi đăng ký.";
+}
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -53,15 +84,61 @@ export default function RegisterPage() {
           agree,
         }),
       });
-      const data = await response.json();
+      const data = (await response.json()) as {
+        message?: string;
+        customToken?: string;
+        mode?: string;
+        normalized?: {
+          fullName: string;
+          username: string;
+          email: string;
+          studentId: string;
+        };
+      };
       if (!response.ok) throw new Error(data.message || "Không thể tạo tài khoản.");
 
-      const credential = await signInWithCustomToken(auth, data.customToken);
-      await sendEmailVerification(credential.user);
-      await signOut(auth);
-      setDone(true);
+      if (data.customToken) {
+        const credential = await signInWithCustomToken(auth, data.customToken);
+        await sendEmailVerification(credential.user);
+        await signOut(auth);
+        setDone(true);
+        return;
+      }
+
+      if (data.mode === "client" && data.normalized) {
+        const {
+          fullName: normalizedFullName,
+          username: normalizedUsername,
+          email: normalizedEmail,
+          studentId: normalizedStudentId,
+        } = data.normalized;
+
+        const credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+        await updateProfile(credential.user, { displayName: normalizedFullName });
+
+        if (db) {
+          try {
+            const studentIdMasked = `${"•".repeat(Math.max(0, normalizedStudentId.length - 4))}${normalizedStudentId.slice(-4)}`;
+            await setDoc(doc(db, "pendingRegistrations", credential.user.uid), {
+              fullName: normalizedFullName,
+              username: normalizedUsername,
+              studentIdMasked,
+              createdAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-blocking: AppProvider falls back to displayName/email derivation on verified sign-in.
+          }
+        }
+
+        await sendEmailVerification(credential.user);
+        await signOut(auth);
+        setDone(true);
+        return;
+      }
+
+      throw new Error("Không thể khởi tạo phiên đăng ký.");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Đã có lỗi khi đăng ký.");
+      setError(mapRegisterError(caught));
     } finally {
       setBusy(false);
     }
@@ -118,7 +195,7 @@ export default function RegisterPage() {
                 </div>
                 <div className="field">
                   <label htmlFor="register-username">Username</label>
-                  <input id="register-username" name="username" autoComplete="username" required minLength={3} maxLength={20} pattern="[A-Za-z0-9_\.]{3,20}" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="nguyenvana" />
+                  <input id="register-username" name="username" autoComplete="username" required minLength={3} maxLength={20} pattern="[A-Za-z0-9_.]{3,20}" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="nguyenvana" />
                 </div>
               </div>
 
@@ -130,7 +207,7 @@ export default function RegisterPage() {
 
               <div className="field">
                 <label htmlFor="register-student-id">Mã sinh viên</label>
-                <input id="register-student-id" name="studentId" required minLength={5} maxLength={20} pattern="[A-Za-z0-9-]{5,20}" value={studentId} onChange={(event) => setStudentId(event.target.value.toUpperCase())} placeholder="TDTU student ID" />
+                <input id="register-student-id" name="studentId" required minLength={5} maxLength={20} pattern={"[A-Za-z0-9\\-]{5,20}"} value={studentId} onChange={(event) => setStudentId(event.target.value.toUpperCase())} placeholder="TDTU student ID" />
                 <small>Mã sinh viên chỉ được sử dụng cho một tài khoản.</small>
               </div>
 

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { collection, getCountFromServer, query, where } from "firebase/firestore";
+import { collection, doc, getCountFromServer, getDoc, query, where } from "firebase/firestore";
 import { ArrowRight, ArrowUpRight, Award, BookOpen, BriefcaseBusiness, CalendarDays, ChartNoAxesCombined, CircleDollarSign, GraduationCap, MessagesSquare, Newspaper, Sparkles, Users } from "lucide-react";
 import { motion } from "motion/react";
 import { useApp } from "@/components/providers/app-provider";
@@ -58,14 +58,19 @@ export default function HomePage() {
 
       if (!db) return;
       try {
-        const [postsSnap, newsSnap, oppsSnap] = await Promise.all([
+        const [postsSnap, newsSnap, oppsSnap, counterSnap] = await Promise.all([
           getCountFromServer(query(collection(db, "forumPosts"), where("status", "==", "published"))),
           getCountFromServer(query(collection(db, "news"), where("status", "==", "published"))),
           getCountFromServer(query(collection(db, "opportunities"), where("status", "==", "published"))),
+          user?.emailVerified ? getDoc(doc(db, "counters", "memberId")) : Promise.resolve(null),
         ]);
         if (alive) {
+          const membersCount =
+            counterSnap && counterSnap.exists() && typeof counterSnap.data()?.current === "number"
+              ? counterSnap.data()!.current
+              : null;
           setStats({
-            members: null,
+            members: membersCount,
             posts: postsSnap.data().count,
             news: newsSnap.data().count,
             opportunities: oppsSnap.data().count,
@@ -79,7 +84,7 @@ export default function HomePage() {
     }
     void loadStats();
     return () => { alive = false; };
-  }, []);
+  }, [user?.emailVerified]);
 
   return <>
     <section className="hero"><div className="hero-content"><div className="hero-kicker">Student community · Learn · Connect · Grow</div><h1>{t("welcome")}<br/><span style={{color:"#ffd8d8"}}>Share. Train. Progress.</span></h1><p>{t("tagline")} STP kết nối hoạt động sinh viên, điểm rèn luyện, kiến thức và cơ hội phát triển trong một không gian chung.</p><div className="hero-actions"><Link href={user ? "/drl" : "/register"} className="btn btn-white">{user ? "Mở bảng điều khiển" : "Tham gia STP"}<ArrowRight size={15}/></Link><Link href="/about" className="btn" style={{color:"white",borderColor:"rgba(255,255,255,.35)",background:"rgba(255,255,255,.08)"}}>Tìm hiểu thêm</Link></div></div><div className="hero-orb"/></section>

@@ -36,6 +36,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   ];
 
   const display = user?.displayName || user?.email || "Thành viên";
+  const avatarLabel = initials(user?.displayName || user?.email?.split("@")[0]);
   const isActive = (href: string) => href === "/" ? pathname === "/" : pathname.startsWith(href);
   const isGuestAllowed = GUEST_OPEN_PATHS.has(pathname);
   const showGuestGate = !isGuestAllowed && !authLoading && !user;
@@ -57,7 +58,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <div className="sidebar-bottom">
         <div className="sidebar-note"><strong style={{color:"var(--ink)"}}>STP Community</strong><br/>Cùng học hỏi, chia sẻ và tiến bộ mỗi ngày.<div style={{marginTop:9}}><Link href="/about" className="text-link">Tìm hiểu về STP <ChevronRight size={12} style={{verticalAlign:"middle"}}/></Link></div></div>
         <div style={{display:"flex",alignItems:"center",gap:10,padding:"17px 8px 0"}}>
-          <div className="avatar">{initials(user?.displayName)}</div>
+          <div className="avatar">{avatarLabel}</div>
           <div style={{minWidth:0,flex:1}}>
             <strong style={{display:"block",fontSize:11,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{display}</strong>
             <span className="muted" style={{fontSize:10}}>{user ? (memberId ? `ID #${memberId}` : "STP Member") : "Khách"}</span>
@@ -71,7 +72,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <div className="top-actions">
           <button className="lang-button" onClick={() => void setLocale(locale === "vi" ? "en" : "vi")} aria-label="Change language"><Languages size={14} style={{verticalAlign:"middle",marginRight:5}}/>{locale.toUpperCase()}</button>
           <button className="icon-button" onClick={() => void setTheme(theme === "light" ? "dark" : "light")} aria-label="Toggle theme">{theme === "light" ? <Moon size={17}/> : <Sun size={17}/>}</button>
-          <Link href={user ? profileHref : "/login"} className="avatar" title={user ? display : "Đăng nhập"}>{initials(user?.displayName)}</Link>
+          <Link href={user ? profileHref : "/login"} className="avatar" title={user ? display : "Đăng nhập"}>{avatarLabel}</Link>
         </div>
       </header>
       <motion.div className="content" key={pathname} initial={{opacity:0,y:9}} animate={{opacity:1,y:0}} transition={{duration:.24,ease:"easeOut"}}>

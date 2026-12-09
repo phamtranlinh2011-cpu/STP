@@ -67,6 +67,18 @@
       },
       "required": ["email", "verificationStatus"]
     },
+    "PendingRegistration": {
+      "title": "PendingRegistration",
+      "description": "Temporary owner-only registration metadata stored until email verification completes.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
+        "studentIdMasked": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "username", "studentIdMasked", "createdAt"]
+    },
     "AdminRole": {
       "title": "AdminRole",
       "description": "Server-managed administrator role markers.",
@@ -252,6 +264,10 @@
     "/privateUsers/{uid}": {
       "schema": { "$ref": "#/entities/PrivateUser" },
       "description": "Private PII and verification records."
+    },
+    "/pendingRegistrations/{uid}": {
+      "schema": { "$ref": "#/entities/PendingRegistration" },
+      "description": "Temporary owner-only registration metadata prior to email verification."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },

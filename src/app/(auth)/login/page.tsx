@@ -39,9 +39,9 @@ export default function LoginPage() {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ username: identifier, password }),
             });
-            const data = (await response.json()) as { customToken?: string };
+            const data = (await response.json()) as { customToken?: string; message?: string };
             if (!response.ok || !data.customToken) {
-              throw new Error("Thông tin đăng nhập không chính xác.");
+              throw new Error(data.message || "Thông tin đăng nhập không chính xác.");
             }
             return signInWithCustomToken(auth, data.customToken);
           })();
@@ -54,8 +54,18 @@ export default function LoginPage() {
       }
       const tokenResult = await credential.user.getIdTokenResult(true);
       router.push(tokenResult.claims.mustChangePassword === true ? "/settings?forcePasswordChange=1" : "/");
-    } catch {
-      setError("Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.");
+    } catch (caught) {
+      const code =
+        typeof caught === "object" && caught && "code" in caught
+          ? String((caught as { code?: unknown }).code)
+          : "";
+      if (code === "auth/operation-not-allowed") {
+        setError("Đăng nhập bằng Email/Mật khẩu chưa được bật trên Firebase Authentication. Hãy dùng Google bên dưới.");
+      } else if (code.startsWith("auth/")) {
+        setError("Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.");
+      } else {
+        setError(caught instanceof Error ? caught.message : "Gmail hoặc mật khẩu không chính xác, hoặc tài khoản chưa tồn tại.");
+      }
     } finally {
       setBusy(false);
     }

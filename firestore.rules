@@ -311,6 +311,21 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
+    match /pendingRegistrations/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && request.auth.uid == uid;
+      allow list, update: if false;
+      allow create: if isValidId(uid)
+        && isSignedIn()
+        && request.auth.uid == uid
+        && incoming().keys().hasAll(['fullName', 'username', 'studentIdMasked', 'createdAt'])
+        && incoming().keys().hasOnly(['fullName', 'username', 'studentIdMasked', 'createdAt'])
+        && incoming().fullName is string && incoming().fullName.size() >= 1 && incoming().fullName.size() <= 60
+        && incoming().username is string && incoming().username.size() >= 3 && incoming().username.size() <= 20 && incoming().username.matches('^[a-z0-9_.]{3,20}$')
+        && incoming().studentIdMasked is string && incoming().studentIdMasked.size() >= 4 && incoming().studentIdMasked.size() <= 20
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(uid) && isSignedIn() && request.auth.uid == uid;
+    }
+
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
       allow list, write: if false;
