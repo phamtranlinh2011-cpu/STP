@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { addDoc, collection, serverTimestamp } from "firebase/firestore";
+import { addDoc, collection, doc, getDoc, serverTimestamp } from "firebase/firestore";
 import { BellRing } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { useApp } from "@/components/providers/app-provider";
@@ -23,10 +23,13 @@ export default function AdminNotificationsPage() {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(target) || cleanTitle.length < 1 || cleanBody.length < 1) { setError(isEn ? "Enter a valid member UID, title and message." : "Vui lòng nhập UID, tiêu đề và nội dung hợp lệ."); return; }
     setBusy(true); setError(""); setMessage("");
     try {
-      const ref = await addDoc(collection(db, "notifications"), { uid: target, title: cleanTitle, body: cleanBody, isRead: false, createdAt: serverTimestamp() });
+      const recipient = await getDoc(doc(db, "users", target));
+      if (!recipient.exists() || recipient.data().status !== "active") throw new Error("Member is not active");
+      if (recipient.data().preferences?.notifyAnnouncements === false) throw new Error("Notifications are disabled by this member");
+      const ref = await addDoc(collection(db, "notifications"), { uid: target, title: cleanTitle, body: cleanBody, isRead: false, type: "announcement", createdAt: serverTimestamp() });
       await logAdminAction("notification.create", "notification", ref.id, `Sent a notification to ${target}.`);
       setMessage(isEn ? "Notification sent." : "Đã gửi thông báo."); setTitle(""); setBody("");
-    } catch { setError(isEn ? "Unable to send notification. Check the member UID and permissions." : "Không thể gửi thông báo. Hãy kiểm tra UID thành viên và quyền quản trị."); }
+    } catch (err) { setError(err instanceof Error && err.message === "Notifications are disabled by this member" ? (isEn ? "This member has disabled STP announcements." : "Thành viên này đã tắt thông báo STP.") : (isEn ? "Unable to send notification. Check the member UID and permissions." : "Không thể gửi thông báo. Hãy kiểm tra UID thành viên và quyền quản trị.")); }
     finally { setBusy(false); }
   }
   return <>

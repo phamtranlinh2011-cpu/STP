@@ -9,11 +9,13 @@ export function Brand({ compact = false }: { compact?: boolean }) {
       href="/"
       className={compact ? "mobile-brand" : "brand"}
       aria-label="STP — Share Training Points"
+      title="STP — Share Training Points"
     >
       <span className="brand-lockup">
         <Image
           src="/stp-logo.svg"
           alt="STP — Share Training Points"
+          title="STP — Share Training Points"
           width={180}
           height={46}
           className="stp-logo-image"

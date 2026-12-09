@@ -468,6 +468,7 @@ function AdminPageInner() {
             <Link className="btn btn-outline" href="/admin/reports">Báo cáo</Link>
             <Link className="btn btn-outline" href="/admin/audit">Audit log</Link>
             <Link className="btn btn-outline" href="/admin/notifications">Thông báo</Link>
+            <Link className="btn btn-outline" href="/admin/deletion-requests">Yêu cầu xóa tài khoản</Link>
             <Link className="btn btn-outline" href="/admin/monitoring">Giám sát</Link>
             {effectiveRole === "super_admin" && <Link className="btn btn-outline" href="/admin/users">Thành viên</Link>}
           </div>

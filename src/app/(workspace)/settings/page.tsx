@@ -1,49 +1,86 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { signOut, updatePassword } from "firebase/auth";
-import { auth } from "@/lib/firebase/client";
+import { doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
+import {
+  Bell, BookOpen, Check, ChevronRight, Eye, EyeOff, Globe2, KeyRound,
+  Languages, LogOut, Mail, Monitor, Moon, Palette, ShieldCheck, SlidersHorizontal,
+  Sun, Trash2, UserRound, Users, Zap,
+} from "lucide-react";
+import { auth, db } from "@/lib/firebase/client";
 import { useApp } from "@/components/providers/app-provider";
 import { PageHeading } from "@/components/ui/page-heading";
-import { Bell, Eye, Hash, Languages, LogOut, Moon, SlidersHorizontal, Sparkles, Sun, UserRound } from "lucide-react";
+
+const sections = ["account", "appearance", "notifications", "privacy", "experience", "support"] as const;
+
+function SettingRow({ icon, title, description, control }: { icon: ReactNode; title: string; description: string; control: ReactNode }) {
+  return <div className="settings-row"><div className="settings-row-icon">{icon}</div><div className="settings-row-copy"><strong>{title}</strong><p>{description}</p></div><div className="settings-row-control">{control}</div></div>;
+}
+
+function Toggle({ checked, onChange, label, disabled = false }: { checked: boolean; onChange: (value: boolean) => void; label: string; disabled?: boolean }) {
+  return <button type="button" role="switch" aria-label={label} aria-checked={checked} disabled={disabled} className={`settings-switch ${checked ? "is-on" : ""}`} onClick={() => onChange(!checked)}><span/></button>;
+}
+type Section = typeof sections[number];
+type ProfileVisibility = "members" | "private";
 
 export default function SettingsPage() {
   const router = useRouter();
   const { user, memberId, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
+  const isEn = locale === "en";
+  const [section, setSection] = useState<Section>("account");
   const [password, setPassword] = useState("");
-  const [message, setMessage] = useState("");
-  const [prefMessage, setPrefMessage] = useState("");
-  const [forcePasswordChange, setForcePasswordChange] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [forcePasswordChange, setForcePasswordChange] = useState(false);
   const [completionPending, setCompletionPending] = useState(false);
+  const [profileVisibility, setProfileVisibility] = useState<ProfileVisibility>("members");
+  const [privacyLoaded, setPrivacyLoaded] = useState(false);
+  const [deletionPhrase, setDeletionPhrase] = useState("");
 
   useEffect(() => {
     let active = true;
-    async function check() {
-      if (!auth?.currentUser) return;
+    async function loadAccountSettings() {
+      if (!user || !db) { setPrivacyLoaded(true); return; }
       try {
-        const current = auth.currentUser;
+        const snap = await getDoc(doc(db, "users", user.uid));
+        if (active && snap.exists()) setProfileVisibility(snap.data().profileVisibility === "private" ? "private" : "members");
+      } catch {
+        if (active) setFeedback({ kind: "error", text: isEn ? "Could not load privacy settings." : "Không thể tải cài đặt quyền riêng tư." });
+      } finally { if (active) setPrivacyLoaded(true); }
+    }
+    void loadAccountSettings();
+    return () => { active = false; };
+  }, [user, isEn]);
+
+  useEffect(() => {
+    let active = true;
+    async function checkForcedChange() {
+      const current = auth?.currentUser;
+      if (!current) return;
+      try {
         const result = await current.getIdTokenResult(true);
         const required = result.claims.mustChangePassword === true;
         if (active) setForcePasswordChange(required || new URLSearchParams(window.location.search).get("forcePasswordChange") === "1");
-        if (required) {
-          const token = await current.getIdToken();
-          const response = await fetch("/api/account/complete-password-change", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-          if (response.ok) {
-            await current.getIdToken(true);
-            if (active) {
-              setForcePasswordChange(false);
-              window.history.replaceState({}, "", "/settings");
-            }
-          }
-        }
-      } catch { /* Auth state will show the normal settings view. */ }
+      } catch { /* Normal account settings remain available. */ }
     }
-    void check();
+    void checkForcedChange();
     return () => { active = false; };
   }, [user]);
+
+  const providerIds = user?.providerData.map(item => item.providerId) || [];
+  const hasPasswordProvider = providerIds.includes("password");
+  const providerNames = providerIds.includes("google.com") && hasPasswordProvider
+    ? (isEn ? "Google + Email/password" : "Google + Email/mật khẩu")
+    : providerIds.includes("google.com") ? "Google"
+      : hasPasswordProvider ? (isEn ? "Email and password" : "Email và mật khẩu")
+        : (isEn ? "Unknown provider" : "Không xác định");
+
+  function notify(kind: "success" | "error", text: string) { setFeedback({ kind, text }); }
 
   async function finishForcedChange() {
     if (!auth?.currentUser) return;
@@ -57,146 +94,139 @@ export default function SettingsPage() {
   }
 
   async function changePassword() {
-    if (!auth?.currentUser || password.length < 10) {
-      setMessage("Mật khẩu mới cần ít nhất 10 ký tự.");
+    if (!auth?.currentUser || password.length < 10 || password !== confirmPassword) {
+      notify("error", password.length < 10 ? (isEn ? "Password must be at least 10 characters." : "Mật khẩu cần ít nhất 10 ký tự.") : (isEn ? "Passwords do not match." : "Hai mật khẩu không khớp."));
       return;
     }
     setBusy(true);
-    let passwordWasUpdated = false;
+    let updated = false;
     try {
       await updatePassword(auth.currentUser, password);
-      passwordWasUpdated = true;
-      setPassword("");
-      if (forcePasswordChange) {
-        setCompletionPending(true);
-        await finishForcedChange();
-      }
-      setMessage("Đã cập nhật mật khẩu.");
+      updated = true;
+      setPassword(""); setConfirmPassword("");
+      if (forcePasswordChange) { setCompletionPending(true); await finishForcedChange(); }
+      notify("success", isEn ? "Password updated." : "Đã cập nhật mật khẩu.");
     } catch {
-      setMessage(passwordWasUpdated ? "Mật khẩu đã được cập nhật. Hãy tải lại trang hoặc thử hoàn tất bước bảo mật lần nữa." : "Không thể đổi mật khẩu. Nếu phiên đăng nhập đã cũ, hãy đăng nhập lại rồi thử.");
-    } finally {
-      setBusy(false);
-    }
+      notify("error", updated ? (isEn ? "Password changed, but the security confirmation is pending. Retry the confirmation." : "Mật khẩu đã đổi, nhưng bước xác nhận bảo mật còn chờ. Hãy thử hoàn tất lại.") : (isEn ? "Could not update password. Sign in again if your session is old." : "Không thể đổi mật khẩu. Nếu phiên đăng nhập đã cũ, hãy đăng nhập lại rồi thử."));
+    } finally { setBusy(false); }
   }
 
-  async function togglePref(key: "emailNotifications" | "drlReminders" | "reducedMotion" | "compactMode", value: boolean) {
-    setPrefMessage("");
-    await updatePreferences({ [key]: value });
-    setPrefMessage("Đã lưu tùy chọn cài đặt.");
+  async function saveVisibility(value: ProfileVisibility) {
+    if (!user || !db || !memberId) return;
+    setBusy(true); setFeedback(null);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "users", user.uid), { profileVisibility: value, updatedAt: serverTimestamp() });
+      batch.update(doc(db, "publicProfiles", memberId), { profileVisibility: value, updatedAt: serverTimestamp() });
+      await batch.commit();
+      setProfileVisibility(value);
+      notify("success", isEn ? "Profile visibility updated." : "Đã cập nhật chế độ hiển thị hồ sơ.");
+    } catch {
+      notify("error", isEn ? "Unable to update profile visibility." : "Không thể cập nhật chế độ hiển thị hồ sơ.");
+    } finally { setBusy(false); }
   }
 
-  async function logout() {
-    if (auth) await signOut(auth);
-    router.push("/");
+  async function togglePref(key: "notifyLikes" | "notifyComments" | "notifyFollows" | "notifyAnnouncements" | "reducedMotion" | "compactMode", value: boolean) {
+    setFeedback(null);
+    try { await updatePreferences({ [key]: value }); notify("success", isEn ? "Preference saved." : "Đã lưu tùy chọn."); }
+    catch { notify("error", isEn ? "Could not save this preference. Your previous value was restored." : "Không thể lưu tùy chọn. Giá trị trước đó đã được khôi phục."); }
   }
+
+  async function revokeSessions() {
+    if (!user || !auth) return;
+    if (!window.confirm(isEn ? "Sign out this account from all devices? You will need to sign in again." : "Đăng xuất tài khoản khỏi tất cả thiết bị? Bạn sẽ cần đăng nhập lại.")) return;
+    setBusy(true);
+    try {
+      const token = await user.getIdToken();
+      const response = await fetch("/api/account/sessions/revoke", { method: "POST", headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      if (!response.ok) throw new Error("revoke failed");
+      await signOut(auth);
+      router.replace("/login");
+    } catch { notify("error", isEn ? "Could not revoke active sessions." : "Không thể thu hồi phiên đăng nhập."); }
+    finally { setBusy(false); }
+  }
+
+  async function requestDeletion() {
+    if (!user || deletionPhrase !== "DELETE MY ACCOUNT") return;
+    if (!window.confirm(isEn ? "Submit an account deletion request? This does not immediately delete your account." : "Gửi yêu cầu xóa tài khoản? Thao tác này chưa xóa tài khoản ngay lập tức.")) return;
+    setBusy(true);
+    try {
+      const token = await user.getIdToken();
+      const response = await fetch("/api/account/deletion-request", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ confirmation: deletionPhrase }), cache: "no-store" });
+      if (!response.ok) throw new Error("request failed");
+      setDeletionPhrase("");
+      notify("success", isEn ? "Your request was received for administrator review." : "Đã nhận yêu cầu. Quản trị viên sẽ xem xét trước khi xử lý.");
+    } catch { notify("error", isEn ? "Could not submit the deletion request." : "Không thể gửi yêu cầu xóa tài khoản."); }
+    finally { setBusy(false); }
+  }
+
+  async function logout() { if (auth) await signOut(auth); router.replace("/login"); }
+
+  const labels: Record<Section, string> = isEn ? {
+    account: "Account", appearance: "Appearance", notifications: "Notifications", privacy: "Privacy & security", experience: "Experience", support: "Help & about",
+  } : {
+    account: "Tài khoản", appearance: "Giao diện", notifications: "Thông báo", privacy: "Quyền riêng tư & bảo mật", experience: "Trải nghiệm", support: "Hỗ trợ & thông tin",
+  };
+  const descriptions: Record<Section, string> = isEn ? {
+    account: "Manage your identity and sign-in methods.", appearance: "Personalize how STP looks.", notifications: "Choose which in-app activities should notify you.", privacy: "Control who can see your profile and protect your account.", experience: "Adjust reading comfort and motion preferences.", support: "Policies, help and project information.",
+  } : {
+    account: "Quản lý thông tin tài khoản và phương thức đăng nhập.", appearance: "Cá nhân hóa giao diện STP.", notifications: "Chọn các hoạt động trong ứng dụng bạn muốn nhận thông báo.", privacy: "Kiểm soát ai có thể xem hồ sơ và bảo vệ tài khoản.", experience: "Điều chỉnh khả năng đọc và hiệu ứng chuyển động.", support: "Chính sách, trợ giúp và thông tin dự án.",
+  };
 
   return <>
-    <PageHeading eyebrow="PREFERENCES" title="Cài đặt" description="Tùy chỉnh trải nghiệm STP, thông báo và quản lý tài khoản của bạn." />
-    <div className="grid two-col">
-      <section className="card card-pad">
-        <div className="panel-head"><h2 className="section-title">Giao diện</h2><Sun size={19} color="var(--blue)" /></div>
-        <p className="muted" style={{ fontSize: 12 }}>Chọn chế độ hiển thị cho website.</p>
-        <div className="toolbar" style={{ marginTop: 15 }}>
-          <button className={`btn ${theme === "light" ? "btn-primary" : "btn-outline"}`} onClick={() => void setTheme("light")}><Sun size={15} />Sáng</button>
-          <button className={`btn ${theme === "dark" ? "btn-primary" : "btn-outline"}`} onClick={() => void setTheme("dark")}><Moon size={15} />Tối</button>
-        </div>
-        <div className="divider-label">Ngôn ngữ</div>
-        <div className="toolbar">
-          <button className={`btn ${locale === "vi" ? "btn-primary" : "btn-outline"}`} onClick={() => void setLocale("vi")}><Languages size={15} />Tiếng Việt</button>
-          <button className={`btn ${locale === "en" ? "btn-primary" : "btn-outline"}`} onClick={() => void setLocale("en")}><Languages size={15} />English</button>
-        </div>
-        <div className="divider-label">Hiệu ứng & Hiển thị</div>
-        <div className="list">
-          <label className="list-row" style={{ cursor: "pointer", alignItems: "center" }}>
-            <div className="list-icon"><Sparkles size={17} /></div>
-            <div className="list-main">
-              <strong>Giảm hiệu ứng chuyển động</strong>
-              <p>Hạn chế hoạt ảnh chuyển trang để thao tác nhanh hơn.</p>
-            </div>
-            <input
-              type="checkbox"
-              checked={preferences.reducedMotion}
-              onChange={(e) => void togglePref("reducedMotion", e.target.checked)}
-              style={{ accentColor: "var(--blue)", width: 17, height: 17 }}
-            />
-          </label>
-          <label className="list-row" style={{ cursor: "pointer", alignItems: "center" }}>
-            <div className="list-icon"><Eye size={17} /></div>
-            <div className="list-main">
-              <strong>Chế độ hiển thị gọn</strong>
-              <p>Thu gọn khoảng cách các thẻ nội dung để xem được nhiều thông tin hơn.</p>
-            </div>
-            <input
-              type="checkbox"
-              checked={preferences.compactMode}
-              onChange={(e) => void togglePref("compactMode", e.target.checked)}
-              style={{ accentColor: "var(--blue)", width: 17, height: 17 }}
-            />
-          </label>
-        </div>
-      </section>
+    <PageHeading eyebrow="PREFERENCES" title={isEn ? "Settings" : "Cài đặt"} description={isEn ? "One place to manage your STP account and experience." : "Quản lý tài khoản và trải nghiệm STP tại một nơi."} />
+    <div className="settings-layout">
+      <aside className="card settings-nav" aria-label={isEn ? "Settings categories" : "Danh mục cài đặt"}>
+        {sections.map(key => <button type="button" key={key} className={`settings-nav-item ${section === key ? "active" : ""}`} onClick={() => { setSection(key); setFeedback(null); }}><span>{labels[key]}</span><ChevronRight size={15}/></button>)}
+      </aside>
+      <section className="card settings-content">
+        <div className="settings-section-heading"><div><span className="eyebrow">STP SETTINGS</span><h2>{labels[section]}</h2><p>{descriptions[section]}</p></div></div>
+        {feedback && <div className={`alert ${feedback.kind === "success" ? "success" : ""}`} role="status">{feedback.text}</div>}
 
-      <section className="card card-pad">
-        {forcePasswordChange && <div className="notice" style={{ marginBottom: 16 }}><strong>Yêu cầu bảo mật:</strong> Đây là mật khẩu khởi tạo. Bạn phải đổi sang mật khẩu mới có ít nhất 10 ký tự trước khi tiếp tục sử dụng tài khoản quản trị.</div>}
-        <div className="panel-head"><h2 className="section-title">Tài khoản</h2><UserRound size={19} color="var(--blue)" /></div>
-        <p className="muted" style={{ fontSize: 12 }}>Đang đăng nhập: <strong style={{ color: "var(--ink)" }}>{user?.email || "Chưa đăng nhập"}</strong></p>
-        {memberId && (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 12, padding: "10px 12px", borderRadius: 12, background: "var(--surface-2)" }}>
-            <span className="muted" style={{ fontSize: 12 }}><Hash size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />Mã thành viên: <strong style={{ color: "var(--ink)" }}>#{memberId}</strong></span>
-            <Link href={`/profile/${memberId}`} className="text-link">Xem hồ sơ</Link>
-          </div>
-        )}
-        <div className="field" style={{ marginTop: 18 }}><label>Mật khẩu mới</label><input type="password" minLength={10} maxLength={64} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Tối thiểu 10 ký tự" /></div>
-        <button className="btn btn-primary" onClick={changePassword} disabled={!user || busy || password.length < 10}>{busy ? "Đang cập nhật..." : "Cập nhật mật khẩu"}</button>
-        {message && <div className="alert" style={{ marginTop: 13 }}>{message}</div>}
-        {forcePasswordChange && completionPending && <button className="btn btn-outline" style={{ marginTop: 10 }} onClick={async () => { setBusy(true); try { await finishForcedChange(); setMessage("Đã hoàn tất bước bảo mật."); } catch { setMessage("Firebase chưa xác nhận mật khẩu mới. Hãy thử lại."); } finally { setBusy(false); } }} disabled={busy}>Thử hoàn tất bước bảo mật</button>}
-        <div className="divider-label">Phiên đăng nhập</div>
-        <button className="btn btn-danger" onClick={logout}><LogOut size={15} />Đăng xuất</button>
+        {section === "account" && <div className="settings-group-stack">
+          {forcePasswordChange && <div className="notice"><strong>{isEn ? "Security required:" : "Yêu cầu bảo mật:"}</strong> {isEn ? "Change your initial password before continuing." : "Bạn cần đổi mật khẩu khởi tạo trước khi tiếp tục."}</div>}
+          <div className="settings-account-card"><div className="settings-account-avatar"><UserRound size={23}/></div><div className="settings-row-copy"><strong>{user?.displayName || (isEn ? "STP member" : "Thành viên STP")}</strong><p>{user?.email || (isEn ? "Not signed in" : "Chưa đăng nhập")}</p><div className="settings-inline-meta"><span className={`badge ${user?.emailVerified ? "badge-green" : "badge-red"}`}>{user?.emailVerified ? (isEn ? "Email verified" : "Email đã xác minh") : (isEn ? "Email not verified" : "Email chưa xác minh")}</span><span className="badge">{providerNames}</span></div></div></div>
+          <div className="settings-info-grid"><div><span>{isEn ? "Member ID" : "Mã thành viên"}</span><strong>{memberId ? `#${memberId}` : "—"}</strong></div><div><span>UID</span><strong className="settings-mono">{user?.uid || "—"}</strong></div></div>
+          <div className="settings-note"><Mail size={17}/><span>{hasPasswordProvider ? (isEn ? "Email changes are handled by STP support so the verified address and uniqueness records remain synchronized." : "Việc đổi email cần được quản trị viên hỗ trợ để địa chỉ đã xác minh và dữ liệu chống trùng lặp luôn đồng bộ.") : (isEn ? "This email is managed by your Google sign-in provider. Change it in your Google Account, then contact STP support to synchronize your member identity." : "Email được quản lý bởi tài khoản Google dùng để đăng nhập. Nếu thay đổi email Google, hãy liên hệ STP để đồng bộ định danh thành viên.")}</span></div>
+          {hasPasswordProvider ? <div className="settings-subsection"><h3><KeyRound size={17}/>{isEn ? "Password" : "Mật khẩu"}</h3><div className="field"><label>{isEn ? "New password" : "Mật khẩu mới"}</label><div className="settings-password-field"><input type={showPassword ? "text" : "password"} minLength={10} maxLength={64} value={password} onChange={event => setPassword(event.target.value)} placeholder={isEn ? "At least 10 characters" : "Tối thiểu 10 ký tự"} autoComplete="new-password"/><button type="button" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div></div><div className="field"><label>{isEn ? "Confirm new password" : "Xác nhận mật khẩu mới"}</label><input type={showPassword ? "text" : "password"} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} autoComplete="new-password"/></div><button type="button" className="btn btn-primary" disabled={busy || password.length < 10 || password !== confirmPassword} onClick={() => void changePassword()}>{isEn ? "Update password" : "Cập nhật mật khẩu"}</button>{completionPending && <button className="btn btn-outline" type="button" onClick={() => void finishForcedChange()}>{isEn ? "Retry security confirmation" : "Thử hoàn tất bước bảo mật"}</button>}</div> : <div className="settings-note"><ShieldCheck size={17}/><span>{isEn ? "Your password is managed by Google for this sign-in method." : "Mật khẩu được quản lý bởi Google đối với phương thức đăng nhập này."}</span></div>}
+          <div className="settings-subsection"><h3><ShieldCheck size={17}/>{isEn ? "Active sessions" : "Phiên đăng nhập"}</h3><p>{isEn ? "Sign out this account on all devices. You will need to sign in again here." : "Đăng xuất tài khoản trên tất cả thiết bị. Bạn sẽ cần đăng nhập lại trên thiết bị hiện tại."}</p><button type="button" className="btn btn-outline" disabled={busy} onClick={() => void revokeSessions()}><LogOut size={15}/>{isEn ? "Sign out all devices" : "Đăng xuất mọi thiết bị"}</button></div>
+          <div className="settings-danger-zone"><h3><Trash2 size={17}/>{isEn ? "Delete account" : "Yêu cầu xóa tài khoản"}</h3><p>{isEn ? "This submits a request for administrator review; it does not immediately erase your account or data." : "Thao tác này gửi yêu cầu để quản trị viên xem xét, chưa xóa ngay tài khoản hoặc dữ liệu."}</p><input value={deletionPhrase} onChange={event => setDeletionPhrase(event.target.value)} placeholder="DELETE MY ACCOUNT" aria-label="Confirmation phrase"/><button type="button" className="btn btn-danger" disabled={busy || deletionPhrase !== "DELETE MY ACCOUNT"} onClick={() => void requestDeletion()}>{isEn ? "Submit deletion request" : "Gửi yêu cầu xóa"}</button></div>
+          <button type="button" className="btn btn-outline" onClick={() => void logout()}><LogOut size={15}/>{isEn ? "Sign out" : "Đăng xuất"}</button>
+        </div>}
+
+        {section === "appearance" && <div className="settings-group-stack">
+          <div className="settings-subsection"><h3><Palette size={17}/>{isEn ? "Theme" : "Chủ đề"}</h3><div className="settings-choice-grid">{([{value:"light",label:isEn?"Light":"Sáng",icon:<Sun size={18}/>},{value:"dark",label:isEn?"Dark":"Tối",icon:<Moon size={18}/>},{value:"system",label:isEn?"System":"Theo hệ thống",icon:<Monitor size={18}/>} ] as const).map(choice => <button type="button" key={choice.value} className={`settings-choice ${theme === choice.value ? "selected" : ""}`} onClick={() => void setTheme(choice.value).catch(() => notify("error", isEn ? "Could not save theme." : "Không thể lưu giao diện."))}>{choice.icon}<span>{choice.label}</span>{theme === choice.value && <Check size={15}/>}</button>)}</div></div>
+          <div className="settings-subsection"><h3><Languages size={17}/>{isEn ? "Language" : "Ngôn ngữ"}</h3><div className="settings-choice-grid"><button className={`settings-choice ${locale === "vi" ? "selected" : ""}`} type="button" onClick={() => void setLocale("vi").catch(() => notify("error", "Không thể lưu ngôn ngữ."))}><Globe2 size={18}/>Tiếng Việt{locale === "vi" && <Check size={15}/>}</button><button className={`settings-choice ${locale === "en" ? "selected" : ""}`} type="button" onClick={() => void setLocale("en").catch(() => notify("error", "Could not save language."))}><Globe2 size={18}/>English{locale === "en" && <Check size={15}/>}</button></div><p className="settings-hint">{isEn ? "Some content pages may still contain untranslated Vietnamese text." : "Một số trang nội dung có thể vẫn còn phần chưa được dịch đầy đủ."}</p></div>
+        </div>}
+
+        {section === "notifications" && <div className="settings-group-stack">
+          <div className="settings-note"><Bell size={17}/><span>{isEn ? "These controls apply to in-app notifications. Email delivery is not enabled in this version." : "Các tùy chọn này áp dụng cho thông báo trong ứng dụng. Gửi thông báo qua email chưa được bật ở phiên bản này."}</span></div>
+          <SettingRow icon={<Users size={18}/>} title={isEn ? "New followers" : "Người theo dõi mới"} description={isEn ? "When another member starts following you." : "Khi có thành viên mới bắt đầu theo dõi bạn."} control={<Toggle label={isEn ? "New follower notifications" : "Thông báo người theo dõi mới"} checked={preferences.notifyFollows} onChange={value => void togglePref("notifyFollows", value)}/>}/>
+          <SettingRow icon={<HeartIcon/>} title={isEn ? "Likes on your posts" : "Lượt thích bài viết"} description={isEn ? "When someone likes one of your Forum posts." : "Khi có người thích bài viết Forum của bạn."} control={<Toggle label={isEn ? "Like notifications" : "Thông báo lượt thích"} checked={preferences.notifyLikes} onChange={value => void togglePref("notifyLikes", value)}/>}/>
+          <SettingRow icon={<BookOpen size={18}/>} title={isEn ? "Comments on your posts" : "Bình luận bài viết"} description={isEn ? "When someone comments on your Forum posts." : "Khi có người bình luận bài viết Forum của bạn."} control={<Toggle label={isEn ? "Comment notifications" : "Thông báo bình luận"} checked={preferences.notifyComments} onChange={value => void togglePref("notifyComments", value)}/>}/>
+          <SettingRow icon={<Bell size={18}/>} title={isEn ? "STP announcements" : "Thông báo hệ thống STP"} description={isEn ? "Product updates and administrator announcements." : "Cập nhật sản phẩm và thông báo từ quản trị viên."} control={<Toggle label={isEn ? "STP announcements" : "Thông báo hệ thống STP"} checked={preferences.notifyAnnouncements} onChange={value => void togglePref("notifyAnnouncements", value)}/>}/>
+        </div>}
+
+        {section === "privacy" && <div className="settings-group-stack">
+          <div className="settings-subsection"><h3><Eye size={17}/>{isEn ? "Profile visibility" : "Hiển thị hồ sơ"}</h3><p>{isEn ? "Members-only is the default. Private profiles hide profile details and activity from other members. Avatar and cover files use public-readable Storage URLs in this release." : "Mặc định hồ sơ chỉ hiển thị cho thành viên đã đăng nhập và xác minh. Chế độ riêng tư ẩn thông tin và hoạt động hồ sơ; ảnh đại diện và ảnh bìa hiện vẫn dùng URL Storage có thể đọc công khai."}</p><div className="settings-choice-grid"><button type="button" className={`settings-choice ${profileVisibility === "members" ? "selected" : ""}`} disabled={!privacyLoaded || busy} onClick={() => void saveVisibility("members")}><Users size={18}/><span>{isEn ? "STP members" : "Thành viên STP"}</span>{profileVisibility === "members" && <Check size={15}/>}</button><button type="button" className={`settings-choice ${profileVisibility === "private" ? "selected" : ""}`} disabled={!privacyLoaded || busy} onClick={() => void saveVisibility("private")}><EyeOff size={18}/><span>{isEn ? "Only me" : "Chỉ mình tôi"}</span>{profileVisibility === "private" && <Check size={15}/>}</button></div></div>
+          <div className="settings-note"><ShieldCheck size={18}/><span>{isEn ? "Your student ID, verification documents and private account records are never displayed on your public profile." : "Mã sinh viên, giấy tờ xác minh và dữ liệu riêng tư không được hiển thị trên hồ sơ công khai."}</span></div>
+        </div>}
+
+        {section === "experience" && <div className="settings-group-stack">
+          <SettingRow icon={<Zap size={18}/>} title={isEn ? "Reduce motion" : "Giảm hiệu ứng chuyển động"} description={isEn ? "Limit page and component animations." : "Hạn chế hoạt ảnh chuyển trang và hiệu ứng thành phần."} control={<Toggle label={isEn ? "Reduce motion" : "Giảm hiệu ứng chuyển động"} checked={preferences.reducedMotion} onChange={value => void togglePref("reducedMotion", value)}/>}/>
+          <SettingRow icon={<SlidersHorizontal size={18}/>} title={isEn ? "Compact layout" : "Chế độ hiển thị gọn"} description={isEn ? "Use tighter spacing for content lists." : "Thu gọn khoảng cách để xem được nhiều nội dung hơn."} control={<Toggle label={isEn ? "Compact layout" : "Chế độ hiển thị gọn"} checked={preferences.compactMode} onChange={value => void togglePref("compactMode", value)}/>}/>
+          <div className="settings-subsection"><h3><BookOpen size={17}/>{isEn ? "Text size" : "Cỡ chữ"}</h3><div className="settings-choice-grid">{([{value:"small",label:isEn?"Small":"Nhỏ"},{value:"normal",label:isEn?"Default":"Mặc định"},{value:"large",label:isEn?"Large":"Lớn"}] as const).map(choice => <button key={choice.value} className={`settings-choice ${preferences.fontScale === choice.value ? "selected" : ""}`} type="button" onClick={() => void updatePreferences({fontScale:choice.value}).then(() => notify("success", isEn ? "Text size saved." : "Đã lưu cỡ chữ.")).catch(() => notify("error", isEn ? "Could not save text size." : "Không thể lưu cỡ chữ."))}>{choice.label}{preferences.fontScale === choice.value && <Check size={15}/>}</button>)}</div></div>
+        </div>}
+
+        {section === "support" && <div className="settings-group-stack">
+          <Link href="/about" className="settings-link-row"><span><BookOpen size={18}/>{isEn ? "About STP" : "Giới thiệu STP"}</span><ChevronRight size={16}/></Link>
+          <Link href="/privacy" className="settings-link-row"><span><ShieldCheck size={18}/>{isEn ? "Privacy policy" : "Chính sách quyền riêng tư"}</span><ChevronRight size={16}/></Link>
+          <Link href="/terms" className="settings-link-row"><span><KeyRound size={18}/>{isEn ? "Terms of use" : "Điều khoản sử dụng"}</span><ChevronRight size={16}/></Link>
+          <div className="settings-version"><strong>STP — Share Training Points</strong><span>Community platform for students · Not an official TDTU website.</span><span>{isEn ? "Manage your data carefully. Never share your password or verification codes." : "Hãy bảo vệ dữ liệu cá nhân. Không chia sẻ mật khẩu hoặc mã xác minh."}</span></div>
+        </div>}
       </section>
     </div>
-
-    <section className="card card-pad" style={{ marginTop: 18 }}>
-      <div className="panel-head">
-        <div>
-          <h2 className="section-title">Thông báo & Nhắc nhở</h2>
-          <p className="section-subtitle">Tùy chỉnh các thông báo bạn muốn nhận từ STP</p>
-        </div>
-        <SlidersHorizontal size={18} color="var(--blue)" />
-      </div>
-      <div className="list">
-        <label className="list-row" style={{ cursor: "pointer", alignItems: "center" }}>
-          <div className="list-icon"><Bell size={17} /></div>
-          <div className="list-main">
-            <strong>Thông báo hoạt động Forum</strong>
-            <p>Nhận thông báo khi có phản hồi hoặc bài viết nổi bật mới.</p>
-          </div>
-          <input
-            type="checkbox"
-            checked={preferences.emailNotifications}
-            onChange={(e) => void togglePref("emailNotifications", e.target.checked)}
-            style={{ accentColor: "var(--blue)", width: 17, height: 17 }}
-          />
-        </label>
-        <label className="list-row" style={{ cursor: "pointer", alignItems: "center" }}>
-          <div className="list-icon"><Bell size={17} /></div>
-          <div className="list-main">
-            <strong>Nhắc nhở cập nhật điểm rèn luyện (DRL)</strong>
-            <p>Nhắc theo dõi tiến độ điểm rèn luyện định kỳ theo học kỳ.</p>
-          </div>
-          <input
-            type="checkbox"
-            checked={preferences.drlReminders}
-            onChange={(e) => void togglePref("drlReminders", e.target.checked)}
-            style={{ accentColor: "var(--blue)", width: 17, height: 17 }}
-          />
-        </label>
-      </div>
-      {prefMessage && <div className="alert success" style={{ marginTop: 14 }}>{prefMessage}</div>}
-    </section>
-
-    <section className="card card-pad" style={{ marginTop: 18 }}>
-      <h2 className="section-title">Quyền riêng tư</h2>
-      <p className="muted" style={{ fontSize: 12 }}>Mã sinh viên và thông tin xác minh được lưu ở khu vực riêng tư, không hiển thị công khai trong hồ sơ. STP không yêu cầu mật khẩu cổng sinh viên trong phiên bản hiện tại.</p>
-    </section>
   </>;
 }
+
+function HeartIcon() { return <span className="settings-heart-icon">♥</span>; }

@@ -1,0 +1,58 @@
+import { NextResponse } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
+import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+
+export const runtime = "nodejs";
+
+export async function POST(request: Request) {
+  if (!hasAdminCredentials) return NextResponse.json({ message: "Dịch vụ cộng đồng chưa được cấu hình." }, { status: 503 });
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  if (!token) return NextResponse.json({ message: "Vui lòng đăng nhập." }, { status: 401 });
+
+  try {
+    const decoded = await adminAuth().verifyIdToken(token, true);
+    if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403 });
+    const account = await adminAuth().getUser(decoded.uid);
+    if (account.disabled) return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403 });
+
+    const raw = await request.text();
+    if (Buffer.byteLength(raw, "utf8") > 2048) return NextResponse.json({ message: "Dữ liệu quá lớn." }, { status: 413 });
+    const body = JSON.parse(raw) as { targetUid?: unknown; blocked?: unknown };
+    const targetUid = typeof body.targetUid === "string" ? body.targetUid.trim() : "";
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid) || targetUid === decoded.uid || typeof body.blocked !== "boolean") return NextResponse.json({ message: "Yêu cầu không hợp lệ." }, { status: 400 });
+
+    const db = adminDb();
+    const [actor, target, privateActor, adminActor, targetAdmin] = await Promise.all([
+      db.collection("users").doc(decoded.uid).get(),
+      db.collection("users").doc(targetUid).get(),
+      db.collection("privateUsers").doc(decoded.uid).get(),
+      db.collection("admins").doc(decoded.uid).get(),
+      db.collection("admins").doc(targetUid).get(),
+    ]);
+    const actorIsAdmin = adminActor.exists && ["admin", "super_admin"].includes(String(adminActor.get("role")));
+    const targetIsAdmin = targetAdmin.exists && ["admin", "super_admin"].includes(String(targetAdmin.get("role")));
+    if (!actor.exists || actor.get("status") !== "active" || (!actorIsAdmin && (!privateActor.exists || privateActor.get("verificationStatus") !== "verified" || !privateActor.get("termsAcceptedAt")))) return NextResponse.json({ message: "Tài khoản chưa xác minh hoặc đã bị khóa." }, { status: 403 });
+    if (!target.exists || target.get("status") !== "active" || targetIsAdmin) return NextResponse.json({ message: "Không thể chặn tài khoản này." }, { status: 404 });
+
+    const blockRef = db.collection("userBlocks").doc(`${decoded.uid}_${targetUid}`);
+    const outboundFollowRef = db.collection("follows").doc(`${decoded.uid}_${targetUid}`);
+    const inboundFollowRef = db.collection("follows").doc(`${targetUid}_${decoded.uid}`);
+    const result = await db.runTransaction(async transaction => {
+      const [block, outboundFollow, inboundFollow] = await Promise.all([
+        transaction.get(blockRef), transaction.get(outboundFollowRef), transaction.get(inboundFollowRef),
+      ]);
+      if (body.blocked === true) {
+        if (!block.exists) transaction.create(blockRef, { blockerUid: decoded.uid, blockedUid: targetUid, createdAt: FieldValue.serverTimestamp() });
+        if (outboundFollow.exists) transaction.delete(outboundFollowRef);
+        if (inboundFollow.exists) transaction.delete(inboundFollowRef);
+        return { blocked: true };
+      }
+      if (block.exists) transaction.delete(blockRef);
+      return { blocked: false };
+    });
+    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return NextResponse.json({ message: "Không thể cập nhật danh sách chặn." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
+}

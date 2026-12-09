@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { collection, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
-import { Flag, RefreshCw } from "lucide-react";
+import { Check, Eye, Flag, RefreshCw } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useApp } from "@/components/providers/app-provider";
@@ -11,13 +11,16 @@ import { formatDate } from "@/lib/utils";
 import { logAdminAction } from "@/lib/audit-client";
 
 type Report = { id: string; reporterId: string; targetId: string; targetType: string; reason: string; status: string; createdAt?: unknown };
+
 export default function AdminReportsPage() {
   const { locale } = useApp();
+  const isEn = locale === "en";
   const [rows, setRows] = useState<Report[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<"open" | "reviewing" | "resolved">("open");
+
   const load = useCallback(async () => {
     if (!db) { setLoading(false); return; }
     setLoading(true); setError("");
@@ -26,25 +29,30 @@ export default function AdminReportsPage() {
       try { snap = await getDocs(query(collection(db, "reports"), where("status", "==", statusFilter), orderBy("createdAt", "desc"), limit(100))); }
       catch { snap = await getDocs(query(collection(db, "reports"), where("status", "==", statusFilter), limit(100))); }
       setRows(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Report)));
-    } catch { setError(locale === "en" ? "Unable to load reports." : "Không thể tải báo cáo."); }
+    } catch { setError(isEn ? "Unable to load reports." : "Không thể tải báo cáo."); }
     finally { setLoading(false); }
-  }, [statusFilter, locale]);
+  }, [statusFilter, isEn]);
   useEffect(() => { void load(); }, [load]);
+
   async function updateStatus(item: Report, status: "reviewing" | "resolved") {
     if (!db) return;
     setBusy(item.id); setError("");
     try {
       await updateDoc(doc(db, "reports", item.id), { status, updatedAt: serverTimestamp() });
-      if (status !== statusFilter) setRows((current) => current.filter((row) => row.id !== item.id));
-      else setRows((current) => current.map((row) => row.id === item.id ? { ...row, status } : row));
+      if (status !== statusFilter) setRows(current => current.filter(row => row.id !== item.id));
+      else setRows(current => current.map(row => row.id === item.id ? { ...row, status } : row));
       await logAdminAction(`report.${status}`, "report", item.id, `Report ${status}: ${item.targetType}/${item.targetId}`);
-    } catch { setError(locale === "en" ? "Unable to update report." : "Không thể cập nhật báo cáo."); }
+    } catch { setError(isEn ? "Unable to update report." : "Không thể cập nhật báo cáo."); }
     finally { setBusy(null); }
   }
+
+  const statusLabel = (status: string) => status === "open" ? (isEn ? "New" : "Mới") : status === "reviewing" ? (isEn ? "Reviewing" : "Đang xử lý") : (isEn ? "Resolved" : "Đã xử lý");
+  const targetLabel = (type: string) => type === "forumPost" ? (isEn ? "Forum post" : "Bài viết Forum") : type === "profile" ? (isEn ? "Member profile" : "Hồ sơ thành viên") : type;
+
   return <>
-    <PageHeading eyebrow="ADMIN MODERATION" title={locale === "en" ? "Reports" : "Báo cáo vi phạm"} description={locale === "en" ? "Review community reports and resolve inappropriate content." : "Xem xét báo cáo từ thành viên và xử lý nội dung không phù hợp."} action={<button className="btn btn-outline" onClick={() => void load()}><RefreshCw size={14}/>{locale === "en" ? "Refresh" : "Tải lại"}</button>} />
-    <div className="toolbar" style={{marginBottom:16}}>{(["open", "reviewing", "resolved"] as const).map((status) => <button key={status} className={`btn ${statusFilter === status ? "btn-primary" : "btn-outline"}`} onClick={() => setStatusFilter(status)}>{status === "open" ? (locale === "en" ? "Open" : "Mới") : status === "reviewing" ? (locale === "en" ? "Reviewing" : "Đang xử lý") : (locale === "en" ? "Resolved" : "Đã xử lý")}</button>)}</div>
-    {error && <div className="alert">{error}</div>}
-    {loading ? <section className="card card-pad">{locale === "en" ? "Loading..." : "Đang tải..."}</section> : rows.length === 0 ? <section className="card"><EmptyState icon={Flag} title={locale === "en" ? "No reports in this status" : "Không có báo cáo ở trạng thái này"} description={locale === "en" ? "New reports will appear here." : "Báo cáo mới sẽ xuất hiện tại đây."}/></section> : <div className="grid">{rows.map((item) => <article className="card item-card" key={item.id}><div className="item-meta"><span className="badge badge-blue">{item.targetType}</span><span>{formatDate(item.createdAt)}</span></div><h3>{item.reason}</h3><p className="muted">{locale === "en" ? "Target" : "Đối tượng"}: {item.targetId} · {locale === "en" ? "Reporter" : "Người báo cáo"}: {item.reporterId}</p><div className="toolbar">{item.status === "open" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void updateStatus(item, "reviewing")}>{locale === "en" ? "Mark reviewing" : "Đang xử lý"}</button>}{item.status !== "resolved" && <button className="btn btn-primary" disabled={busy === item.id} onClick={() => void updateStatus(item, "resolved")}>{locale === "en" ? "Resolve" : "Đã xử lý"}</button>}</div></article>)}</div>}
+    <PageHeading eyebrow="ADMIN MODERATION" title={isEn ? "Reports" : "Báo cáo vi phạm"} description={isEn ? "Review community reports in one moderation table." : "Theo dõi và xử lý báo cáo của cộng đồng trong một bảng quản lý."} action={<button className="btn btn-outline" onClick={() => void load()} disabled={loading}><RefreshCw size={14}/>{isEn ? "Refresh" : "Tải lại"}</button>} />
+    <div className="toolbar report-filters" style={{ marginBottom: 16 }}>{(["open", "reviewing", "resolved"] as const).map(status => <button key={status} className={`btn ${statusFilter === status ? "btn-primary" : "btn-outline"}`} onClick={() => setStatusFilter(status)}>{statusLabel(status)}</button>)}</div>
+    {error && <div className="alert" role="status">{error}</div>}
+    {loading ? <section className="card card-pad">{isEn ? "Loading..." : "Đang tải..."}</section> : rows.length === 0 ? <section className="card"><EmptyState icon={Flag} title={isEn ? "No reports in this status" : "Không có báo cáo ở trạng thái này"} description={isEn ? "New reports will appear here." : "Báo cáo mới sẽ xuất hiện tại đây."}/></section> : <section className="card report-table-card"><div className="report-table-heading"><div><h2>{isEn ? "Community reports" : "Danh sách báo cáo"}</h2><p>{isEn ? "Latest 100 reports in this status" : "Tối đa 100 báo cáo mới nhất theo trạng thái"}</p></div><span className="badge badge-blue">{rows.length} {isEn ? "reports" : "báo cáo"}</span></div><div className="table-wrap"><table className="data-table report-table"><thead><tr><th>{isEn ? "Report" : "Nội dung báo cáo"}</th><th>{isEn ? "Reported item" : "Đối tượng"}</th><th>{isEn ? "Reporter" : "Người gửi"}</th><th>{isEn ? "Submitted" : "Thời gian"}</th><th>{isEn ? "Status" : "Trạng thái"}</th><th>{isEn ? "Action" : "Thao tác"}</th></tr></thead><tbody>{rows.map(item => <tr key={item.id}><td><strong>{item.reason}</strong><small>#{item.id}</small></td><td><strong>{targetLabel(item.targetType)}</strong><small>ID: {item.targetId}</small></td><td>{item.reporterId}</td><td>{formatDate(item.createdAt)}</td><td><span className={`badge ${item.status === "resolved" ? "badge-green" : item.status === "reviewing" ? "badge-blue" : "badge-red"}`}>{statusLabel(item.status)}</span></td><td><div className="report-row-actions">{item.status === "open" && <button className="report-action-btn" title={isEn ? "Start review" : "Bắt đầu xử lý"} aria-label={isEn ? "Start review" : "Bắt đầu xử lý"} disabled={busy === item.id} onClick={() => void updateStatus(item, "reviewing")}><Eye size={16}/></button>}{item.status !== "resolved" && <button className="report-action-btn is-success" title={isEn ? "Mark resolved" : "Đánh dấu đã xử lý"} aria-label={isEn ? "Mark resolved" : "Đánh dấu đã xử lý"} disabled={busy === item.id} onClick={() => void updateStatus(item, "resolved")}><Check size={16}/></button>}</div></td></tr>)}</tbody></table></div></section>}
   </>;
 }

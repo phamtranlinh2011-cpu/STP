@@ -1,0 +1,97 @@
+import { NextResponse } from "next/server";
+import type { DocumentData } from "firebase-admin/firestore";
+import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+
+export const runtime = "nodejs";
+
+function toIso(value: unknown): string | null {
+  if (!value || typeof value !== "object" || !("toDate" in value) || typeof (value as { toDate?: unknown }).toDate !== "function") return null;
+  try { return (value as { toDate: () => Date }).toDate().toISOString(); } catch { return null; }
+}
+
+function publicPost(data: DocumentData, id: string) {
+  return { id, title: String(data.title ?? ""), content: String(data.content ?? "").slice(0, 700), category: String(data.category ?? ""), imageUrl: typeof data.imageUrl === "string" ? data.imageUrl : null, createdAt: toIso(data.createdAt) };
+}
+
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  if (!hasAdminCredentials) return NextResponse.json({ message: "Dịch vụ hồ sơ chưa được cấu hình." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  if (!token) return NextResponse.json({ message: "Vui lòng đăng nhập." }, { status: 401 });
+  const { id } = await context.params;
+  if (!/^\d{6}$/.test(id) || id === "000000") return NextResponse.json({ message: "Mã thành viên không hợp lệ." }, { status: 400 });
+
+  try {
+    const decoded = await adminAuth().verifyIdToken(token, true);
+    if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403 });
+    const account = await adminAuth().getUser(decoded.uid);
+    if (account.disabled) return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403 });
+
+    const db = adminDb();
+    const [viewer, privateViewer, adminViewer, profileSnap] = await Promise.all([
+      db.collection("users").doc(decoded.uid).get(),
+      db.collection("privateUsers").doc(decoded.uid).get(),
+      db.collection("admins").doc(decoded.uid).get(),
+      db.collection("publicProfiles").doc(id).get(),
+    ]);
+    const viewerIsAdmin = adminViewer.exists && ["admin", "super_admin"].includes(String(adminViewer.get("role")));
+    if (!viewer.exists || viewer.get("status") !== "active" || (!viewerIsAdmin && (!privateViewer.exists || privateViewer.get("verificationStatus") !== "verified" || !privateViewer.get("termsAcceptedAt")))) {
+      return NextResponse.json({ message: "Hồ sơ người xem chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
+    }
+    if (!profileSnap.exists) return NextResponse.json({ message: "Không tìm thấy hồ sơ." }, { status: 404 });
+    const profile = profileSnap.data()!;
+    const own = profile.uid === decoded.uid;
+    const memberUid = String(profile.uid || "");
+    if (!memberUid) return NextResponse.json({ message: "Hồ sơ không hợp lệ." }, { status: 404 });
+    if (!own) {
+      const blockedByTarget = await db.collection("userBlocks").doc(`${memberUid}_${decoded.uid}`).get();
+      if (blockedByTarget.exists || profile.profileVisibility === "private") return NextResponse.json({ message: "Hồ sơ này không khả dụng với bạn." }, { status: 404 });
+      // A viewer may still open a profile they blocked so they can undo that action.
+    }
+
+    const postsQuery = db.collection("forumPosts").where("authorId", "==", memberUid).where("status", "==", "published");
+    const commentsQuery = db.collection("forumComments").where("authorId", "==", memberUid);
+    const materialsQuery = db.collection("materials").where("authorId", "==", memberUid).where("status", "==", "published");
+    const memberAccountPromise = db.collection("users").doc(memberUid).get();
+    const [memberAccount, followers, following, posts, comments, materials, recentPosts, recentComments, recentMaterials] = await Promise.all([
+      memberAccountPromise,
+      db.collection("follows").where("followingUid", "==", memberUid).count().get(),
+      db.collection("follows").where("followerUid", "==", memberUid).count().get(),
+      postsQuery.count().get(), commentsQuery.count().get(), materialsQuery.count().get(),
+      postsQuery.orderBy("createdAt", "desc").limit(8).get(),
+      commentsQuery.orderBy("createdAt", "desc").limit(8).get(),
+      materialsQuery.orderBy("createdAt", "desc").limit(8).get(),
+    ]);
+
+    const visibleComments: Array<{ id: string; postId: string; content: string; createdAt: string | null }> = [];
+    for (const comment of recentComments.docs) {
+      const postId = String(comment.get("postId") || "");
+      if (!postId) continue;
+      const parentPost = await db.collection("forumPosts").doc(postId).get();
+      if (!parentPost.exists || parentPost.get("status") !== "published") continue;
+      visibleComments.push({ id: comment.id, postId, content: String(comment.get("content") || "").slice(0, 500), createdAt: toIso(comment.get("createdAt")) });
+    }
+
+    return NextResponse.json({
+      profile: {
+        memberId: String(profile.memberId || id), uid: memberUid,
+        fullName: String(profile.fullName || "STP Member"), username: String(profile.username || "member"),
+        bio: String(profile.bio || ""), role: String(profile.role || "member"),
+        emailVerified: profile.emailVerified === true,
+        avatarUrl: typeof profile.avatarUrl === "string" ? profile.avatarUrl : null,
+        coverUrl: typeof profile.coverUrl === "string" ? profile.coverUrl : null,
+        profileVisibility: profile.profileVisibility === "private" ? "private" : "members",
+        createdAt: toIso(profile.createdAt),
+      },
+      stats: { followers: followers.data().count, following: following.data().count, posts: posts.data().count, comments: comments.data().count, materials: materials.data().count, likes: Number.isFinite(Number(memberAccount.get("receivedLikesCount"))) ? Math.max(0, Math.floor(Number(memberAccount.get("receivedLikesCount") || 0))) : 0 },
+      activity: {
+        posts: recentPosts.docs.map(doc => publicPost(doc.data(), doc.id)),
+        comments: visibleComments,
+        materials: recentMaterials.docs.map(doc => ({ id: doc.id, title: String(doc.get("title") || ""), summary: String(doc.get("summary") || "").slice(0, 500), category: String(doc.get("category") || ""), createdAt: toIso(doc.get("createdAt")) })),
+      },
+      own,
+    }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return NextResponse.json({ message: "Không thể tải dữ liệu hồ sơ." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
+}

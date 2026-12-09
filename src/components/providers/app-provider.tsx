@@ -8,24 +8,27 @@ import { auth, db, isFirebaseConfigured } from "@/lib/firebase/client";
 import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { dictionaries, type Locale } from "@/lib/i18n";
 
-type Theme = "light" | "dark";
+type Theme = "light" | "dark" | "system";
+type FontScale = "small" | "normal" | "large";
 
 export type UserPreferences = {
   theme: Theme;
   locale: Locale;
   emailNotifications: boolean;
   drlReminders: boolean;
+  notifyLikes: boolean;
+  notifyComments: boolean;
+  notifyFollows: boolean;
+  notifyAnnouncements: boolean;
   reducedMotion: boolean;
   compactMode: boolean;
+  fontScale: FontScale;
 };
 
 const DEFAULT_PREFERENCES: UserPreferences = {
-  theme: "light",
-  locale: "vi",
-  emailNotifications: true,
-  drlReminders: true,
-  reducedMotion: false,
-  compactMode: false,
+  theme: "light", locale: "vi", emailNotifications: false, drlReminders: false,
+  notifyLikes: true, notifyComments: true, notifyFollows: true, notifyAnnouncements: true,
+  reducedMotion: false, compactMode: false, fontScale: "normal",
 };
 
 type AppContextValue = {
@@ -45,17 +48,33 @@ type AppContextValue = {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-
 function normalizePreferences(raw: unknown): UserPreferences {
   const prefs = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
-    theme: prefs.theme === "dark" ? "dark" : "light",
+    theme: prefs.theme === "dark" || prefs.theme === "system" ? prefs.theme : "light",
     locale: prefs.locale === "en" ? "en" : "vi",
-    emailNotifications: typeof prefs.emailNotifications === "boolean" ? prefs.emailNotifications : true,
-    drlReminders: typeof prefs.drlReminders === "boolean" ? prefs.drlReminders : true,
+    emailNotifications: typeof prefs.emailNotifications === "boolean" ? prefs.emailNotifications : false,
+    drlReminders: typeof prefs.drlReminders === "boolean" ? prefs.drlReminders : false,
+    notifyLikes: typeof prefs.notifyLikes === "boolean" ? prefs.notifyLikes : true,
+    notifyComments: typeof prefs.notifyComments === "boolean" ? prefs.notifyComments : true,
+    notifyFollows: typeof prefs.notifyFollows === "boolean" ? prefs.notifyFollows : true,
+    notifyAnnouncements: typeof prefs.notifyAnnouncements === "boolean" ? prefs.notifyAnnouncements : true,
     reducedMotion: typeof prefs.reducedMotion === "boolean" ? prefs.reducedMotion : false,
     compactMode: typeof prefs.compactMode === "boolean" ? prefs.compactMode : false,
+    fontScale: prefs.fontScale === "small" || prefs.fontScale === "large" ? prefs.fontScale : "normal",
   };
+}
+
+function applyDocumentPreferences(prefs: UserPreferences) {
+  const root = document.documentElement;
+  const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const resolvedTheme = prefs.theme === "system" ? (media?.matches ? "dark" : "light") : prefs.theme;
+  root.dataset.theme = resolvedTheme;
+  root.dataset.themeMode = prefs.theme;
+  root.lang = prefs.locale;
+  root.dataset.reducedMotion = prefs.reducedMotion ? "true" : "false";
+  root.dataset.compact = prefs.compactMode ? "true" : "false";
+  root.dataset.fontScale = prefs.fontScale;
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -66,6 +85,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const preferencesRef = useRef<UserPreferences>(DEFAULT_PREFERENCES);
+  const persistedPreferencesRef = useRef<UserPreferences>(DEFAULT_PREFERENCES);
+  const preferenceWriteQueue = useRef<Promise<void>>(Promise.resolve());
+  const preferenceWriteVersion = useRef(0);
   const lastUserId = useRef<string | null>(null);
   const lastSyncedUid = useRef<string | null>(null);
   const authEventGeneration = useRef(0);
@@ -87,6 +109,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUserRole(null);
         setMemberId(null);
         setMustChangePassword(false);
+        persistedPreferencesRef.current = DEFAULT_PREFERENCES;
+        preferenceWriteVersion.current += 1;
+        preferenceWriteQueue.current = Promise.resolve();
         applyPreferencesState(DEFAULT_PREFERENCES);
         return;
       }
@@ -94,140 +119,123 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastUserId.current = current.uid;
         lastSyncedUid.current = null;
         setMemberId(null);
+        persistedPreferencesRef.current = DEFAULT_PREFERENCES;
+        preferenceWriteVersion.current += 1;
+        preferenceWriteQueue.current = Promise.resolve();
         applyPreferencesState(DEFAULT_PREFERENCES);
       }
       try {
         const tokenResult = await current.getIdTokenResult();
         if (generation !== authEventGeneration.current) return;
         const canUsePrivilegedRole = tokenResult.claims.mustChangePassword !== true;
-        let resolvedRole = canUsePrivilegedRole && current.emailVerified && typeof tokenResult.claims.role === "string"
-          ? tokenResult.claims.role
-          : null;
+        let resolvedRole = canUsePrivilegedRole && current.emailVerified && typeof tokenResult.claims.role === "string" ? tokenResult.claims.role : null;
         setUserRole(resolvedRole);
         setMustChangePassword(tokenResult.claims.mustChangePassword === true);
 
         if (db && current.emailVerified) {
-          const firestore = db;
           if (lastSyncedUid.current !== current.uid) {
             const syncUid = current.uid;
             lastSyncedUid.current = syncUid;
             try {
               const token = await current.getIdToken();
-              const response = await fetch("/api/account/sync", {
-                method: "POST",
-                headers: { Authorization: `Bearer ${token}` },
-                cache: "no-store",
-                signal: AbortSignal.timeout(7000),
-              });
+              const response = await fetch("/api/account/sync", { method: "POST", headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: AbortSignal.timeout(7000) });
               if (!response.ok && lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
             } catch {
               if (lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
             }
           }
-
           const userPath = `users/${current.uid}`;
           let snap;
-          try {
-            snap = await getDoc(doc(firestore, "users", current.uid));
-          } catch (error) {
-            handleFirestoreError(error, OperationType.GET, userPath);
-          }
+          try { snap = await getDoc(doc(db, userPath)); }
+          catch (error) { handleFirestoreError(error, OperationType.GET, userPath); return; }
           if (generation !== authEventGeneration.current) return;
-
           const existingData = snap.exists() ? snap.data() : null;
-          const existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId)
-            ? existingData.memberId
-            : null;
-
+          const existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId) ? existingData.memberId : null;
           if (!snap.exists() || !existingMemberId) {
             setMemberId(null);
+            persistedPreferencesRef.current = DEFAULT_PREFERENCES;
             applyPreferencesState(DEFAULT_PREFERENCES);
           } else {
+            const loadedPreferences = normalizePreferences(existingData?.preferences);
             setMemberId(existingMemberId);
-            applyPreferencesState(normalizePreferences(existingData?.preferences));
+            persistedPreferencesRef.current = loadedPreferences;
+            applyPreferencesState(loadedPreferences);
           }
-
           if (!resolvedRole && canUsePrivilegedRole) {
             try {
-              const adminSnap = await getDoc(doc(firestore, "admins", current.uid));
+              const adminSnap = await getDoc(doc(db, "admins", current.uid));
               if (generation === authEventGeneration.current && adminSnap.exists()) {
                 const adminRole = adminSnap.data()?.role;
-                if (adminRole === "admin" || adminRole === "super_admin") {
-                  setUserRole(adminRole);
-                }
+                if (adminRole === "admin" || adminRole === "super_admin") setUserRole(adminRole);
               }
-            } catch {
-              // Non-admin users may not have an admins document.
-            }
+            } catch { /* Non-admin users may not have an admins document. */ }
           }
         }
       } catch { /* Keep safe defaults if profile is unavailable. */ }
     });
-    return () => {
-      authEventGeneration.current += 1;
-      unsubscribe();
-    };
+    return () => { authEventGeneration.current += 1; unsubscribe(); };
   }, [applyPreferencesState]);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = preferences.theme;
-    document.documentElement.lang = preferences.locale;
-    document.documentElement.dataset.reducedMotion = preferences.reducedMotion ? "true" : "false";
-    document.documentElement.dataset.compact = preferences.compactMode ? "true" : "false";
-  }, [preferences.theme, preferences.locale, preferences.reducedMotion, preferences.compactMode]);
+    applyDocumentPreferences(preferences);
+    if (preferences.theme !== "system") return;
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const update = () => applyDocumentPreferences(preferences);
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, [preferences]);
 
   const persist = useCallback(async (nextPrefs: UserPreferences) => {
-    if (!user || !user.emailVerified || !db) return;
+    if (!user || !user.emailVerified || !db) throw new Error("Vui lòng đăng nhập và xác minh email trước khi lưu cài đặt.");
     const userPath = `users/${user.uid}`;
     try {
-      await updateDoc(doc(db, "users", user.uid), {
-        preferences: nextPrefs,
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(doc(db, userPath), { preferences: nextPrefs, updatedAt: serverTimestamp() });
     } catch (error) {
-      if (error instanceof Error && /permission|insufficient/i.test(error.message)) {
-        handleFirestoreError(error, OperationType.UPDATE, userPath);
-      }
+      if (error instanceof Error && /permission|insufficient/i.test(error.message)) handleFirestoreError(error, OperationType.UPDATE, userPath);
+      throw error;
     }
   }, [user]);
 
   const updatePreferences = useCallback(async (patch: Partial<UserPreferences>) => {
+    const targetUid = user?.uid;
+    if (!targetUid) throw new Error("Vui lòng đăng nhập trước khi lưu cài đặt.");
     const nextPrefs: UserPreferences = { ...preferencesRef.current, ...patch };
+    const version = ++preferenceWriteVersion.current;
     applyPreferencesState(nextPrefs);
-    await persist(nextPrefs);
-  }, [applyPreferencesState, persist]);
+    const queuedWrite = preferenceWriteQueue.current.then(async () => {
+      if (lastUserId.current !== targetUid) throw new Error("Tài khoản đã thay đổi trong lúc lưu cài đặt.");
+      const latestPreferences = preferencesRef.current;
+      await persist(latestPreferences);
+      persistedPreferencesRef.current = latestPreferences;
+    });
+    preferenceWriteQueue.current = queuedWrite.catch(() => undefined);
+    try {
+      await queuedWrite;
+    } catch (error) {
+      if (version === preferenceWriteVersion.current && lastUserId.current === targetUid) {
+        applyPreferencesState(persistedPreferencesRef.current);
+      }
+      throw error;
+    }
+  }, [user, applyPreferencesState, persist]);
 
-  const setTheme = useCallback(async (value: Theme) => {
-    await updatePreferences({ theme: value });
-  }, [updatePreferences]);
-
-  const setLocale = useCallback(async (value: Locale) => {
-    await updatePreferences({ locale: value });
-  }, [updatePreferences]);
+  const setTheme = useCallback(async (value: Theme) => updatePreferences({ theme: value }), [updatePreferences]);
+  const setLocale = useCallback(async (value: Locale) => updatePreferences({ locale: value }), [updatePreferences]);
 
   const value = useMemo<AppContextValue>(() => ({
-    user,
-    authLoading,
-    userRole,
-    memberId,
-    mustChangePassword,
-    theme: preferences.theme,
-    locale: preferences.locale,
-    preferences,
+    user, authLoading, userRole, memberId, mustChangePassword,
+    theme: preferences.theme, locale: preferences.locale, preferences,
     t: key => dictionaries[preferences.locale][key] ?? dictionaries.vi[key],
-    setTheme,
-    setLocale,
-    updatePreferences,
+    setTheme, setLocale, updatePreferences,
   }), [user, authLoading, userRole, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
 
-  return (
-    <AppContext.Provider value={value}>
-      <MotionConfig reducedMotion={preferences.reducedMotion ? "always" : "user"}>
-        {children}
-      </MotionConfig>
-      {!isFirebaseConfigured && <div className="firebase-ribbon">{dictionaries[preferences.locale].firebaseMissing}</div>}
-    </AppContext.Provider>
-  );
+  return <AppContext.Provider value={value}>
+    <MotionConfig reducedMotion={preferences.reducedMotion ? "always" : "user"}>
+      {children}
+    </MotionConfig>
+    {!isFirebaseConfigured && <div className="firebase-ribbon">{dictionaries[preferences.locale].firebaseMissing}</div>}
+  </AppContext.Provider>;
 }
 
 export function useApp() {

@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, House, Info, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench, Bookmark, Trophy } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { GlobalSearch } from "@/components/layout/global-search";
 import { StpAiChat } from "@/components/chat/stp-ai-chat";
 import { useApp } from "@/components/providers/app-provider";
+import { collection, limit, onSnapshot, query, where } from "firebase/firestore";
+import { db } from "@/lib/firebase/client";
 import { initials } from "@/lib/utils";
 import { motion } from "motion/react";
 
@@ -29,6 +31,15 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { user, authLoading, userRole, memberId, mustChangePassword, theme, locale, setTheme, setLocale, t } = useApp();
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [preferenceError, setPreferenceError] = useState("");
+
+
+  useEffect(() => {
+    if (!db || !user || !user.emailVerified) { setUnreadNotifications(0); return; }
+    const unreadQuery = query(collection(db, "notifications"), where("uid", "==", user.uid), where("isRead", "==", false), limit(100));
+    return onSnapshot(unreadQuery, snapshot => setUnreadNotifications(snapshot.size), () => setUnreadNotifications(0));
+  }, [user]);
 
   useEffect(() => {
     if (user && mustChangePassword && pathname !== "/settings") router.replace("/settings?forcePasswordChange=1");
@@ -59,7 +70,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <div className="nav-label">Workspace</div>
       <nav className="nav-list">{nav.map(item => { const Icon = item.icon; return <Link key={item.href} href={item.href} className={`nav-link ${isActive(item.href) ? "active" : ""}`}><Icon size={18}/>{t(item.key)}</Link>; })}</nav>
       <div className="nav-label">Personal</div>
-      <nav className="nav-list">{secondary.map(item => { const Icon = item.icon; return <Link key={item.key} href={item.href} className={`nav-link ${pathname.startsWith(item.matchPrefix) ? "active" : ""}`}><Icon size={18}/>{t(item.key)}</Link>; })}
+      <nav className="nav-list">{secondary.map(item => { const Icon = item.icon; return <Link key={item.key} href={item.href} className={`nav-link ${pathname.startsWith(item.matchPrefix) ? "active" : ""}`}><Icon size={18}/><span>{t(item.key)}</span>{item.key === "notifications" && unreadNotifications > 0 && <span className="nav-count">{unreadNotifications > 99 ? "99+" : unreadNotifications}</span>}</Link>; })}
         {user && (userRole === "admin" || userRole === "super_admin") && <Link href="/admin" className={`nav-link ${isActive("/admin") ? "active" : ""}`}><ShieldCheck size={18}/>{t("admin")}</Link>}
       </nav>
       <div className="sidebar-bottom">
@@ -77,12 +88,13 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <div className="topbar-left"><Brand compact/><span className="breadcrumb">{activeBreadcrumb ? t(activeBreadcrumb.key) : "STP"}</span></div>
         <div className="top-actions">
           <GlobalSearch />
-          <button className="lang-button" onClick={() => void setLocale(locale === "vi" ? "en" : "vi")} aria-label="Change language"><Languages size={14} style={{verticalAlign:"middle",marginRight:5}}/>{locale.toUpperCase()}</button>
-          <button className="icon-button" onClick={() => void setTheme(theme === "light" ? "dark" : "light")} aria-label="Toggle theme">{theme === "light" ? <Moon size={17}/> : <Sun size={17}/>}</button>
+          <button className="lang-button" onClick={() => void setLocale(locale === "vi" ? "en" : "vi").catch(() => setPreferenceError(locale === "vi" ? "Could not save language preference." : "Không thể lưu tùy chọn ngôn ngữ."))} aria-label="Change language"><Languages size={14} style={{verticalAlign:"middle",marginRight:5}}/>{locale.toUpperCase()}</button>
+          <button className="icon-button" onClick={() => void setTheme(theme === "light" ? "dark" : "light").catch(() => setPreferenceError(locale === "en" ? "Could not save theme preference." : "Không thể lưu tùy chọn giao diện."))} aria-label="Toggle theme">{theme === "light" ? <Moon size={17}/> : <Sun size={17}/>}</button>
           <Link href={user ? profileHref : "/login"} className="avatar" title={user ? display : "Đăng nhập"}>{avatarLabel}</Link>
+          {preferenceError && <span role="alert" className="topbar-preference-error">{preferenceError}</span>}
         </div>
       </header>
-      <motion.div className="content" key={pathname} initial={{opacity:0,y:9}} animate={{opacity:1,y:0}} transition={{duration:.24,ease:"easeOut"}}>
+      <motion.div className="content" key={pathname} initial={{ opacity: 0, y: 14, filter: "blur(3px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} transition={{ duration: .32, ease: [0.22, 1, 0.36, 1] }}>
         {showAuthWait ? (
           <div className="card card-pad" style={{maxWidth:460,margin:"48px auto",textAlign:"center",padding:36}}>
             <p className="muted" style={{margin:0}}>{t("loading")}</p>

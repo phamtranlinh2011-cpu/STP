@@ -1,0 +1,86 @@
+import { NextResponse } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
+import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+
+export const runtime = "nodejs";
+
+async function requireAdmin(request: Request) {
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  if (!token || !hasAdminCredentials) throw new Error("UNAUTHORIZED");
+  const decoded = await adminAuth().verifyIdToken(token, true);
+  if (decoded.email_verified !== true || decoded.mustChangePassword === true) throw new Error("FORBIDDEN");
+  const db = adminDb();
+  const [admin, user] = await Promise.all([
+    db.collection("admins").doc(decoded.uid).get(),
+    db.collection("users").doc(decoded.uid).get(),
+  ]);
+  if (!admin.exists || !["admin", "super_admin"].includes(String(admin.get("role"))) || !user.exists || user.get("status") !== "active") throw new Error("FORBIDDEN");
+  return { uid: decoded.uid, role: String(admin.get("role")), db };
+}
+
+export async function GET(request: Request) {
+  if (!hasAdminCredentials) return NextResponse.json({ message: "Admin service is not configured." }, { status: 503 });
+  try {
+    const { db } = await requireAdmin(request);
+    const url = new URL(request.url);
+    const status = url.searchParams.get("status");
+    const allowed = ["pending", "reviewing", "rejected", "processed"];
+    const requestCollection = db.collection("accountDeletionRequests");
+    const snapshot = status && allowed.includes(status)
+      ? await requestCollection.where("status", "==", status).orderBy("createdAt", "desc").limit(100).get()
+      : await requestCollection.orderBy("createdAt", "desc").limit(100).get();
+    const rows = snapshot.docs.map(item => ({
+      id: item.id,
+      uid: String(item.get("uid") || ""),
+      email: typeof item.get("email") === "string" ? item.get("email") : "",
+      status: String(item.get("status") || "pending"),
+      createdAt: item.get("createdAt")?.toDate?.().toISOString?.() || null,
+      reviewedAt: item.get("reviewedAt")?.toDate?.().toISOString?.() || null,
+      reviewerUid: typeof item.get("reviewerUid") === "string" ? item.get("reviewerUid") : null,
+    }));
+    return NextResponse.json({ requests: rows }, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    const message = error instanceof Error && error.message === "FORBIDDEN" ? "Forbidden" : "Unable to load deletion requests.";
+    const status = error instanceof Error && error.message === "FORBIDDEN" ? 403 : 401;
+    return NextResponse.json({ message }, { status });
+  }
+}
+
+export async function POST(request: Request) {
+  if (!hasAdminCredentials) return NextResponse.json({ message: "Admin service is not configured." }, { status: 503 });
+  try {
+    const { uid, role, db } = await requireAdmin(request);
+    const raw = await request.text();
+    if (Buffer.byteLength(raw, "utf8") > 2048) return NextResponse.json({ message: "Payload too large." }, { status: 413 });
+    const body = JSON.parse(raw) as { id?: unknown; status?: unknown };
+    const id = typeof body.id === "string" ? body.id.trim() : "";
+    const status = body.status;
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || !["reviewing", "rejected", "processed"].includes(String(status))) {
+      return NextResponse.json({ message: "Invalid request or status." }, { status: 400 });
+    }
+    const ref = db.collection("accountDeletionRequests").doc(id);
+    await db.runTransaction(async transaction => {
+      const snap = await transaction.get(ref);
+      if (!snap.exists) throw new Error("NOT_FOUND");
+      const current = String(snap.get("status") || "pending");
+      if (["rejected", "processed"].includes(current)) throw new Error("ALREADY_CLOSED");
+      transaction.update(ref, {
+        status,
+        reviewerUid: uid,
+        reviewerRole: role,
+        reviewedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    });
+    try {
+      await db.collection("auditLogs").add({ actorUid: uid, actorRole: role, action: `account.deletion_request.${status}`, entityType: "accountDeletionRequest", entityId: id, summary: `Updated account deletion request status to ${status}.`, createdAt: FieldValue.serverTimestamp() });
+    } catch { /* Status update already committed. */ }
+    return NextResponse.json({ ok: true, status }, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    if (error instanceof Error && error.message === "NOT_FOUND") return NextResponse.json({ message: "Request not found." }, { status: 404 });
+    if (error instanceof Error && error.message === "ALREADY_CLOSED") return NextResponse.json({ message: "This request is already closed." }, { status: 409 });
+    if (error instanceof Error && error.message === "FORBIDDEN") return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ message: "Unable to update deletion request." }, { status: 400 });
+  }
+}

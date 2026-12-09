@@ -55,7 +55,7 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
   }
 
   if (!user) return null;
-  return <button type="button" className="btn btn-outline" onClick={() => void toggle()} disabled={busy || !known} aria-pressed={saved} aria-label={saved ? (locale === "en" ? "Remove bookmark" : "Bỏ lưu") : (locale === "en" ? "Save item" : "Lưu mục này")} title={saved ? (locale === "en" ? "Saved" : "Đã lưu") : (locale === "en" ? "Save" : "Lưu")} style={{ minHeight: 30, padding: "0 10px", fontSize: 11 }}>
+  return <button type="button" className={`btn forum-state-btn ${saved ? "is-active is-saved" : "btn-outline"}`} onClick={() => void toggle()} disabled={busy || !known} aria-pressed={saved} aria-label={saved ? (locale === "en" ? "Remove bookmark" : "Bỏ lưu") : (locale === "en" ? "Save item" : "Lưu mục này")} title={saved ? (locale === "en" ? "Saved" : "Đã lưu") : (locale === "en" ? "Save" : "Lưu")} style={{ minHeight: 30, padding: "0 10px", fontSize: 11 }}>
     {saved ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
     {saved ? (locale === "en" ? "Saved" : "Đã lưu") : (locale === "en" ? "Save" : "Lưu")}
   </button>;

@@ -3,7 +3,7 @@ import { AppProvider } from "@/components/providers/app-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "STP — Share Training Points", template: "%s | STP" },
+  title: { default: "STP — Share Training Points", template: "%s | STP — Share Training Points" },
   description: "Không gian kết nối, theo dõi điểm rèn luyện và chia sẻ cơ hội dành cho cộng đồng sinh viên.",
   applicationName: "STP",
   icons: { icon: "/favicon.svg" }
