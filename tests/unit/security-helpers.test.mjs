@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { validateImageBuffer } from "../../scripts/lib/media-validation.mjs";
+import { decryptBackup, encryptBackup, parseBackupKey } from "../../scripts/lib/backup-crypto.mjs";
+import { buildSearchTokens, normalizeSearchText, querySearchTerms } from "../../src/lib/search-index.mjs";
+import { validateStorageBackupPayload, validateStorageObjectName } from "../../scripts/lib/storage-backup.mjs";
+
+const key = Buffer.alloc(32, 7).toString("base64");
+
+test("backup key parser accepts only a 32-byte base64 or 64-char hex key", () => {
+  assert.equal(parseBackupKey(key).length, 32);
+  assert.equal(parseBackupKey("ab".repeat(32)).length, 32);
+  assert.throws(() => parseBackupKey("too-short"));
+});
+
+test("encrypted backup round-trips and rejects tampering or a wrong key", () => {
+  const source = { format: "stp-firestore-backup-v2", documents: [{ id: "u1", value: 42 }] };
+  const envelope = encryptBackup(source, key);
+  assert.deepEqual(decryptBackup(envelope, key), source);
+  assert.throws(() => decryptBackup(envelope, Buffer.alloc(32, 8).toString("base64")));
+  const altered = { ...envelope, ciphertext: Buffer.from("tampered").toString("base64") };
+  assert.throws(() => decryptBackup(altered, key));
+});
+
+test("image validation rejects MIME/signature mismatch and unsupported types", () => {
+  const validPngHeader = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0,0x49,0x48,0x44,0x52]);
+  const png = validateImageBuffer(validPngHeader, "image/png");
+  assert.equal(png.valid, false); // truncated, despite a correct signature
+  const validPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmN8AAAAASUVORK5CYII=", "base64");
+  assert.equal(validateImageBuffer(validPng, "image/png").valid, true);
+  assert.equal(validateImageBuffer(Buffer.from("not an image"), "image/png").valid, false);
+  assert.equal(validateImageBuffer(Buffer.from("not an image"), "image/svg+xml").valid, false);
+});
+
+test("search normalization ignores Vietnamese accents and token query is bounded", () => {
+  assert.equal(normalizeSearchText("Điểm Rèn Luyện"), "diem ren luyen");
+  const tokens = buildSearchTokens("Điểm Rèn Luyện", "Tài liệu lập trình");
+  assert.ok(tokens.includes("diem"));
+  assert.ok(tokens.includes("lap"));
+  assert.deepEqual(querySearchTerms("Điểm Rèn Luyện"), ["diem", "ren", "luyen"]);
+  assert.ok(querySearchTerms("a b c d e f g h i j k").length <= 10);
+});
+
+
+test("Storage backup validation rejects traversal, duplicate objects and incorrect sizes", () => {
+  assert.equal(validateStorageObjectName("avatars/user_1/avatar.webp"), true);
+  assert.equal(validateStorageObjectName("avatars/../private/key"), false);
+  const payload = {
+    format: "stp-storage-backup-v1", projectId: "demo", bucketName: "demo.appspot.com",
+    objectCount: 1, totalBytes: 3,
+    objects: [{ name: "avatars/u/a.webp", size: 3, data: Buffer.from("abc").toString("base64"), metadata: { contentType: "image/webp" } }],
+  };
+  assert.deepEqual(validateStorageBackupPayload(payload, { projectId: "demo", bucketName: "demo.appspot.com" }), { objects: 1, totalBytes: 3 });
+  assert.throws(() => validateStorageBackupPayload({ ...payload, objects: [{ ...payload.objects[0], name: "../secret" }] }));
+  assert.throws(() => validateStorageBackupPayload({ ...payload, objects: [{ ...payload.objects[0], size: 99 }] }));
+  assert.throws(() => validateStorageBackupPayload({ ...payload, objects: [payload.objects[0], payload.objects[0]], objectCount: 2, totalBytes: 6 }));
+});
+
+test("account-deletion worker cannot be triggered by the default npm script", async () => {
+  const fs = await import("node:fs");
+  const packageJson = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  assert.doesNotMatch(packageJson.scripts["process:account-deletions"], /--confirm/);
+  const worker = fs.readFileSync(new URL("../../scripts/process-account-deletions.mjs", import.meta.url), "utf8");
+  const confirmationGuard = worker.indexOf('if (process.env.CONFIRM_ACCOUNT_DELETIONS !== "YES" && !process.argv.includes("--confirm"))');
+  const firebaseInitialization = worker.indexOf("initializeApp(");
+  assert.ok(confirmationGuard >= 0);
+  assert.ok(firebaseInitialization > confirmationGuard, "explicit irreversible confirmation must be checked before Firebase initialization");
+});

@@ -151,3 +151,90 @@ Additional implementation details are in [`SETTINGS-PROFILE-NOTIFICATIONS-2.0.md
 - `npm run typecheck` đã thử nhưng thất bại do môi trường không có `node_modules` (thiếu Next.js, React, Firebase và type definitions); lần cài package trước đó timeout vì không truy cập được npm registry. ESLint, Next production build, Firebase Emulator/Storage integration tests và Vercel deployment vì vậy chưa thể xác nhận trong môi trường này.
 
 **Kết luận:** bản source đã hoàn tất nâng cấp Settings/Profile/Notifications 2.0 và các kiểm tra tĩnh nêu trên. Chưa được xem là production-verified cho tới khi typecheck, lint, build và Firebase Emulator/integration tests chạy thành công trong môi trường có dependencies và credentials.
+
+## 8. Hoàn thiện các nhóm P0, Global Search, VI/EN và UX (09/12/2026)
+
+Phần này là kết quả cập nhật mới nhất và thay thế các ghi chú phạm vi cũ ở các mục trên khi có khác biệt.
+
+### 8.1. Storage security hardening
+
+- Thêm kiểm tra chữ ký byte thực của JPEG/PNG/WebP, đối chiếu MIME với nội dung file, giới hạn dung lượng và quota theo UID.
+- Upload/delete ảnh được chuyển qua `/api/media/upload`; API xác minh Firebase ID token với thu hồi token, trạng thái tài khoản, hồ sơ thành viên và quyền quản trị trước khi thao tác.
+- Đọc ảnh qua `/api/media/sign` hoặc API hồ sơ; kiểm tra quyền xem hồ sơ/bài viết và cấp Google Cloud Storage V4 signed URL có thời hạn 10 phút.
+- Client Storage SDK không còn được dùng để tải trực tiếp; `storage.rules` từ chối mọi read/write phía client. `adminStorageBucket()` được thêm làm điểm truy cập Storage Admin ở máy chủ.
+- Ảnh đại diện/ảnh bìa/bài Forum được resize và re-encode WebP ở trình duyệt khi hỗ trợ, loại metadata EXIF trong luồng re-encode; máy chủ vẫn kiểm tra byte độc lập.
+- Thêm `scripts/harden-storage-migration.mjs`: dry-run là mặc định; áp dụng phải truyền `--confirm`. Script chuyển URL download đã nhận diện thành object path và xóa metadata download token cũ.
+- **Giới hạn/rollout:** cần triển khai API mới trước, backup cả Firestore và Storage, chạy dry-run xem từng cảnh báo, thực hiện migration có chủ đích, sau đó mới triển khai deny-all `storage.rules`. Object path không nằm trong các vùng dữ liệu mà migration nhận diện phải được kiểm tra thủ công. Signed URL đã phát hành còn dùng được đến khi hết hạn tối đa 10 phút.
+
+### 8.2. Automated tests và CI
+
+- Thêm 6 unit tests cho backup key, AES-256-GCM, phát hiện thay đổi ciphertext/sai khóa, chữ ký ảnh, tìm kiếm tiếng Việt, validation backup Storage và xác nhận an toàn cho account deletion worker.
+- Thêm Firestore Rules Emulator tests cho hồ sơ riêng tư, người dùng suspended, thông báo riêng tư, report moderation và ngăn tự cấp Admin/server reaction.
+- Thêm Storage Rules Emulator tests; object được seed khi tắt rules trước khi xác nhận client read/write bị từ chối, tránh test sai do object không tồn tại.
+- GitHub Actions chạy Bun frozen install, TypeScript, ESLint, unit tests, production build và Firestore/Storage Rules Emulator trên Java 21.
+
+### 8.3. Account deletion workflow
+
+- Thành viên gửi yêu cầu có xác nhận cụ thể; Admin xem xét/từ chối; chỉ Super Admin được duyệt.
+- Duyệt chỉ đưa yêu cầu vào hàng đợi. Worker riêng phải chạy thủ công với xác nhận rõ `npm run process:account-deletions -- --confirm`; package script không cài sẵn `--confirm`.
+- Worker kiểm tra yêu cầu/role, phục hồi yêu cầu `processing` cũ hơn 15 phút, thu hồi refresh token và vô hiệu hóa Auth user, xóa dữ liệu/nội dung/media/claims thuộc UID trong phạm vi được hỗ trợ, sau đó ghi receipt UID dạng HMAC.
+- Có unit test ngăn lệnh mặc định kích hoạt thao tác xóa không thể hoàn tác.
+- **Giới hạn:** cần diễn tập staging và đối chiếu chính sách lưu trữ trước production; Auth user và provider/password credentials không nằm trong backup Firestore/Storage. Tài khoản Admin phải được demote trước khi xử lý xóa.
+
+### 8.4. Backup/restore encryption
+
+- Firestore và Storage backup dùng AES-256-GCM, SHA-256 sidecar và yêu cầu `STP_BACKUP_ENCRYPTION_KEY` riêng 32 byte.
+- Có script tạo key, verify, backup và restore; restore mặc định dry-run, Firestore merge không xóa document thiếu trong backup, Storage bỏ qua object đã tồn tại trừ khi người vận hành chủ ý overwrite kèm xác nhận.
+- Storage backup đặt ngưỡng an toàn 10.000 object/100 MB; cần giải pháp bucket export được quản lý khi vượt ngưỡng.
+- **Giới hạn:** backup hiện chỉ bao gồm Firestore documents và Cloud Storage objects; không chứa Firebase Auth users, password hashes, provider credentials, lịch tác vụ, Hosting config hoặc third-party secrets. Bắt buộc thử restore ở project staging riêng.
+
+### 8.5. Global Search
+
+- Tìm kiếm được chuyển qua `/api/search`, xác thực thành viên active/verified, giới hạn 15 truy vấn/phút/UID và trả tối đa 30 kết quả trên News, Opportunities, Tools, Materials, Forum.
+- Index chuẩn hóa dấu tiếng Việt (ví dụ `Điểm rèn luyện` khớp `diem ren luyen`), giới hạn số token/prefix mỗi tài liệu để tránh index bùng nổ.
+- Có `npm run reindex:search` cho dữ liệu cũ; luồng tạo/cập nhật/xuất bản trong ứng dụng tự đồng bộ index.
+- Component hỗ trợ debounce, AbortController, bàn phím/ARIA, điều hướng đúng nội dung; nếu kết quả nằm ngoài trang hiện tại thì tải đúng bản ghi, cuộn và highlight mục tiêu.
+- **Giới hạn:** đây là search token-prefix có giới hạn, không phải full-text search engine; kết quả bị giới hạn tổng và theo nguồn. Sau deploy lần đầu hoặc bulk import phải chạy reindex.
+
+### 8.6. VI/EN
+
+- Bổ sung locale cho workspace và các trang xác thực, Settings/Profile/Notifications, Home, DRL, Forum, News, Opportunities, Tools, Materials, Ranking, Admin, About, Terms/Privacy và Chat.
+- Khách lưu lựa chọn locale/theme ở localStorage; thành viên lưu Preferences trong Firestore. Thông báo like/comment/follow dịch khi hiển thị theo locale.
+- Nội dung do người dùng viết, tin tức và thông báo quản trị không được tự dịch; nội dung này giữ nguyên ngôn ngữ gốc. Một số lỗi API/backend nội bộ có thể còn chuỗi ngôn ngữ gốc.
+
+### 8.7. UX, performance và accessibility (Part 4)
+
+- Chuẩn hóa loading skeleton và error/retry ở các trang nội dung chính, hồ sơ, bookmarks, ranking, Forum và các trang quản trị; notification có skeleton và trạng thái tải thêm.
+- Bổ sung breakpoint nhỏ cho màn hình 480/360 px, co giãn toolbar/forms/cards, bảng có vùng cuộn và tối ưu điều hướng mobile.
+- Tải ảnh theo kích thước hiển thị, lazy-load ảnh nội dung; re-encode ảnh upload thành WebP và giới hạn kích thước trước gửi.
+- Firestore query có giới hạn ở các danh sách chính; Profile activity, notification, comments và Admin view có giới hạn/pagination tương ứng. Ranking/recommendation hiện vẫn dùng tập dữ liệu được giới hạn, không phải tổng hợp toàn bộ lịch sử.
+- Bổ sung focus-visible, skip-link, main landmark, ARIA labels/roles, scroll margin cho search target, hỗ trợ `prefers-contrast: more` và `prefers-reduced-motion`.
+- Giữ animation có kiểm soát cho nút, modal, thẻ và chuyển trang; tôn trọng cài đặt giảm chuyển động.
+
+### 8.8. Kiểm tra mới nhất trong môi trường thực hiện
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `node --test tests/unit/*.test.mjs` | 6/6 passed |
+| `node --check` tất cả `.mjs` trong `scripts/` và `tests/` | Passed |
+| `scripts/audit-source.mjs` | Passed: 80 TypeScript/TSX files parsed, local imports resolved, dependencies declared, config valid |
+| JSON (`package`, `tsconfig`, Firebase configs, indexes) | 6/6 parse hợp lệ |
+| PostCSS parse `globals.css` | Passed |
+| XML parse 3 SVG trong `public/` | Passed |
+| Firestore/Storage Rules delimiter review | Firestore block delimiter sanity passed; Storage Rules dùng `{bucket}` và `{uid}` làm wildcard path nên không thể dùng bộ đếm ngoặc thông thường. Chưa chạy Rules compiler. |
+| `npm run typecheck` | Không hoàn tất: môi trường không có `node_modules`, thiếu Next/React/Firebase typings |
+| `npm run lint` | Không chạy: `eslint` chưa được cài |
+| `npm run build` | Không chạy: `next` chưa được cài |
+| `npm run test:rules` | Không chạy: thiếu `@firebase/rules-unit-testing` và Firebase Emulator CLI |
+| Firebase staging/production, Storage upload thực, Vercel deploy | Chưa thực hiện |
+
+**Bàn giao:** source đã được cập nhật và kiểm tra tĩnh. Không được xem là production-verified cho tới khi CI chạy xanh và có diễn tập Firebase staging, storage migration, backup/restore và account deletion trong môi trường riêng.
+
+
+## 7. Rà soát bổ sung sau kiểm tra sâu (10/12/2026)
+
+- Đã xác nhận Global Search có các điểm gọi `syncSearchIndex` sau khi xuất bản nội dung trong Forum, News, Materials, Tools và Opportunities. Nhận định trước đó rằng không có nơi gọi là không chính xác.
+- Sửa Firestore Rules của `forumReactions`: thành viên chỉ được đọc reaction có `uid` của chính mình; không còn quyền đọc toàn bộ đồ thị lượt thích của thành viên khác. Bổ sung kiểm thử Rules cho trường hợp đọc reaction của mình và của người khác.
+- Sửa API hồ sơ công khai: hồ sơ thuộc tài khoản không còn trạng thái `active` trả về 404, không tiếp tục phát hành signed URL ảnh và dữ liệu hoạt động.
+- Giới hạn multipart request tải ảnh ở mức 4.25 MiB và giới hạn file cover/forum còn 4 MiB để có khoảng trống cho multipart overhead trong môi trường serverless. Đồng bộ giới hạn và thông báo ở UI.
+- Kiểm thử unit hiện chạy trực tiếp: 6/6 đạt. Firebase Rules Emulator chưa chạy vì thiếu Firebase test tooling/emulator. Typecheck/lint/build vẫn chưa chạy do npm install timeout khi truy cập registry.

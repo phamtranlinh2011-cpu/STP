@@ -141,7 +141,7 @@ service cloud.firestore {
 
     function isValidForumPostCreate(data) {
       return data.keys().hasAll(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
-        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'imageUrl'])
+        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'imagePath'])
         && data.authorId is string && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.title is string && data.title.size() >= 6 && data.title.size() <= 120
@@ -149,13 +149,13 @@ service cloud.firestore {
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.status == 'published'
         && data.reactionCount is int && data.reactionCount == 0
-        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && data.imageUrl.matches('^https://.*$')))
+        && (!('imagePath' in data) || (data.imagePath is string && data.imagePath.size() <= 256 && data.imagePath.matches('^forum-images/' + data.authorId + '/[A-Za-z0-9._-]{1,160}$')))
         && data.createdAt == request.time;
     }
 
     function isValidForumPostUpdate(data) {
       return data.keys().hasAll(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
-        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'updatedAt', 'imageUrl'])
+        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'updatedAt', 'imageUrl', 'imagePath'])
         && data.authorId is string && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.title is string && data.title.size() >= 6 && data.title.size() <= 120
@@ -165,6 +165,7 @@ service cloud.firestore {
         && data.reactionCount is int && data.reactionCount >= 0
         && data.createdAt is timestamp
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && data.imageUrl.matches('^https://.*$')))
+        && (!('imagePath' in data) || (data.imagePath is string && data.imagePath.size() <= 256 && data.imagePath.matches('^forum-images/' + data.authorId + '/[A-Za-z0-9._-]{1,160}$')))
         && (!('updatedAt' in data) || data.updatedAt == request.time);
     }
 
@@ -480,7 +481,7 @@ service cloud.firestore {
             && incoming().status == existing().status
             && incoming().reactionCount == existing().reactionCount
             && incoming().createdAt == existing().createdAt
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'imageUrl', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'imageUrl', 'imagePath', 'updatedAt'])
             && incoming().updatedAt == request.time
           )
         );
@@ -667,7 +668,8 @@ service cloud.firestore {
     }
 
     match /forumReactions/{reactionId} {
-      allow get, list: if isVerifiedUser();
+      // Members may inspect only their own reaction documents; never expose the global like graph.
+      allow get, list: if isVerifiedUser() && existing().uid == request.auth.uid;
       // Reaction mutations are routed through the authenticated server endpoint.
       allow create: if false;
       allow update: if false;

@@ -12,7 +12,19 @@
     "admin:bootstrap": "node --env-file=.env.local scripts/bootstrap-admin.mjs",
     "audit:source": "node scripts/audit-source.mjs",
     "backup:firestore": "node --env-file=.env.local scripts/backup-firestore.mjs",
-    "restore:firestore": "node --env-file=.env.local scripts/restore-firestore.mjs"
+    "restore:firestore": "node --env-file=.env.local scripts/restore-firestore.mjs",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "test:rules": "node --test --test-concurrency=1 tests/rules/*.test.mjs",
+    "reindex:search": "node --env-file=.env.local scripts/reindex-search.mjs",
+    "harden:storage:dry": "node --env-file=.env.local scripts/harden-storage-migration.mjs",
+    "harden:storage:apply": "node --env-file=.env.local scripts/harden-storage-migration.mjs --confirm",
+    "process:account-deletions": "node --env-file=.env.local scripts/process-account-deletions.mjs",
+    "verify:backup": "node --env-file=.env.local scripts/verify-backup.mjs",
+    "test": "node --test tests/unit/*.test.mjs",
+    "backup:key": "node scripts/generate-backup-key.mjs",
+    "backup:storage": "node --env-file=.env.local scripts/backup-storage.mjs",
+    "restore:storage": "node --env-file=.env.local scripts/restore-storage.mjs",
+    "verify:storage-backup": "node --env-file=.env.local scripts/verify-storage-backup.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",

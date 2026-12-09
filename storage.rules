@@ -1,45 +1,13 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function signedIn() { return request.auth != null && request.auth.token.email_verified == true && request.auth.token.mustChangePassword != true; }
-    function isAdmin() { return signedIn() && request.auth.token.mustChangePassword != true && (request.auth.token.role == 'admin' || request.auth.token.role == 'super_admin'); }
-    function validImage(maxBytes) {
-      return request.resource != null
-        && request.resource.size <= maxBytes
-        && request.resource.contentType.matches('image/(jpeg|png|webp)');
-    }
-
-    match /avatars/{uid}/{fileName} {
-      allow read: if true;
-      allow create, update: if signedIn() && request.auth.uid == uid && validImage(3 * 1024 * 1024);
-      allow delete: if signedIn() && request.auth.uid == uid;
-    }
-
-    match /profile-covers/{uid}/{fileName} {
-      allow read: if true;
-      allow create, update: if signedIn() && request.auth.uid == uid && validImage(5 * 1024 * 1024);
-      allow delete: if signedIn() && request.auth.uid == uid;
-    }
-
-    match /forum-images/{uid}/{fileName} {
-      allow read: if true;
-      allow create, update: if signedIn() && request.auth.uid == uid && validImage(5 * 1024 * 1024);
-      allow delete: if signedIn() && request.auth.uid == uid;
-    }
-
-    match /news-images/{fileName} {
-      allow read: if true;
-      allow create, update: if isAdmin() && validImage(5 * 1024 * 1024);
-      allow delete: if isAdmin();
-    }
-
-    match /attachments/{uid}/{fileName} {
-      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource != null
-        && request.resource.size < 10 * 1024 * 1024
-        && request.resource.contentType.matches('(application/pdf|image/(jpeg|png|webp)|text/plain)');
-      allow delete: if signedIn() && (request.auth.uid == uid || isAdmin());
-    }
+    // STP member media uses authenticated Next.js routes and short-lived GCS V4 signed URLs.
+    // Firebase Storage Rules cannot consult this project's named Firestore database.
+    match /avatars/{uid}/{fileName} { allow read, write: if false; }
+    match /profile-covers/{uid}/{fileName} { allow read, write: if false; }
+    match /forum-images/{uid}/{fileName} { allow read, write: if false; }
+    match /attachments/{uid}/{fileName} { allow read, write: if false; }
+    match /news-images/{fileName} { allow read, write: if false; }
+    match /{allPaths=**} { allow read, write: if false; }
   }
 }
