@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, ChevronRight, House, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench } from "lucide-react";
+import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, House, Info, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { StpAiChat } from "@/components/chat/stp-ai-chat";
 import { useApp } from "@/components/providers/app-provider";
@@ -18,6 +18,7 @@ const nav = [
   { href: "/opportunities", key: "opportunities" as const, icon: BriefcaseBusiness },
   { href: "/tools", key: "tools" as const, icon: Wrench },
   { href: "/materials", key: "materials" as const, icon: BookOpen },
+  { href: "/about", key: "about" as const, icon: Info },
 ];
 
 const GUEST_OPEN_PATHS = new Set(["/", "/terms", "/privacy"]);
@@ -59,7 +60,6 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         {user && (userRole === "admin" || userRole === "super_admin") && <Link href="/admin" className={`nav-link ${isActive("/admin") ? "active" : ""}`}><ShieldCheck size={18}/>{t("admin")}</Link>}
       </nav>
       <div className="sidebar-bottom">
-        <div className="sidebar-note"><strong style={{color:"var(--ink)"}}>STP Community</strong><br/>Cùng học hỏi, chia sẻ và tiến bộ mỗi ngày.<div style={{marginTop:9}}><Link href="/about" className="text-link">Tìm hiểu về STP <ChevronRight size={12} style={{verticalAlign:"middle"}}/></Link></div></div>
         <div style={{display:"flex",alignItems:"center",gap:10,padding:"17px 8px 0"}}>
           <div className="avatar">{avatarLabel}</div>
           <div style={{minWidth:0,flex:1}}>
