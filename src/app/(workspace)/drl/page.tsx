@@ -1,37 +1,593 @@
 "use client";
 
-import { useState } from "react";
-import { AlertCircle, ArrowDownToLine, CalendarClock, CheckCircle2, Clock3, CloudSync, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from "firebase/firestore";
+import {
+  AlertCircle,
+  CalendarClock,
+  CheckCircle2,
+  Clock3,
+  Edit3,
+  History,
+  LockKeyhole,
+  Plus,
+  Save,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
-import { auth, isFirebaseConfigured } from "@/lib/firebase/client";
+import { useApp } from "@/components/providers/app-provider";
+import { db } from "@/lib/firebase/client";
+import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { formatDate } from "@/lib/utils";
+
+type DrlRecord = {
+  id: string;
+  uid: string;
+  semester: string;
+  score: number;
+  studyScore?: number;
+  disciplineScore?: number;
+  activityScore?: number;
+  citizenScore?: number;
+  leadershipScore?: number;
+  note?: string;
+  syncedAt?: unknown;
+};
+
+const CRITERIA = [
+  { key: "studyScore" as const, label: "1. Ý thức tham gia học tập", max: 20 },
+  { key: "disciplineScore" as const, label: "2. Ý thức chấp hành nội quy, quy chế", max: 25 },
+  { key: "activityScore" as const, label: "3. Hoạt động chính trị, xã hội, văn hóa, thể thao", max: 20 },
+  { key: "citizenScore" as const, label: "4. Ý thức công dân trong quan hệ cộng đồng", max: 25 },
+  { key: "leadershipScore" as const, label: "5. Công tác cán bộ lớp, đoàn thể & thành tích", max: 10 },
+];
+
+function toMillis(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === "object" && ts !== null && "toMillis" in ts && typeof (ts as { toMillis?: unknown }).toMillis === "function") {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  if (ts instanceof Date) return ts.getTime();
+  return 0;
+}
+
+function classifyScore(score: number): string {
+  if (score >= 90) return "Xuất sắc";
+  if (score >= 80) return "Tốt";
+  if (score >= 65) return "Khá";
+  if (score >= 50) return "Trung bình";
+  return "Yếu";
+}
+
+function clampNumber(raw: string, max: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.min(max, Math.round(num * 10) / 10);
+}
 
 export default function DrlPage() {
-  const [busy,setBusy]=useState(false);
-  const [message,setMessage]=useState("");
-  const [messageType,setMessageType]=useState<"error"|"success">("error");
-  async function scan(){
-    if(!auth?.currentUser){setMessage("Bạn cần đăng nhập để sử dụng tính năng đồng bộ DRL.");return;}
-    setBusy(true);setMessage("");
-    try{
-      const token=await auth.currentUser.getIdToken();
-      const response=await fetch("/api/drl/scan",{method:"POST",headers:{Authorization:`Bearer ${token}`}});
-      const data=await response.json();
-      if(!response.ok) throw new Error(data.message || "Không thể đồng bộ DRL.");
-      setMessage(data.message || "Đã gửi yêu cầu đồng bộ.");setMessageType("success");
-    }catch(error){setMessage(error instanceof Error?error.message:"Đã xảy ra lỗi.");setMessageType("error");}
-    finally{setBusy(false);}
+  const { user } = useApp();
+  const [records, setRecords] = useState<DrlRecord[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [openForm, setOpenForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+
+  const [semester, setSemester] = useState("HK1 2026-2027");
+  const [studyScore, setStudyScore] = useState("18");
+  const [disciplineScore, setDisciplineScore] = useState("25");
+  const [activityScore, setActivityScore] = useState("16");
+  const [citizenScore, setCitizenScore] = useState("25");
+  const [leadershipScore, setLeadershipScore] = useState("4");
+  const [note, setNote] = useState("");
+
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
+  const [messageType, setMessageType] = useState<"error" | "success">("success");
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      if (!db || !user || !user.emailVerified) {
+        if (active) {
+          setRecords([]);
+          setLoading(false);
+        }
+        return;
+      }
+      try {
+        const snap = await getDocs(
+          query(collection(db, "drlRecords"), where("uid", "==", user.uid), limit(20)),
+        );
+        const rows = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() } as DrlRecord))
+          .sort((a, b) => toMillis(b.syncedAt) - toMillis(a.syncedAt));
+        if (active) {
+          setRecords(rows);
+          setSelectedId((prev) => (prev && rows.some((r) => r.id === prev) ? prev : rows[0]?.id ?? null));
+        }
+      } catch (err) {
+        if (active) {
+          setMessage("Không thể tải dữ liệu điểm rèn luyện từ Firestore.");
+          setMessageType("error");
+        }
+        if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+          handleFirestoreError(err, OperationType.LIST, "drlRecords");
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  const activeRecord = useMemo(
+    () => records.find((r) => r.id === selectedId) ?? records[0] ?? null,
+    [records, selectedId],
+  );
+
+  const computedTotal = useMemo(() => {
+    const sum =
+      clampNumber(studyScore, 20) +
+      clampNumber(disciplineScore, 25) +
+      clampNumber(activityScore, 20) +
+      clampNumber(citizenScore, 25) +
+      clampNumber(leadershipScore, 10);
+    return Math.min(100, Math.round(sum * 10) / 10);
+  }, [studyScore, disciplineScore, activityScore, citizenScore, leadershipScore]);
+
+  function startNew() {
+    setEditingId(null);
+    setSemester("HK1 2026-2027");
+    setStudyScore("18");
+    setDisciplineScore("25");
+    setActivityScore("16");
+    setCitizenScore("25");
+    setLeadershipScore("4");
+    setNote("");
+    setOpenForm(true);
+    setMessage("");
   }
-  return <>
-    <PageHeading eyebrow="STUDENT INTELLIGENCE" title="Điểm rèn luyện" description="Theo dõi điểm DRL, lịch sử đồng bộ và tiến độ rèn luyện theo học kỳ." action={<button className="btn btn-primary" onClick={scan} disabled={busy || !isFirebaseConfigured}><RefreshCw size={15} className={busy?"spin":""}/>{busy?"Đang kiểm tra...":"Quét / đồng bộ"}</button>}/>
-    <div className="notice" style={{marginBottom:18}}><strong style={{color:"var(--ink)"}}>Tình trạng tích hợp:</strong> STP chưa được cấu hình bộ kết nối chính thức với cổng sinh viên TDTU. Không nhập mật khẩu cổng trường vào website ở giai đoạn này. Cần xác nhận phương thức truy xuất được trường cho phép trước khi bật tự động quét.</div>
-    {message&&<div className={`alert ${messageType==="success"?"success":""}`}>{message}</div>}
-    <div className="grid stats-grid">
-      {[{label:"Điểm DRL hiện tại",value:"—",icon:CheckCircle2,foot:"Chưa có dữ liệu được đồng bộ"},{label:"Học kỳ",value:"—",icon:CalendarClock,foot:"Chờ xác định học kỳ từ nguồn chính thức"},{label:"Lần đồng bộ gần nhất",value:"—",icon:Clock3,foot:"Chưa thực hiện"},{label:"Trạng thái",value:"Chưa kết nối",icon:CloudSync,foot:"Đang chờ cấu hình nguồn dữ liệu"}].map(item=>{const Icon=item.icon;return <div className="card stat-card" key={item.label}><div className="stat-top"><span>{item.label}</span><span className="stat-icon"><Icon size={17}/></span></div><div className="stat-value" style={{fontSize:item.value.length>10?19:27}}>{item.value}</div><div className="stat-foot">{item.foot}</div></div>})}
-    </div>
-    <div className="grid two-col">
-      <section className="card card-pad"><div className="panel-head"><div><h2 className="section-title">Phân tích điểm theo tiêu chí</h2><p className="section-subtitle">Dữ liệu sẽ xuất hiện sau khi kết nối thành công</p></div><span className="badge">Chưa có dữ liệu</span></div><div className="empty-state"><div className="empty-icon"><CloudSync size={23}/></div><strong>Chưa có dữ liệu điểm rèn luyện</strong><span>STP sẽ hiển thị từng nhóm tiêu chí, thang điểm và mức độ hoàn thành tại đây.</span></div></section>
-      <section className="card card-pad"><div className="panel-head"><div><h2 className="section-title">Kết nối an toàn</h2><p className="section-subtitle">Cách STP bảo vệ thông tin của bạn</p></div><ShieldCheck size={20} color="#159b62"/></div><div className="list"><div className="list-row"><div className="list-icon"><LockKeyhole size={18}/></div><div className="list-main"><strong>Không lưu mật khẩu dạng văn bản</strong><p>Thông tin đăng nhập trường không được ghi vào log hay hiển thị công khai.</p></div></div><div className="list-row"><div className="list-icon"><ShieldCheck size={18}/></div><div className="list-main"><strong>Chỉ dùng phương thức được cho phép</strong><p>Ưu tiên API/SSO chính thức; không vượt CAPTCHA hoặc MFA.</p></div></div><div className="list-row"><div className="list-icon"><CalendarClock size={18}/></div><div className="list-main"><strong>Đồng bộ định kỳ</strong><p>Khi bộ kết nối được duyệt, có thể lên lịch đồng bộ tự động.</p></div></div></div></section>
-    </div>
-    <section className="card card-pad" style={{marginTop:18}}><div className="panel-head"><div><h2 className="section-title">Lịch sử đồng bộ</h2><p className="section-subtitle">Lưu vết mỗi lần lấy dữ liệu để có thể đối chiếu</p></div><ArrowDownToLine size={18} color="var(--muted)"/></div><div className="empty-state"><div className="empty-icon"><AlertCircle size={22}/></div><strong>Chưa có lịch sử</strong><span>Khi có bản ghi DRL đầu tiên, lịch sử sẽ hiển thị ở đây.</span></div></section>
-  </>;
+
+  function startEdit(rec: DrlRecord) {
+    setEditingId(rec.id);
+    setSemester(rec.semester);
+    setStudyScore(String(rec.studyScore ?? 0));
+    setDisciplineScore(String(rec.disciplineScore ?? 0));
+    setActivityScore(String(rec.activityScore ?? 0));
+    setCitizenScore(String(rec.citizenScore ?? 0));
+    setLeadershipScore(String(rec.leadershipScore ?? 0));
+    setNote(rec.note ?? "");
+    setOpenForm(true);
+    setMessage("");
+  }
+
+  async function submitRecord(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setMessage("");
+
+    if (!user || !db) {
+      setMessage("Bạn cần đăng nhập để lưu điểm rèn luyện.");
+      setMessageType("error");
+      return;
+    }
+    if (!user.emailVerified) {
+      setMessage("Vui lòng xác minh email trước khi lưu điểm rèn luyện.");
+      setMessageType("error");
+      return;
+    }
+
+    const cleanSemester = semester.trim().slice(0, 32);
+    const cleanNote = note.trim().slice(0, 500);
+    if (cleanSemester.length < 2) {
+      setMessage("Tên học kỳ cần ít nhất 2 ký tự (ví dụ: HK1 2026-2027).");
+      setMessageType("error");
+      return;
+    }
+
+    const s1 = clampNumber(studyScore, 20);
+    const s2 = clampNumber(disciplineScore, 25);
+    const s3 = clampNumber(activityScore, 20);
+    const s4 = clampNumber(citizenScore, 25);
+    const s5 = clampNumber(leadershipScore, 10);
+    const total = Math.min(100, Math.round((s1 + s2 + s3 + s4 + s5) * 10) / 10);
+
+    const payload = {
+      uid: user.uid,
+      semester: cleanSemester,
+      score: total,
+      studyScore: s1,
+      disciplineScore: s2,
+      activityScore: s3,
+      citizenScore: s4,
+      leadershipScore: s5,
+      ...(cleanNote ? { note: cleanNote } : {}),
+      syncedAt: serverTimestamp(),
+    };
+
+    setSaving(true);
+    try {
+      if (editingId) {
+        await updateDoc(doc(db, "drlRecords", editingId), payload);
+        const updated: DrlRecord = {
+          ...payload,
+          id: editingId,
+          syncedAt: new Date(),
+        };
+        setRecords((prev) => [updated, ...prev.filter((r) => r.id !== editingId)]);
+        setSelectedId(editingId);
+        setMessage(`Đã cập nhật điểm DRL cho ${cleanSemester}.`);
+      } else {
+        const ref = await addDoc(collection(db, "drlRecords"), payload);
+        const created: DrlRecord = {
+          ...payload,
+          id: ref.id,
+          syncedAt: new Date(),
+        };
+        setRecords((prev) => [created, ...prev]);
+        setSelectedId(ref.id);
+        setMessage(`Đã lưu bảng điểm DRL cho ${cleanSemester}.`);
+      }
+      setMessageType("success");
+      setOpenForm(false);
+      setEditingId(null);
+    } catch (err) {
+      setMessage("Không thể lưu điểm rèn luyện. Vui lòng thử lại.");
+      setMessageType("error");
+      if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+        handleFirestoreError(err, editingId ? OperationType.UPDATE : OperationType.CREATE, "drlRecords");
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeRecord(rec: DrlRecord) {
+    if (!db || !user) return;
+    setDeletingId(rec.id);
+    setMessage("");
+    try {
+      await deleteDoc(doc(db, "drlRecords", rec.id));
+      const remaining = records.filter((r) => r.id !== rec.id);
+      setRecords(remaining);
+      if (selectedId === rec.id) {
+        setSelectedId(remaining[0]?.id ?? null);
+      }
+      setMessage(`Đã xóa bản ghi ${rec.semester}.`);
+      setMessageType("success");
+    } catch (err) {
+      setMessage("Không thể xóa bản ghi này.");
+      setMessageType("error");
+      if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+        handleFirestoreError(err, OperationType.DELETE, `drlRecords/${rec.id}`);
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  return (
+    <>
+      <PageHeading
+        eyebrow="STUDENT INTELLIGENCE"
+        title="Điểm rèn luyện"
+        description="Theo dõi, tự tính và lưu trữ bảng điểm rèn luyện theo từng học kỳ và từng nhóm tiêu chí."
+        action={
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => (openForm ? setOpenForm(false) : startNew())}
+          >
+            <Plus size={15} />
+            {openForm ? "Đóng biểu mẫu" : "Cập nhật điểm DRL"}
+          </button>
+        }
+      />
+
+      {message && <div className={`alert ${messageType === "success" ? "success" : ""}`}>{message}</div>}
+
+      {openForm && (
+        <section className="card card-pad" style={{ marginBottom: 18 }}>
+          <div className="panel-head">
+            <div>
+              <h2 className="section-title">{editingId ? "Chỉnh sửa điểm DRL" : "Nhập điểm rèn luyện học kỳ"}</h2>
+              <p className="section-subtitle">
+                Tổng điểm dự kiến: <strong>{computedTotal} / 100</strong> ({classifyScore(computedTotal)})
+              </p>
+            </div>
+            <span className="badge badge-blue">Lưu riêng cho tài khoản của bạn</span>
+          </div>
+
+          <form onSubmit={submitRecord}>
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="drl-semester">Học kỳ</label>
+                <input
+                  id="drl-semester"
+                  required
+                  minLength={2}
+                  maxLength={32}
+                  value={semester}
+                  onChange={(e) => setSemester(e.target.value)}
+                  placeholder="Ví dụ: HK1 2026-2027"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="drl-note">Ghi chú (tùy chọn)</label>
+                <input
+                  id="drl-note"
+                  maxLength={500}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Ví dụ: Đã đối chiếu cổng sinh viên"
+                />
+              </div>
+            </div>
+
+            <div className="grid three-col" style={{ marginBottom: 14 }}>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="drl-c1">1. Học tập (tối đa 20)</label>
+                <input id="drl-c1" type="number" min={0} max={20} step="0.5" value={studyScore} onChange={(e) => setStudyScore(e.target.value)} />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="drl-c2">2. Nội quy (tối đa 25)</label>
+                <input id="drl-c2" type="number" min={0} max={25} step="0.5" value={disciplineScore} onChange={(e) => setDisciplineScore(e.target.value)} />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="drl-c3">3. Hoạt động (tối đa 20)</label>
+                <input id="drl-c3" type="number" min={0} max={20} step="0.5" value={activityScore} onChange={(e) => setActivityScore(e.target.value)} />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="drl-c4">4. Cộng đồng (tối đa 25)</label>
+                <input id="drl-c4" type="number" min={0} max={25} step="0.5" value={citizenScore} onChange={(e) => setCitizenScore(e.target.value)} />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="drl-c5">5. Cán bộ / Đoàn (tối đa 10)</label>
+                <input id="drl-c5" type="number" min={0} max={10} step="0.5" value={leadershipScore} onChange={(e) => setLeadershipScore(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="toolbar">
+              <button className="btn btn-primary" type="submit" disabled={saving}>
+                <Save size={14} />
+                {saving ? "Đang lưu..." : editingId ? "Lưu thay đổi" : "Lưu bảng điểm"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => {
+                  setOpenForm(false);
+                  setEditingId(null);
+                }}
+              >
+                Hủy
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      <div className="grid stats-grid">
+        {[
+          {
+            label: "Điểm DRL hiện tại",
+            value: activeRecord ? `${activeRecord.score} / 100` : "—",
+            icon: CheckCircle2,
+            foot: activeRecord ? `Xếp loại: ${classifyScore(activeRecord.score)}` : "Bấm Cập nhật điểm DRL để thêm",
+          },
+          {
+            label: "Học kỳ đang xem",
+            value: activeRecord ? activeRecord.semester : "—",
+            icon: CalendarClock,
+            foot: records.length > 0 ? `${records.length} học kỳ đã lưu` : "Chưa có học kỳ nào",
+          },
+          {
+            label: "Cập nhật gần nhất",
+            value: activeRecord ? formatDate(activeRecord.syncedAt) : "—",
+            icon: Clock3,
+            foot: activeRecord ? "Lưu trên tài khoản STP" : "Chưa thực hiện",
+          },
+          {
+            label: "Chế độ theo dõi",
+            value: activeRecord ? "Đã lưu" : "Thủ công",
+            icon: ShieldCheck,
+            foot: "Tự nhập & đối chiếu an toàn",
+          },
+        ].map((item) => {
+          const Icon = item.icon;
+          return (
+            <div className="card stat-card" key={item.label}>
+              <div className="stat-top">
+                <span>{item.label}</span>
+                <span className="stat-icon">
+                  <Icon size={17} />
+                </span>
+              </div>
+              <div className="stat-value" style={{ fontSize: item.value.length > 10 ? 19 : 27 }}>
+                {item.value}
+              </div>
+              <div className="stat-foot">{item.foot}</div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="grid two-col">
+        <section className="card card-pad">
+          <div className="panel-head">
+            <div>
+              <h2 className="section-title">Phân tích điểm theo tiêu chí</h2>
+              <p className="section-subtitle">
+                {activeRecord ? `Chi tiết ${activeRecord.semester}` : "Cập nhật bảng điểm để xem phân bổ theo 5 tiêu chí"}
+              </p>
+            </div>
+            <span className={`badge ${activeRecord ? "badge-green" : ""}`}>
+              {activeRecord ? classifyScore(activeRecord.score) : "Chưa có dữ liệu"}
+            </span>
+          </div>
+
+          {loading ? (
+            <p className="muted">Đang tải dữ liệu...</p>
+          ) : !activeRecord ? (
+            <div className="empty-state">
+              <div className="empty-icon">
+                <CalendarClock size={23} />
+              </div>
+              <strong>Chưa có dữ liệu điểm rèn luyện</strong>
+              <span>Nhấn nút “Cập nhật điểm DRL” ở góc trên để lưu bảng điểm học kỳ của bạn.</span>
+            </div>
+          ) : (
+            <div className="grid" style={{ gap: 14 }}>
+              {CRITERIA.map((c) => {
+                const val = Number(activeRecord[c.key] ?? 0);
+                const pct = Math.max(0, Math.min(100, (val / c.max) * 100));
+                return (
+                  <div key={c.key}>
+                    <div className="toolbar" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                      <span style={{ fontWeight: 600, fontSize: 13 }}>{c.label}</span>
+                      <span className="badge badge-blue">{val} / {c.max}</span>
+                    </div>
+                    <div className="progress">
+                      <span style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+              {activeRecord.note && (
+                <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+                  Ghi chú: {activeRecord.note}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section className="card card-pad">
+          <div className="panel-head">
+            <div>
+              <h2 className="section-title">Kết nối an toàn</h2>
+              <p className="section-subtitle">Cách STP bảo vệ tài khoản sinh viên của bạn</p>
+            </div>
+            <ShieldCheck size={20} color="#159b62" />
+          </div>
+          <div className="list">
+            <div className="list-row">
+              <div className="list-icon">
+                <LockKeyhole size={18} />
+              </div>
+              <div className="list-main">
+                <strong>Không yêu cầu mật khẩu cổng trường</strong>
+                <p>STP không nhận hay lưu mật khẩu cổng sinh viên TDTU để đảm bảo an toàn tuyệt đối cho tài khoản học vụ.</p>
+              </div>
+            </div>
+            <div className="list-row">
+              <div className="list-icon">
+                <ShieldCheck size={18} />
+              </div>
+              <div className="list-main">
+                <strong>Chỉ kết nối qua API/SSO chính thức</strong>
+                <p>Đồng bộ tự động với cổng TDTU chỉ được bật khi có phương thức truy xuất chính thức được nhà trường cho phép.</p>
+              </div>
+            </div>
+            <div className="list-row">
+              <div className="list-icon">
+                <CalendarClock size={18} />
+              </div>
+              <div className="list-main">
+                <strong>Lưu trữ riêng tư từng học kỳ</strong>
+                <p>Dữ liệu bạn tự nhập được lưu bảo mật theo tài khoản riêng để tiện đối chiếu qua các kỳ học.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section className="card card-pad" style={{ marginTop: 18 }}>
+        <div className="panel-head">
+          <div>
+            <h2 className="section-title">Lịch sử điểm rèn luyện theo học kỳ</h2>
+            <p className="section-subtitle">Chọn một học kỳ để xem chi tiết hoặc chỉnh sửa</p>
+          </div>
+          <History size={18} color="var(--muted)" />
+        </div>
+
+        {records.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-icon">
+              <AlertCircle size={22} />
+            </div>
+            <strong>Chưa có bản ghi học kỳ</strong>
+            <span>Khi bạn lưu bảng điểm đầu tiên, danh sách các học kỳ sẽ hiển thị tại đây.</span>
+          </div>
+        ) : (
+          <div className="list">
+            {records.map((rec) => (
+              <div className="list-row" key={rec.id}>
+                <div className="list-icon">
+                  <CheckCircle2 size={18} />
+                </div>
+                <div className="list-main">
+                  <div className="toolbar" style={{ justifyContent: "space-between", gap: 8 }}>
+                    <strong>{rec.semester}</strong>
+                    <span className="badge badge-blue">
+                      {rec.score} / 100 · {classifyScore(rec.score)}
+                    </span>
+                  </div>
+                  <p>
+                    Cập nhật {formatDate(rec.syncedAt)}
+                    {rec.note ? ` · ${rec.note}` : ""}
+                  </p>
+                  <div className="toolbar" style={{ marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className={`btn ${activeRecord?.id === rec.id ? "btn-primary" : "btn-outline"}`}
+                      style={{ minHeight: 28, padding: "0 10px", fontSize: 11 }}
+                      onClick={() => setSelectedId(rec.id)}
+                    >
+                      {activeRecord?.id === rec.id ? "Đang xem" : "Xem chi tiết"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      style={{ minHeight: 28, padding: "0 10px", fontSize: 11 }}
+                      onClick={() => startEdit(rec)}
+                    >
+                      <Edit3 size={12} />
+                      Sửa
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      style={{ minHeight: 28, padding: "0 10px", fontSize: 11 }}
+                      disabled={deletingId === rec.id}
+                      onClick={() => void removeRecord(rec)}
+                    >
+                      <Trash2 size={12} />
+                      {deletingId === rec.id ? "Đang xóa..." : "Xóa"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </>
+  );
 }

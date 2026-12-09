@@ -236,6 +236,25 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt == request.time);
     }
 
+    function isValidDrlScore(val, maxVal) {
+      return (val is int || val is float) && val >= 0 && val <= maxVal;
+    }
+
+    function isValidDrlRecord(data) {
+      return data.keys().hasAll(['uid', 'semester', 'score', 'syncedAt'])
+        && data.keys().hasOnly(['uid', 'semester', 'score', 'studyScore', 'disciplineScore', 'activityScore', 'citizenScore', 'leadershipScore', 'note', 'syncedAt'])
+        && data.uid is string && isValidId(data.uid)
+        && data.semester is string && data.semester.size() >= 2 && data.semester.size() <= 32
+        && isValidDrlScore(data.score, 100)
+        && (!('studyScore' in data) || isValidDrlScore(data.studyScore, 20))
+        && (!('disciplineScore' in data) || isValidDrlScore(data.disciplineScore, 25))
+        && (!('activityScore' in data) || isValidDrlScore(data.activityScore, 20))
+        && (!('citizenScore' in data) || isValidDrlScore(data.citizenScore, 25))
+        && (!('leadershipScore' in data) || isValidDrlScore(data.leadershipScore, 10))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.syncedAt == request.time;
+    }
+
     function isValidNotificationCreate(data) {
       return data.keys().hasAll(['uid', 'title', 'body', 'isRead', 'createdAt'])
         && data.keys().hasOnly(['uid', 'title', 'body', 'isRead', 'createdAt'])
@@ -537,7 +556,22 @@ service cloud.firestore {
     match /drlRecords/{recordId} {
       allow get: if isValidId(recordId) && ((isVerifiedUser() && existing().uid == request.auth.uid) || isAdmin());
       allow list: if (isVerifiedUser() && existing().uid == request.auth.uid) || isAdmin();
-      allow write: if false;
+      allow create: if isValidId(recordId)
+        && isVerifiedUser()
+        && isValidDrlRecord(incoming())
+        && incoming().uid == request.auth.uid;
+      allow update: if isValidId(recordId)
+        && isVerifiedUser()
+        && isValidDrlRecord(incoming())
+        && (
+          isAdmin() ||
+          (
+            existing().uid == request.auth.uid
+            && incoming().uid == existing().uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['semester', 'score', 'studyScore', 'disciplineScore', 'activityScore', 'citizenScore', 'leadershipScore', 'note', 'syncedAt'])
+          )
+        );
+      allow delete: if isValidId(recordId) && (isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid));
     }
 
     match /drlScans/{scanId} {

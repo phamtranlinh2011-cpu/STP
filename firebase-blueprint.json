@@ -214,8 +214,14 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
-        "semester": { "type": "string", "maxLength": 32 },
+        "semester": { "type": "string", "minLength": 2, "maxLength": 32 },
         "score": { "type": "number" },
+        "studyScore": { "type": "number" },
+        "disciplineScore": { "type": "number" },
+        "activityScore": { "type": "number" },
+        "citizenScore": { "type": "number" },
+        "leadershipScore": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "semester", "score", "syncedAt"]
