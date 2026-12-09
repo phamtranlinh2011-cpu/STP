@@ -69,9 +69,19 @@ for (const packageName of importedPackages) {
   if (!declaredPackages[packageName]) problems.push(`package.json: imported dependency is not declared: ${packageName}`);
 }
 
-for (const file of ["tsconfig.json", "firebase.json", "firestore.indexes.json"]) {
-  try { JSON.parse(fs.readFileSync(path.join(root, file), "utf8")); }
+const parsedConfigs = {};
+for (const file of ["tsconfig.json", "firebase.json", "firestore.indexes.json", "firebase-applet-config.json"]) {
+  try { parsedConfigs[file] = JSON.parse(fs.readFileSync(path.join(root, file), "utf8")); }
   catch (error) { problems.push(`${file}: invalid JSON (${error.message})`); }
+}
+if (parsedConfigs["firebase.json"] && parsedConfigs["firebase-applet-config.json"]) {
+  const firestoreEntries = Array.isArray(parsedConfigs["firebase.json"].firestore)
+    ? parsedConfigs["firebase.json"].firestore
+    : [parsedConfigs["firebase.json"].firestore];
+  const expectedDatabase = parsedConfigs["firebase-applet-config.json"].firestoreDatabaseId;
+  if (expectedDatabase && !firestoreEntries.some(entry => entry?.database === expectedDatabase)) {
+    problems.push(`firebase.json: Firestore Rules/indexes do not target the app database ${expectedDatabase}`);
+  }
 }
 
 for (const required of [

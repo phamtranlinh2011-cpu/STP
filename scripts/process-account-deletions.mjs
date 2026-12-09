@@ -76,8 +76,13 @@ async function removeMemberReactions(uid) {
     const snapshot = await db.collection("forumReactions").where("uid", "==", uid).orderBy(FieldPath.documentId()).limit(100).get();
     if (snapshot.empty) break;
     const reactions = snapshot.docs;
-    await db.runTransaction(async transaction => {
-      const postIds = [...new Set(reactions.map(item => String(item.get("postId") || "")).filter(Boolean))];
+    const removedInTransaction = await db.runTransaction(async transaction => {
+      // Re-read each reaction inside the transaction. If another deletion worker
+      // already removed one, it must not decrement post/owner counters twice.
+      const freshReactions = await Promise.all(reactions.map(reaction => transaction.get(reaction.ref)));
+      const activeReactions = reactions.filter((_, index) => freshReactions[index].exists);
+      if (activeReactions.length === 0) return 0;
+      const postIds = [...new Set(activeReactions.map(item => String(item.get("postId") || "")).filter(Boolean))];
       const postRefs = postIds.map(id => db.collection("forumPosts").doc(id));
       const posts = await Promise.all(postRefs.map(reference => transaction.get(reference)));
       const postById = new Map(posts.map(post => [post.id, post]));
@@ -87,7 +92,7 @@ async function removeMemberReactions(uid) {
       const ownerById = new Map(owners.map(owner => [owner.id, owner]));
       const postCounts = new Map();
       const ownerCounts = new Map();
-      for (const reaction of reactions) {
+      for (const reaction of activeReactions) {
         const postId = String(reaction.get("postId") || "");
         const post = postById.get(postId);
         if (!post?.exists || String(post.get("authorId") || "") === uid) continue;
@@ -103,12 +108,46 @@ async function removeMemberReactions(uid) {
         const owner = ownerById.get(ownerId);
         if (owner?.exists) transaction.update(owner.ref, { receivedLikesCount: Math.max(0, Number(owner.get("receivedLikesCount") || 0) - count), updatedAt: FieldValue.serverTimestamp() });
       }
-      for (const reaction of reactions) transaction.delete(reaction.ref);
+      for (const reaction of activeReactions) transaction.delete(reaction.ref);
+      return activeReactions.length;
     });
-    removed += reactions.length;
+    removed += removedInTransaction;
     if (snapshot.size < 100) break;
   }
   return removed;
+}
+
+async function deleteAuthoredComments(uid) {
+  let deleted = 0;
+  while (true) {
+    const snapshot = await db.collection("forumComments").where("authorId", "==", uid).orderBy(FieldPath.documentId()).limit(200).get();
+    if (snapshot.empty) break;
+    for (const comment of snapshot.docs) await deleteQuery("reports", "targetId", comment.id);
+    const batch = db.batch();
+    for (const comment of snapshot.docs) batch.delete(comment.ref);
+    await batch.commit();
+    deleted += snapshot.size;
+    if (snapshot.size < 200) break;
+  }
+  return deleted;
+}
+
+async function deleteAuthoredMaterials(uid) {
+  let deleted = 0;
+  while (true) {
+    const snapshot = await db.collection("materials").where("authorId", "==", uid).orderBy(FieldPath.documentId()).limit(200).get();
+    if (snapshot.empty) break;
+    for (const material of snapshot.docs) {
+      await deleteQuery("reports", "targetId", material.id);
+      await deleteQueryByFields("bookmarks", [["itemId", material.id], ["itemType", "material"]]);
+    }
+    const batch = db.batch();
+    for (const material of snapshot.docs) batch.delete(material.ref);
+    await batch.commit();
+    deleted += snapshot.size;
+    if (snapshot.size < 200) break;
+  }
+  return deleted;
 }
 
 async function deleteAccount(requestDocument) {
@@ -163,9 +202,11 @@ async function deleteAccount(requestDocument) {
     // while keeping other authors' reaction counters consistent.
     const targetReports = await deleteQuery("reports", "targetId", uid);
     const removedReactions = await removeMemberReactions(uid);
-    const counts = { profileReports: targetReports, forumReactions: removedReactions };
+    const removedComments = await deleteAuthoredComments(uid);
+    const removedMaterials = await deleteAuthoredMaterials(uid);
+    const counts = { profileReports: targetReports, forumReactions: removedReactions, authoredComments: removedComments, authoredMaterials: removedMaterials };
     for (const [collectionName, field, value] of [
-      ["forumPosts", "authorId", uid], ["forumComments", "authorId", uid], ["materials", "authorId", uid],
+      ["forumPosts", "authorId", uid],
       ["notifications", "uid", uid], ["reports", "reporterId", uid],
       ["follows", "followerUid", uid], ["follows", "followingUid", uid],
       ["userBlocks", "blockerUid", uid], ["userBlocks", "blockedUid", uid],

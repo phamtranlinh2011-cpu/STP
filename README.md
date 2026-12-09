@@ -16,7 +16,7 @@ STP is an independent student-community web application built with Next.js 16, R
 2. Configure the Firebase Web App values in `NEXT_PUBLIC_FIREBASE_*`.
 3. Put the Firebase Admin service account JSON on one line in `FIREBASE_SERVICE_ACCOUNT_JSON`.
 4. Set a stable random `IDENTIFIER_HASH_SECRET` of at least 32 characters.
-5. Set `GEMINI_API_KEY` and `GEMINI_MODEL=gemini-3.5-flash` in the server environment to enable the server-side AI assistant. Keep the key server-only; never use a `NEXT_PUBLIC_` prefix.
+5. Set `GEMINI_API_KEY` and `GEMINI_MODEL` in the server environment to enable the server-side AI assistant. Keep the key server-only; never use a `NEXT_PUBLIC_` prefix. Check Google model lifecycle before pinning a model ID.
 
 ```bash
 bun install --frozen-lockfile
@@ -41,12 +41,12 @@ Open http://localhost:3000. npm can also be used, but generate and commit a `pac
 
 1. Create a Firebase project and enable Email/Password Authentication, Firestore and Storage.
 2. Configure the Firebase Web App and Admin service account in `.env.local`.
-3. Deploy Firestore Rules, indexes and Storage Rules:
+3. The app uses the named Firestore database configured in `firebase-applet-config.json`. `firebase.json` explicitly targets that same database for Rules and indexes. If you change `NEXT_PUBLIC_FIREBASE_DATABASE_ID`, update the `database` value in `firebase.json` too. Deploy the configured Firestore Rules, indexes and Storage Rules:
 
 ```bash
 firebase login
 firebase use --add
-firebase deploy --only firestore:rules,firestore:indexes,storage
+firebase deploy --only firestore,storage
 ```
 
 4. Add the Vercel production domain to Firebase Authentication's authorized domains.

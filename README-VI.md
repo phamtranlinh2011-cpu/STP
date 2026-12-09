@@ -14,7 +14,7 @@ Website cộng đồng sinh viên xây dựng bằng Next.js 16, React, TypeScri
 2. Điền Firebase Web App config vào các biến `NEXT_PUBLIC_FIREBASE_*`.
 3. Điền Firebase Admin service account JSON một dòng vào `FIREBASE_SERVICE_ACCOUNT_JSON`.
 4. Tạo `IDENTIFIER_HASH_SECRET` ngẫu nhiên tối thiểu 32 ký tự; giữ nguyên giá trị này lâu dài.
-5. Cấu hình `GEMINI_API_KEY` và `GEMINI_MODEL=gemini-3.5-flash` trong môi trường máy chủ để bật Trợ lý AI. Không dùng tiền tố `NEXT_PUBLIC_` cho khóa bí mật.
+5. Cấu hình `GEMINI_API_KEY` và `GEMINI_MODEL` trong môi trường máy chủ để bật Trợ lý AI. Không dùng tiền tố `NEXT_PUBLIC_` cho khóa bí mật; kiểm tra vòng đời model của Google trước khi cố định mã model.
 6. Cài và chạy:
 
 ```bash
@@ -41,13 +41,13 @@ Mở `http://localhost:3000`.
 ## 4. Cấu hình Firebase và deploy
 
 1. Tạo Firebase project, bật Email/Password Authentication, Firestore và Storage.
-2. Kiểm tra project/database ID trong `.env.local` và `firebase-applet-config.json`.
+2. Kiểm tra project/database ID trong `.env.local` và `firebase-applet-config.json`. Source hiện dùng Firestore named database; `firebase.json` phải có đúng `database` ID đó. Nếu đổi `NEXT_PUBLIC_FIREBASE_DATABASE_ID`, hãy đổi đồng thời `firebase.json`.
 3. Deploy Rules và index:
 
 ```bash
 firebase login
 firebase use --add
-firebase deploy --only firestore:rules,firestore:indexes,storage
+firebase deploy --only firestore,storage
 ```
 
 4. Thêm domain Vercel vào Firebase Authentication → Authorized domains.

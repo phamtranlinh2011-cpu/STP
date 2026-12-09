@@ -13,7 +13,8 @@
 
 - [ ] Firebase Authentication Email/Password is enabled.
 - [ ] Firestore and Storage are provisioned for the intended project/database.
-- [ ] Firestore Rules, indexes and Storage Rules are deployed.
+- [ ] The `database` entry in `firebase.json` matches `firebase-applet-config.json` and `NEXT_PUBLIC_FIREBASE_DATABASE_ID`.
+- [ ] Firestore Rules and indexes are deployed to that exact named database; Storage Rules are deployed to the configured bucket.
 - [ ] `FIREBASE_SERVICE_ACCOUNT_JSON` is set only in server-side environments.
 - [ ] `IDENTIFIER_HASH_SECRET` is a stable random secret of at least 32 characters.
 - [ ] `GEMINI_API_KEY` is set server-side if the AI assistant is enabled.

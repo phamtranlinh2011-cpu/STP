@@ -66,3 +66,12 @@ test("account-deletion worker cannot be triggered by the default npm script", as
   assert.ok(confirmationGuard >= 0);
   assert.ok(firebaseInitialization > confirmationGuard, "explicit irreversible confirmation must be checked before Firebase initialization");
 });
+
+
+test("Firebase CLI deploy targets the same named Firestore database used by the app", async () => {
+  const fs = await import("node:fs");
+  const firebaseConfig = JSON.parse(fs.readFileSync(new URL("../../firebase.json", import.meta.url), "utf8"));
+  const appletConfig = JSON.parse(fs.readFileSync(new URL("../../firebase-applet-config.json", import.meta.url), "utf8"));
+  const configured = Array.isArray(firebaseConfig.firestore) ? firebaseConfig.firestore : [firebaseConfig.firestore];
+  assert.ok(configured.some(entry => entry?.database === appletConfig.firestoreDatabaseId), "firebase.json must target the application's Firestore database for Rules and indexes");
+});

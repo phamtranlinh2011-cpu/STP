@@ -1,33 +1,78 @@
-# STP — Báo cáo rà soát tiếp theo
+# STP — Full Source Audit (10/12/2026)
 
-Ngày: 10/12/2026  
-Nguồn: `STP-Production-Hardening-Search-UX-2026-12-09.zip` trong Thư viện.
+## Scope and source
 
-## Các lỗi tìm thấy và đã sửa trong bản bàn giao này
+- Audited archive: `STP-Full-Audited-2026-12-10.zip` from the conversation Library.
+- Extracted and inspected the project source, Firebase configuration, security rules, API routes, admin bootstrap, account-deletion worker, backup/restore scripts, search, package scripts and documentation.
+- No production Firebase project was contacted and no GitHub/Vercel deployment was performed.
 
-1. **Lộ dữ liệu reaction:** `firestore.rules` trước đó cho phép mọi thành viên đã xác minh đọc toàn bộ `forumReactions`. Đã giới hạn `get/list` theo `existing().uid == request.auth.uid`. Đã thêm test hồi quy đọc reaction của mình thành công và đọc reaction người khác thất bại.
-2. **Hồ sơ tài khoản bị đình chỉ:** API `GET /api/profile/[id]` trước đó xác minh trạng thái người xem nhưng chưa kiểm tra trạng thái tài khoản chủ hồ sơ. Đã yêu cầu tài khoản chủ hồ sơ tồn tại và `status === "active"` trước khi trả hoạt động và signed media URLs.
-3. **Request tải ảnh lớn:** API media upload trước đó đọc `request.formData()` trước khi kiểm tra kích thước file. Đã thêm kiểm tra `Content-Length` trước khi parse multipart, giới hạn toàn request 4.25 MiB, giới hạn cover/forum 4 MiB và đồng bộ thông báo UI. Avatar giữ 3 MiB.
-4. **Đính chính Global Search:** đã kiểm tra trực tiếp call sites; `syncSearchIndex` hiện được gọi trong Forum, News, Materials, Tools và Opportunities. Nhận định trước đó rằng không có nơi gọi index là sai.
+## Confirmed issues found and corrected in this audit
 
-## Kiểm tra đã chạy
+### 1. Critical Firebase deployment-target mismatch — fixed
 
-| Kiểm tra | Kết quả |
+The application client and Admin SDK use the named Firestore database `ai-studio-stp-720acbf5-9ae6-4904-9aa1-e53ec2dddd0a` (from `firebase-applet-config.json`), but the original `firebase.json` used the single-object Firestore config, which targets the default database. As a result, deploying the repository's Rules and indexes could target `(default)` rather than the database actually used by STP.
+
+Changes:
+- Changed `firebase.json` to the Firebase CLI multi-database array format.
+- Bound `firestore.rules` and `firestore.indexes.json` to the exact named database used by the app.
+- Updated English/Vietnamese deployment instructions to deploy `firestore,storage` and explicitly keep the runtime database ID, applet config and Firebase CLI target in sync.
+- Added an automated unit test and source-audit check to detect this mismatch in future changes.
+
+### 2. Account-deletion cleanup gaps — fixed
+
+- The worker previously removed member-authored comments and materials without consistently cleaning reports that referred to those records.
+- It also left bookmarks pointing at materials deleted with the member account.
+- The worker now removes reports targeting authored comments/materials and bookmarks targeting authored materials before deleting those records.
+- Reaction removal now re-reads each reaction document inside the same Firestore transaction before decrementing counters. This prevents a concurrently running/retried worker from decrementing post and member like counts twice for a reaction that another worker already removed.
+
+The worker remains an irreversible operation and must only be exercised on staging until a complete deletion drill has been verified.
+
+### 3. First Super Admin setup discoverability — fixed
+
+Added the optional `ADMIN_EMAIL`, `ADMIN_USERNAME` and one-time `ADMIN_PASSWORD` entries to `.env.example`, with a warning to remove the temporary password after bootstrap. No actual credentials were added.
+
+### 4. Generated build cache in the archive — fixed
+
+Removed `tsconfig.tsbuildinfo` from the release source archive. It is generated compiler state, not source code.
+
+## Checks performed in this environment
+
+| Check | Result |
 |---|---|
-| Giải nén ZIP gốc | PASS |
-| Unit tests `node --test tests/unit/*.test.mjs` | 6/6 PASS |
-| TypeScript/TSX parser (TypeScript compiler API có sẵn toàn cục) | 80 tệp, 0 lỗi cú pháp |
-| `node --check` toàn bộ scripts `.mjs` | PASS |
-| JSON cấu hình | PASS |
-| Kiểm tra ZIP đầu ra | PASS |
+| ZIP extraction and archive integrity | PASS |
+| Unit tests (`npm test`) | 7/7 PASS |
+| TypeScript/TSX syntax parse using the installed TypeScript compiler API | 80 files, 0 parse errors |
+| Relative and `@/` import path existence audit | 0 missing imports |
+| `node --check` for repository `.mjs` scripts and test scripts | PASS |
+| JSON parse (`package.json`, `firebase.json`, applet config, Firestore indexes, tsconfig and other JSON files) | PASS |
+| Firebase CLI target vs app Firestore database ID | PASS |
+| Release archive scan for `.env.local`, service-account/private-key files, `node_modules`, `.next` and `tsconfig.tsbuildinfo` | PASS — not included |
 
-## Chưa thể xác nhận
+## Checks that could not be completed
 
-- `npm install` bị timeout khi truy cập npm registry.
-- `tsc --noEmit` không thể hoàn tất do thiếu Next.js, React, Firebase, Firebase Admin và các typings; các lỗi JSX/type kéo theo không thể phân loại chính xác khi thiếu dependencies.
-- ESLint, Next production build và Firebase Emulator Rules tests chưa chạy.
-- Không có Firebase credentials để kiểm tra Auth/Firestore/Storage thực tế; không deploy GitHub/Vercel.
+The archive has no `node_modules`, and Firebase CLI is not installed in this environment. Network access to npm was unavailable in the previous installation attempt. Therefore these results are **not** available:
 
-## Kết luận
+- Full `tsc --noEmit` typecheck with Next.js, React and Firebase types.
+- ESLint.
+- Next.js production build.
+- Firestore and Storage Emulator Rules tests.
+- Firebase Admin integration tests (register/login, account state, signed media, reactions, notifications, admin bootstrap, deletion, backup/restore).
+- Browser/device testing and deployment verification on Vercel.
 
-Đã sửa các lỗi cụ thể nêu trên và chạy lại các kiểm tra cục bộ có thể thực hiện. Đây là bản source đã audit tĩnh, **chưa được chứng nhận production-ready** cho tới khi CI chạy xanh và Firebase Rules/API được kiểm tra trên staging.
+The direct `tsc --noEmit` attempt fails because the project dependencies/types are absent; its resulting JSX/module errors are not evidence of source-level type errors. Install the lockfile dependencies in Node.js 22/Bun environment and rerun the CI commands before release.
+
+## Remaining known limitations / watch items
+
+- The current code still defaults to `GEMINI_MODEL=gemini-3.5-flash` to preserve the requested setting. Check Google's current Gemini API model lifecycle before future upgrades; model availability/routing can change independently of this repository.
+- Global Search is bounded to recent indexed records and depends on the index-sync API/reindex command.
+- DRL scan remains HTTP 501 until an authorized TDTU integration is available.
+- Notifications are in-app; outbound email and scheduled DRL reminders are not implemented as live services.
+- Backup/restore must be tested on a separate staging project. Firestore restore is merge-based and does not remove documents absent from the backup.
+- Account-deletion processing is irreversible; test only with disposable staging users and data.
+- No public production deployment or Firebase configuration change was made by this audit.
+
+## Release decision
+
+**Source static audit: PASS with corrections applied. Production acceptance: NOT YET VERIFIED.**
+
+Before production, install dependencies with the lockfile, run typecheck/lint/build, run Firebase Emulator Rules tests, verify the named database target in Firebase Console/CLI, and perform staging drills for media, Admin bootstrap, deletion and backup restore.
