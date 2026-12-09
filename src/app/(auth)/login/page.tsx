@@ -83,8 +83,21 @@ export default function LoginPage() {
       const credential = await signInWithPopup(auth, googleProvider);
       const tokenResult = await credential.user.getIdTokenResult(true);
       router.push(tokenResult.claims.mustChangePassword === true ? "/settings?forcePasswordChange=1" : "/");
-    } catch {
-      setError("Không thể đăng nhập bằng Google. Hãy thử lại hoặc kiểm tra cửa sổ bật lên.");
+    } catch (caught) {
+      const code =
+        typeof caught === "object" && caught && "code" in caught
+          ? String((caught as { code?: unknown }).code)
+          : "";
+      if (code === "auth/unauthorized-domain") {
+        const host = typeof window !== "undefined" ? window.location.hostname : "domain hiện tại";
+        setError(`Domain "${host}" chưa được cấp quyền trong Firebase Console (Authentication → Settings → Authorized domains).`);
+      } else if (code === "auth/popup-blocked") {
+        setError("Trình duyệt đang chặn cửa sổ đăng nhập Google. Hãy cho phép popup và thử lại.");
+      } else if (code === "auth/popup-closed-by-user") {
+        setError("Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.");
+      } else {
+        setError("Không thể đăng nhập bằng Google. Hãy thử lại hoặc kiểm tra cửa sổ bật lên.");
+      }
     } finally {
       setBusy(false);
     }

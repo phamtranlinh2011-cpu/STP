@@ -157,8 +157,21 @@ export default function RegisterPage() {
     try {
       await signInWithPopup(auth, googleProvider);
       router.push("/");
-    } catch {
-      setError("Không thể đăng ký nhanh bằng Google. Hãy thử lại.");
+    } catch (caught) {
+      const code =
+        typeof caught === "object" && caught && "code" in caught
+          ? String((caught as { code?: unknown }).code)
+          : "";
+      if (code === "auth/unauthorized-domain") {
+        const host = typeof window !== "undefined" ? window.location.hostname : "domain hiện tại";
+        setError(`Domain "${host}" chưa được cấp quyền trong Firebase Console (Authentication → Settings → Authorized domains).`);
+      } else if (code === "auth/popup-blocked") {
+        setError("Trình duyệt đang chặn cửa sổ đăng nhập Google. Hãy cho phép popup và thử lại.");
+      } else if (code === "auth/popup-closed-by-user") {
+        setError("Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.");
+      } else {
+        setError("Không thể đăng ký nhanh bằng Google. Hãy thử lại.");
+      }
     } finally {
       setBusy(false);
     }
