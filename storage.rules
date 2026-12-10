@@ -1,11 +1,48 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // STP member media uses authenticated Next.js routes and short-lived GCS V4 signed URLs.
-    // Firebase Storage Rules cannot consult this project's named Firestore database.
-    match /avatars/{uid}/{fileName} { allow read, write: if false; }
-    match /profile-covers/{uid}/{fileName} { allow read, write: if false; }
-    match /forum-images/{uid}/{fileName} { allow read, write: if false; }
+    function isVerifiedMember() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isSafeFileName(fileName) {
+      return fileName.size() >= 1 && fileName.size() <= 160 && fileName.matches('^[A-Za-z0-9._-]+$');
+    }
+
+    function isSafeImage() {
+      return request.resource != null
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('^image/(jpeg|png|webp)$');
+    }
+
+    match /avatars/{uid}/{fileName} {
+      allow read: if isVerifiedMember();
+      allow write: if isVerifiedMember()
+        && request.auth.uid == uid
+        && isSafeFileName(fileName)
+        && (request.resource == null || (isSafeImage() && request.resource.size <= 3 * 1024 * 1024));
+    }
+
+    match /profile-covers/{uid}/{fileName} {
+      allow read: if isVerifiedMember();
+      allow write: if isVerifiedMember()
+        && request.auth.uid == uid
+        && isSafeFileName(fileName)
+        && (request.resource == null || (isSafeImage() && request.resource.size <= 4 * 1024 * 1024));
+    }
+
+    match /forum-images/{uid}/{fileName} {
+      allow read: if isVerifiedMember();
+      allow write: if isVerifiedMember()
+        && request.auth.uid == uid
+        && isSafeFileName(fileName)
+        && (request.resource == null || (
+          request.resource.contentType != null
+          && request.resource.contentType.matches('^image/(jpeg|png|webp|gif)$')
+          && request.resource.size <= 15 * 1024 * 1024
+        ));
+    }
+
     match /attachments/{uid}/{fileName} { allow read, write: if false; }
     match /news-images/{fileName} { allow read, write: if false; }
     match /{allPaths=**} { allow read, write: if false; }

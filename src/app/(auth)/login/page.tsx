@@ -14,6 +14,7 @@ import {
 } from "firebase/auth";
 import { ArrowLeft, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { auth, db, googleProvider } from "@/lib/firebase/client";
+import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
 import { doc, getDoc } from "firebase/firestore";
 import { Brand } from "@/components/brand";
 import { useApp } from "@/components/providers/app-provider";
@@ -47,6 +48,9 @@ export default function LoginPage() {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ username: identifier, password }),
             });
+            if (response.status === 503) {
+              throw new Error(tr("Đăng nhập bằng Username chưa khả dụng trên máy chủ. Vui lòng nhập địa chỉ Gmail của bạn để đăng nhập.", "Username sign-in is not configured on the server. Please sign in with your Gmail address."));
+            }
             const data = (await response.json()) as { customToken?: string; message?: string };
             if (!response.ok || typeof data.customToken !== "string" || !data.customToken) {
               throw new Error(data.message || tr("Thông tin đăng nhập không chính xác.", "The sign-in details are incorrect." ));
@@ -67,11 +71,14 @@ export default function LoginPage() {
       }
       try {
         const idToken = await credential.user.getIdToken();
-        await fetch("/api/account/sync", {
+        const syncResponse = await fetch("/api/account/sync", {
           method: "POST",
           headers: { Authorization: `Bearer ${idToken}` },
           cache: "no-store",
         });
+        if (syncResponse.status === 503) {
+          await ensureClientMemberOnboarding(db, credential.user);
+        }
         const profileSnap = await getDoc(doc(db, "users", credential.user.uid));
         if (!profileSnap.exists() || profileSnap.data().status !== "active") {
           await signOut(auth);
@@ -80,9 +87,11 @@ export default function LoginPage() {
             : tr("Tài khoản chưa hoàn tất đăng ký hoặc chưa được kích hoạt. Vui lòng liên hệ quản trị viên.", "Your registration is incomplete or your account is not active. Contact an administrator." ));
           return;
         }
-      } catch {
+      } catch (caughtSync) {
         await signOut(auth);
-        setError(tr("Không thể xác minh trạng thái tài khoản. Hãy kiểm tra kết nối và thử lại.", "Unable to verify account status. Check your connection and try again." ));
+        setError(caughtSync instanceof Error && caughtSync.message
+          ? caughtSync.message
+          : tr("Không thể xác minh trạng thái tài khoản. Hãy kiểm tra kết nối và thử lại.", "Unable to verify account status. Check your connection and try again." ));
         return;
       }
       const tokenResult = await credential.user.getIdTokenResult(true);
@@ -115,27 +124,34 @@ export default function LoginPage() {
       const credential = await signInWithPopup(auth, googleProvider);
       const isNewGoogleAccount = getAdditionalUserInfo(credential)?.isNewUser === true;
       const idToken = await credential.user.getIdToken();
-      await fetch("/api/account/sync", {
+      const syncResponse = await fetch("/api/account/sync", {
         method: "POST",
         headers: { Authorization: "Bearer " + idToken },
         cache: "no-store",
       });
       let hasActiveProfile = false;
+      let isSuspended = false;
       if (db) {
         try {
+          if (syncResponse.status === 503 && credential.user.emailVerified) {
+            await ensureClientMemberOnboarding(db, credential.user);
+          }
           const profile = await getDoc(doc(db, "users", credential.user.uid));
+          isSuspended = profile.exists() && profile.data().status === "suspended";
           hasActiveProfile = profile.exists() && profile.data().status === "active";
         } catch {
           hasActiveProfile = false;
         }
       }
       if (!hasActiveProfile) {
-        if (isNewGoogleAccount) {
+        if (isNewGoogleAccount && !isSuspended && syncResponse.status !== 503) {
           try { await deleteUser(credential.user); } catch { await signOut(auth); }
         } else {
           await signOut(auth);
         }
-        setError(tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
+        setError(isSuspended
+          ? tr("Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.", "Your STP account is suspended. Contact an administrator.")
+          : tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
         return;
       }
       const tokenResult = await credential.user.getIdTokenResult(true);

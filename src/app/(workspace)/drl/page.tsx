@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addDoc,
   collection,
@@ -28,9 +28,10 @@ import {
 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
-import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate } from "@/lib/utils";
 
 type DrlRecord = {
@@ -81,9 +82,12 @@ function clampNumber(raw: string, max: number): number {
 export default function DrlPage() {
   const { user, locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [records, setRecords] = useState<DrlRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [openForm, setOpenForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -100,44 +104,42 @@ export default function DrlPage() {
   const [message, setMessage] = useState("");
   const [messageType, setMessageType] = useState<"error" | "success">("success");
 
+  const loadRecords = useCallback(async () => {
+    await Promise.resolve();
+    if (!db || !user || !user.emailVerified) {
+      setRecords([]);
+      setLoadError("");
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError("");
+    try {
+      const snap = await getDocs(
+        query(collection(db, "drlRecords"), where("uid", "==", user.uid), limit(20)),
+      );
+      const rows = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() } as DrlRecord))
+        .sort((a, b) => toMillis(b.syncedAt) - toMillis(a.syncedAt));
+      setRecords(rows);
+      setSelectedId((prev) => (prev && rows.some((r) => r.id === prev) ? prev : rows[0]?.id ?? null));
+    } catch (err) {
+      setLoadError(isEnRef.current ? "Could not load training-point records from Firestore." : "Không thể tải dữ liệu điểm rèn luyện từ Firestore.");
+      if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+        logFirestoreError(err, OperationType.LIST, "drlRecords");
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
   useEffect(() => {
     let active = true;
-    async function load() {
-      if (!db || !user || !user.emailVerified) {
-        if (active) {
-          setRecords([]);
-          setLoading(false);
-        }
-        return;
-      }
-      try {
-        const snap = await getDocs(
-          query(collection(db, "drlRecords"), where("uid", "==", user.uid), limit(20)),
-        );
-        const rows = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() } as DrlRecord))
-          .sort((a, b) => toMillis(b.syncedAt) - toMillis(a.syncedAt));
-        if (active) {
-          setRecords(rows);
-          setSelectedId((prev) => (prev && rows.some((r) => r.id === prev) ? prev : rows[0]?.id ?? null));
-        }
-      } catch (err) {
-        if (active) {
-          setMessage(isEn ? "Could not load training-point records from Firestore." : "Không thể tải dữ liệu điểm rèn luyện từ Firestore.");
-          setMessageType("error");
-        }
-        if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-          handleFirestoreError(err, OperationType.LIST, "drlRecords");
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [user]);
+    Promise.resolve().then(() => {
+      if (active) void loadRecords();
+    });
+    return () => { active = false; };
+  }, [loadRecords]);
 
   const activeRecord = useMemo(
     () => records.find((r) => r.id === selectedId) ?? records[0] ?? null,
@@ -253,7 +255,7 @@ export default function DrlPage() {
       setMessage(isEn ? "Could not save training points. Please try again." : "Không thể lưu điểm rèn luyện. Vui lòng thử lại.");
       setMessageType("error");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        handleFirestoreError(err, editingId ? OperationType.UPDATE : OperationType.CREATE, "drlRecords");
+        logFirestoreError(err, editingId ? OperationType.UPDATE : OperationType.CREATE, "drlRecords");
       }
     } finally {
       setSaving(false);
@@ -277,7 +279,7 @@ export default function DrlPage() {
       setMessage(isEn ? "Could not delete this record." : "Không thể xóa bản ghi này.");
       setMessageType("error");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        handleFirestoreError(err, OperationType.DELETE, `drlRecords/${rec.id}`);
+        logFirestoreError(err, OperationType.DELETE, `drlRecords/${rec.id}`);
       }
     } finally {
       setDeletingId(null);
@@ -446,9 +448,11 @@ export default function DrlPage() {
 
           {loading ? (
             <LoadingSkeleton rows={4} label={isEn ? "Loading training points" : "Đang tải điểm rèn luyện"}/>
+          ) : loadError && records.length === 0 ? (
+            <ErrorState title={isEn ? "Training points could not be loaded" : "Không thể tải điểm rèn luyện"} description={loadError} retry={() => void loadRecords()} retryLabel={isEn ? "Try again" : "Thử lại"}/>
           ) : !activeRecord ? (
             <div className="empty-state">
-              <div className="empty-icon">
+              <div className="empty-icon" aria-hidden="true">
                 <CalendarClock size={23} />
               </div>
               <strong>{isEn ? "No training-point data yet" : "Chưa có dữ liệu điểm rèn luyện"}</strong>
@@ -529,9 +533,13 @@ export default function DrlPage() {
           <History size={18} color="var(--muted)" />
         </div>
 
-        {records.length === 0 ? (
+        {loading ? (
+          <LoadingSkeleton rows={3} label={isEn ? "Loading semester history" : "Đang tải lịch sử học kỳ"}/>
+        ) : loadError && records.length === 0 ? (
+          <ErrorState title={isEn ? "Semester history could not be loaded" : "Không thể tải lịch sử học kỳ"} description={loadError} retry={() => void loadRecords()} retryLabel={isEn ? "Try again" : "Thử lại"}/>
+        ) : records.length === 0 ? (
           <div className="empty-state">
-            <div className="empty-icon">
+            <div className="empty-icon" aria-hidden="true">
               <AlertCircle size={22} />
             </div>
             <strong>{isEn ? "No semester records yet" : "Chưa có bản ghi học kỳ" }</strong>

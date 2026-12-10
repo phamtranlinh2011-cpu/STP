@@ -137,6 +137,9 @@ export default function AboutPage() {
               alt={isEn ? "MoMo VietQR donation code for Lý Hoàng Gia Bảo" : "Mã QR MoMo VietQR ủng hộ Lý Hoàng Gia Bảo"}
               width={720}
               height={768}
+              sizes="(max-width: 760px) 100vw, 320px"
+              loading="eager"
+              decoding="async"
               style={{ width: "100%", height: "auto", borderRadius: 12, display: "block" }}
             />
           </div>

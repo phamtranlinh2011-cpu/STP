@@ -5,7 +5,8 @@ import { onIdTokenChanged, type User } from "firebase/auth";
 import { doc, getDoc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { MotionConfig } from "motion/react";
 import { auth, db, isFirebaseConfigured } from "@/lib/firebase/client";
-import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { ensureClientMemberOnboarding, resolveAdminRole } from "@/lib/firebase/onboarding";
 import { dictionaries, type Locale } from "@/lib/i18n";
 
 type Theme = "light" | "dark" | "system";
@@ -99,9 +100,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [userRole, setUserRole] = useState<string | null>(null);
   const [memberId, setMemberId] = useState<string | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState(false);
-  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
-  const preferencesRef = useRef<UserPreferences>(DEFAULT_PREFERENCES);
-  const persistedPreferencesRef = useRef<UserPreferences>(DEFAULT_PREFERENCES);
+  const [preferences, setPreferences] = useState<UserPreferences>(() => {
+    const guestPreferences = normalizePreferences({ ...DEFAULT_PREFERENCES, ...readGuestPreferences() });
+    return guestPreferences;
+  });
+  const preferencesRef = useRef<UserPreferences>(preferences);
+  const persistedPreferencesRef = useRef<UserPreferences>(preferences);
   const preferenceWriteQueue = useRef<Promise<void>>(Promise.resolve());
   const preferenceWriteVersion = useRef(0);
   const lastUserId = useRef<string | null>(null);
@@ -112,13 +116,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     preferencesRef.current = next;
     setPreferences(next);
   }, []);
-
-  useEffect(() => {
-    if (auth) return;
-    const guestPreferences = normalizePreferences({ ...DEFAULT_PREFERENCES, ...readGuestPreferences() });
-    persistedPreferencesRef.current = guestPreferences;
-    applyPreferencesState(guestPreferences);
-  }, [applyPreferencesState]);
 
   useEffect(() => {
     if (!auth) return;
@@ -152,30 +149,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const tokenResult = await current.getIdTokenResult();
         if (generation !== authEventGeneration.current) return;
         const canUsePrivilegedRole = tokenResult.claims.mustChangePassword !== true;
-        let resolvedRole = canUsePrivilegedRole && current.emailVerified && typeof tokenResult.claims.role === "string" ? tokenResult.claims.role : null;
+        const tokenRole = canUsePrivilegedRole && current.emailVerified && typeof tokenResult.claims.role === "string" ? tokenResult.claims.role : null;
+        let resolvedRole = resolveAdminRole({
+          tokenRole,
+          email: current.email,
+          emailVerified: current.emailVerified,
+          mustChangePassword: tokenResult.claims.mustChangePassword === true,
+        });
         setUserRole(resolvedRole);
         setMustChangePassword(tokenResult.claims.mustChangePassword === true);
 
         if (db && current.emailVerified) {
+          let serverUnavailable = false;
           if (lastSyncedUid.current !== current.uid) {
             const syncUid = current.uid;
             lastSyncedUid.current = syncUid;
             try {
               const token = await current.getIdToken();
               const response = await fetch("/api/account/sync", { method: "POST", headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: AbortSignal.timeout(7000) });
-              if (!response.ok && lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
+              if (response.status === 503) serverUnavailable = true;
+              else if (!response.ok && lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
             } catch {
+              serverUnavailable = true;
               if (lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
             }
           }
           const userPath = `users/${current.uid}`;
           let snap;
           try { snap = await getDoc(doc(db, userPath)); }
-          catch (error) { handleFirestoreError(error, OperationType.GET, userPath); return; }
+          catch (error) { logFirestoreError(error, OperationType.GET, userPath); return; }
           if (generation !== authEventGeneration.current) return;
-          const existingData = snap.exists() ? snap.data() : null;
-          const existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId) ? existingData.memberId : null;
-          if (!snap.exists() || !existingMemberId) {
+          let existingData = snap.exists() ? snap.data() : null;
+          let existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId) ? existingData.memberId : null;
+          if ((!snap.exists() || !existingMemberId) && serverUnavailable) {
+            try {
+              const onboarded = await ensureClientMemberOnboarding(db, current);
+              if (generation !== authEventGeneration.current) return;
+              existingMemberId = onboarded.memberId;
+              existingData = {
+                memberId: onboarded.memberId,
+                role: onboarded.role,
+                status: onboarded.status,
+                preferences: onboarded.preferences,
+              };
+            } catch {
+              // Keep safe defaults if client onboarding is deferred or blocked.
+            }
+          }
+          if (!existingData || !existingMemberId) {
             setMemberId(null);
             persistedPreferencesRef.current = DEFAULT_PREFERENCES;
             applyPreferencesState(DEFAULT_PREFERENCES);
@@ -184,6 +205,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             setMemberId(existingMemberId);
             persistedPreferencesRef.current = loadedPreferences;
             applyPreferencesState(loadedPreferences);
+            if (!resolvedRole && canUsePrivilegedRole && (existingData.role === "admin" || existingData.role === "super_admin")) {
+              resolvedRole = existingData.role;
+              setUserRole(resolvedRole);
+            }
           }
           if (!resolvedRole && canUsePrivilegedRole) {
             try {
@@ -216,7 +241,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await updateDoc(doc(db, userPath), { preferences: nextPrefs, updatedAt: serverTimestamp() });
     } catch (error) {
-      if (error instanceof Error && /permission|insufficient/i.test(error.message)) handleFirestoreError(error, OperationType.UPDATE, userPath);
+      if (error instanceof Error && /permission|insufficient/i.test(error.message)) logFirestoreError(error, OperationType.UPDATE, userPath);
       throw error;
     }
   }, [user]);

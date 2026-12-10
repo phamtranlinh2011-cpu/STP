@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collection, getDocs, limit, orderBy, query, where } from "firebase/firestore";
 import { ArrowUpRight, BriefcaseBusiness, CalendarClock, Search, SlidersHorizontal } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
@@ -9,7 +9,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { db } from "@/lib/firebase/client";
-import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { useApp } from "@/components/providers/app-provider";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
@@ -30,36 +30,40 @@ function toMillis(value: unknown): number {
 export default function OpportunitiesPage() {
   const { locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [items, setItems] = useState<Opportunity[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [error, setError] = useState("");
 
-  useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) setSearch(initial); }, []);
+  useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
 
   const load = useCallback(async () => {
-    if (!db) { setLoading(false); setError(isEn ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
+    await Promise.resolve();
+    const en = isEnRef.current;
+    if (!db) { setLoading(false); setError(en ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
     setLoading(true); setError("");
     try {
       let rows: Opportunity[];
       try {
-        const snapshot = await getDocs(query(collection(db, "opportunities"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(50)));
+        const snapshot = await getDocs(query(collection(db, "opportunities"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(40)));
         rows = snapshot.docs.map(document => ({ id: document.id, ...document.data() } as Opportunity));
       } catch (indexErr) {
         const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
         if (code !== "failed-precondition" && !(indexErr instanceof Error && /index/i.test(indexErr.message))) throw indexErr;
-        const fallback = await getDocs(query(collection(db, "opportunities"), where("status", "==", "published"), limit(50)));
+        const fallback = await getDocs(query(collection(db, "opportunities"), where("status", "==", "published"), limit(40)));
         rows = fallback.docs.map(document => ({ id: document.id, ...document.data() } as Opportunity)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
       }
       try { rows = await includeSearchTarget(db, "opportunities", rows); } catch { /* Keep the published list available if a selected search result cannot be loaded. */ }
       setItems(rows);
     } catch (cause) {
-      setError(isEn ? "Unable to load opportunities. Check your connection and retry." : "Không thể tải cơ hội. Hãy kiểm tra kết nối và thử lại.");
-      if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) handleFirestoreError(cause, OperationType.LIST, "opportunities");
+      setError(isEnRef.current ? "Unable to load opportunities. Check your connection and retry." : "Không thể tải cơ hội. Hãy kiểm tra kết nối và thử lại.");
+      if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) logFirestoreError(cause, OperationType.LIST, "opportunities");
     } finally { setLoading(false); }
-  }, [isEn]);
-  useEffect(() => { void load(); }, [load]);
+  }, []);
+  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
 
   useSearchTargetHighlight(items);
   const filtered = useMemo(() => {

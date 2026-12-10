@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { collection, getDocs, limit, orderBy, query, where } from "firebase/firestore";
 import { Award, Medal, Trophy } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
@@ -16,20 +16,25 @@ type Contribution = { authorId?: string; authorName?: string };
 export default function RankingPage() {
   const { locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [rows, setRows] = useState<ScoreRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
+    await Promise.resolve();
+    const en = isEnRef.current;
     setLoading(true);
     setError("");
     try {
-      if (!db) throw new Error(isEn ? "Firebase is not configured." : "Firebase chưa được cấu hình.");
+      if (!db) throw new Error(en ? "Firebase is not configured." : "Firebase chưa được cấu hình.");
+      const database = db;
       const fetchPublished = async (name: string) => {
         try {
-          return await getDocs(query(collection(db, name), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(300)));
+          return await getDocs(query(collection(database, name), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(120)));
         } catch {
-          return await getDocs(query(collection(db, name), where("status", "==", "published"), limit(300)));
+          return await getDocs(query(collection(database, name), where("status", "==", "published"), limit(120)));
         }
       };
       const [postsSnap, materialsSnap] = await Promise.all([fetchPublished("forumPosts"), fetchPublished("materials")]);
@@ -48,11 +53,11 @@ export default function RankingPage() {
       const result = [...scores.values()].sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).slice(0, 50);
       setRows(result);
     } catch {
-      setError(isEn ? "Unable to load the community ranking." : "Không thể tải bảng xếp hạng cộng đồng.");
+      setError(isEnRef.current ? "Unable to load the community ranking." : "Không thể tải bảng xếp hạng cộng đồng.");
     } finally { setLoading(false); }
-  }, [isEn]);
+  }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
 
   return <>
     <PageHeading eyebrow="STP COMMUNITY" title={isEn ? "Contribution ranking" : "Xếp hạng đóng góp"} description={isEn ? "A community contribution score based on published forum posts and approved materials. It is not an official TDTU training-points result." : "Điểm đóng góp cộng đồng dựa trên bài Forum đã đăng và tài liệu đã được duyệt. Đây không phải kết quả điểm rèn luyện chính thức của TDTU."} />

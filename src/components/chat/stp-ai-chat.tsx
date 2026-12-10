@@ -164,7 +164,7 @@ function RichMessageText({ text }: { text: string }) {
 }
 
 export function StpAiChat() {
-  const { locale } = useApp();
+  const { locale, preferences } = useApp();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -174,9 +174,14 @@ export function StpAiChat() {
 
   const threadRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fabRef = useRef<HTMLButtonElement | null>(null);
+  const wasOpenRef = useRef(false);
   const idCounter = useRef(0);
 
   const isEn = locale === "en";
+  const prefersReducedMotion =
+    preferences.reducedMotion ||
+    (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 
   useEffect(() => {
     if (!open) return;
@@ -189,15 +194,20 @@ export function StpAiChat() {
 
   useEffect(() => {
     if (open) {
+      wasOpenRef.current = true;
       inputRef.current?.focus();
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const frame = window.requestAnimationFrame(() => fabRef.current?.focus());
+      return () => window.cancelAnimationFrame(frame);
     }
   }, [open]);
 
   useEffect(() => {
     const el = threadRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [messages, sending, open]);
+    el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion ? "auto" : "smooth" });
+  }, [messages, sending, open, prefersReducedMotion]);
 
   async function sendMessage(rawPrompt?: string, isRetry = false) {
     const text = (rawPrompt ?? input).trim();
@@ -308,10 +318,10 @@ export function StpAiChat() {
             className="ai-drawer"
             role="dialog"
             aria-label={isEn ? "STP AI Assistant" : "Trợ lý STP AI"}
-            initial={{ opacity: 0, y: 18, scale: 0.96 }}
+            initial={preferences.reducedMotion ? false : { opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 14, scale: 0.96 }}
-            transition={{ duration: 0.2, ease: "easeOut" }}
+            exit={preferences.reducedMotion ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.96 }}
+            transition={{ duration: preferences.reducedMotion ? 0 : 0.2, ease: "easeOut" }}
           >
             <header className="ai-drawer-head">
               <div className="ai-head-brand">
@@ -321,7 +331,7 @@ export function StpAiChat() {
                 <div className="ai-head-copy">
                   <strong>{isEn ? "STP AI Assistant" : "Trợ lý STP AI"}</strong>
                   <span>
-                    <Globe size={11} />
+                    <Globe size={11} aria-hidden="true" />
                     {isEn ? "Gemini · Google Search Grounding" : "Gemini · Tìm kiếm Google"}
                   </span>
                 </div>
@@ -336,7 +346,7 @@ export function StpAiChat() {
                     title={isEn ? "New conversation" : "Cuộc trò chuyện mới"}
                     aria-label={isEn ? "Reset conversation" : "Làm mới hội thoại"}
                   >
-                    <RotateCcw size={15} />
+                    <RotateCcw size={15} aria-hidden="true" />
                   </button>
                 )}
                 <button
@@ -346,7 +356,7 @@ export function StpAiChat() {
                   title={isEn ? "Close" : "Đóng"}
                   aria-label={isEn ? "Close AI chat" : "Đóng khung chat AI"}
                 >
-                  <X size={16} />
+                  <X size={16} aria-hidden="true" />
                 </button>
               </div>
             </header>
@@ -354,7 +364,7 @@ export function StpAiChat() {
             <div className="ai-thread" ref={threadRef}>
               {messages.length === 0 ? (
                 <div className="ai-welcome">
-                  <div className="ai-welcome-badge">
+                  <div className="ai-welcome-badge" aria-hidden="true">
                     <BotMessageSquare size={22} />
                   </div>
                   <h3>{isEn ? "Hello! How can I help?" : "Xin chào! Mình có thể giúp gì?"}</h3>
@@ -393,7 +403,7 @@ export function StpAiChat() {
                     {msg.role === "model" && msg.sources && msg.sources.length > 0 && (
                       <div className="ai-sources">
                         <span className="ai-sources-label">
-                          <Globe size={11} />
+                          <Globe size={11} aria-hidden="true" />
                           {isEn ? "Google Search sources" : "Nguồn tham khảo Google"}
                         </span>
                         <div className="ai-sources-list">
@@ -407,7 +417,7 @@ export function StpAiChat() {
                               title={src.title}
                             >
                               <span>{src.title}</span>
-                              <ExternalLink size={10} />
+                              <ExternalLink size={10} aria-hidden="true" />
                             </a>
                           ))}
                         </div>
@@ -476,7 +486,7 @@ export function StpAiChat() {
                   disabled={sending || input.trim().length === 0}
                   aria-label={isEn ? "Send message" : "Gửi tin nhắn"}
                 >
-                  <SendHorizontal size={16} />
+                  <SendHorizontal size={16} aria-hidden="true" />
                 </button>
               </div>
               <div className="ai-composer-foot">
@@ -490,11 +500,12 @@ export function StpAiChat() {
       </AnimatePresence>
 
       <motion.button
+        ref={fabRef}
         type="button"
         className={`ai-fab ${open ? "is-open" : ""}`}
         onClick={() => setOpen((prev) => !prev)}
-        whileHover={{ y: -2, scale: 1.02 }}
-        whileTap={{ scale: 0.96 }}
+        whileHover={preferences.reducedMotion ? undefined : { y: -2, scale: 1.02 }}
+        whileTap={preferences.reducedMotion ? undefined : { scale: 0.96 }}
         aria-expanded={open}
         aria-label={open ? (isEn ? "Close AI assistant" : "Đóng trợ lý AI") : (isEn ? "Open STP AI chat" : "Mở trò chuyện STP AI")}
       >

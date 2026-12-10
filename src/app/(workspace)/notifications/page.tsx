@@ -13,6 +13,8 @@ import {
 } from "firebase/firestore";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { formatDate } from "@/lib/utils";
@@ -91,6 +93,8 @@ export default function NotificationsPage() {
   const router = useRouter();
   const { user, locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [items, setItems] = useState<Notice[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
   const [loading, setLoading] = useState(true);
@@ -98,18 +102,28 @@ export default function NotificationsPage() {
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState("");
   const [busyIds, setBusyIds] = useState<string[]>([]);
+  const [reloadKey, setReloadKey] = useState(0);
   const oldestCursor = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const loadedOlder = useRef(false);
 
   useEffect(() => {
-    if (!db || !user) { setItems([]); setLoading(false); return; }
-    setLoading(true); setError(""); setItems([]); oldestCursor.current = null; loadedOlder.current = false; setHasMore(false);
-    const feed = query(collection(db, "notifications"), where("uid", "==", user.uid), orderBy("createdAt", "desc"), limit(PAGE_SIZE));
-    const unsubscribe = onSnapshot(feed, snapshot => {
-      const newest = snapshot.docs.map(item => ({ id: item.id, ...item.data() } as Notice));
+    if (!db || !user) {
+      Promise.resolve().then(() => { setItems([]); setLoading(false); });
+      return;
+    }
+    let active = true;
+    let fallbackUnsubscribe: (() => void) | null = null;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      setLoading(true); setError(""); setItems([]); oldestCursor.current = null; loadedOlder.current = false; setHasMore(false);
+    });
+    const database = db;
+    const feed = query(collection(database, "notifications"), where("uid", "==", user.uid), orderBy("createdAt", "desc"), limit(PAGE_SIZE));
+    const applySnapshot = (docs: QueryDocumentSnapshot<DocumentData>[], fromFallback = false) => {
+      const newest = docs.map(item => ({ id: item.id, ...item.data() } as Notice));
       if (!loadedOlder.current) {
-        oldestCursor.current = snapshot.docs.at(-1) ?? null;
-        setHasMore(snapshot.size === PAGE_SIZE);
+        oldestCursor.current = fromFallback ? null : (docs.at(-1) ?? null);
+        setHasMore(!fromFallback && docs.length === PAGE_SIZE);
       }
       setItems(current => {
         const newestIds = new Set(newest.map(item => item.id));
@@ -117,12 +131,41 @@ export default function NotificationsPage() {
         return [...newest, ...older].sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
       });
       setLoading(false);
-    }, () => {
-      setError(isEn ? "Unable to load notifications. Check your connection and try again." : "Không thể tải thông báo. Hãy kiểm tra kết nối và thử lại.");
+    };
+    const unsubscribe = onSnapshot(feed, snapshot => {
+      applySnapshot(snapshot.docs);
+    }, (err) => {
+      const code = typeof err === "object" && err && "code" in err ? String((err as { code?: unknown }).code) : "";
+      if (code === "failed-precondition" || /index/i.test(err.message)) {
+        const fallbackFeed = query(collection(database, "notifications"), where("uid", "==", user.uid), limit(PAGE_SIZE));
+        fallbackUnsubscribe = onSnapshot(fallbackFeed, snapshot => {
+          applySnapshot(snapshot.docs, true);
+        }, () => {
+          setError(isEnRef.current ? "Unable to load notifications. Check your connection and try again." : "Không thể tải thông báo. Hãy kiểm tra kết nối và thử lại.");
+          setLoading(false);
+        });
+        return;
+      }
+      setError(isEnRef.current ? "Unable to load notifications. Check your connection and try again." : "Không thể tải thông báo. Hãy kiểm tra kết nối và thử lại.");
       setLoading(false);
     });
-    return () => unsubscribe();
-  }, [user, isEn]);
+    return () => { active = false; unsubscribe(); fallbackUnsubscribe?.(); };
+  }, [user, reloadKey]);
+
+  const unreadCount = useMemo(() => items.filter(item => !item.isRead).length, [items]);
+  const filteredItems = useMemo(() => items.filter(item => {
+    if (filter === "all") return true;
+    if (filter === "unread") return !item.isRead;
+    return (item.type || "other") === filter;
+  }), [items, filter]);
+  const groupedItems = useMemo(() => {
+    const groups = new Map<string, Notice[]>();
+    filteredItems.forEach(item => {
+      const group = dateGroup(item.createdAt, isEn);
+      groups.set(group, [...(groups.get(group) || []), item]);
+    });
+    return [...groups.entries()];
+  }, [filteredItems, isEn]);
 
   const loadMore = useCallback(async () => {
     if (!db || !user || !oldestCursor.current || loadingMore || !hasMore) return;
@@ -141,9 +184,9 @@ export default function NotificationsPage() {
       }
       setHasMore(snapshot.size === PAGE_SIZE);
     } catch {
-      setError(isEn ? "Unable to load older notifications." : "Không thể tải thông báo cũ hơn.");
+      setError(isEnRef.current ? "Unable to load older notifications." : "Không thể tải thông báo cũ hơn.");
     } finally { setLoadingMore(false); }
-  }, [user, loadingMore, hasMore, isEn]);
+  }, [user, loadingMore, hasMore]);
 
   async function markRead(item: Notice) {
     if (!db || item.isRead || busyIds.includes(item.id)) return;
@@ -185,21 +228,6 @@ export default function NotificationsPage() {
     const href = safeInternalHref(item.href);
     if (href) router.push(href);
   }
-
-  const unreadCount = items.filter(item => !item.isRead).length;
-  const filteredItems = useMemo(() => items.filter(item => {
-    if (filter === "all") return true;
-    if (filter === "unread") return !item.isRead;
-    return (item.type || "other") === filter;
-  }), [items, filter]);
-  const groupedItems = useMemo(() => {
-    const groups = new Map<string, Notice[]>();
-    filteredItems.forEach(item => {
-      const group = dateGroup(item.createdAt, isEn);
-      groups.set(group, [...(groups.get(group) || []), item]);
-    });
-    return [...groups.entries()];
-  }, [filteredItems, isEn]);
   const filterOptions: { value: Filter; label: string }[] = [
     { value: "all", label: isEn ? "All" : "Tất cả" }, { value: "unread", label: isEn ? "Unread" : "Chưa đọc" },
     { value: "like", label: isEn ? "Likes" : "Lượt thích" }, { value: "comment", label: isEn ? "Comments" : "Bình luận" },
@@ -208,21 +236,21 @@ export default function NotificationsPage() {
   ];
 
   return <>
-    <PageHeading eyebrow="YOUR UPDATES" title={isEn ? "Notifications" : "Thông báo"} description={isEn ? "Activity and updates connected to your STP account." : "Hoạt động và cập nhật liên quan đến tài khoản STP của bạn."} action={unreadCount > 0 ? <button type="button" className="btn btn-outline" onClick={() => void markAllRead()}><CheckCheck size={15}/>{isEn ? "Mark loaded as read" : "Đánh dấu đã tải là đã đọc"}</button> : undefined}/>
+    <PageHeading eyebrow="YOUR UPDATES" title={isEn ? "Notifications" : "Thông báo"} description={isEn ? "Activity and updates connected to your STP account." : "Hoạt động và cập nhật liên quan đến tài khoản STP của bạn."} action={unreadCount > 0 ? <button type="button" className="btn btn-outline" onClick={() => void markAllRead()}><CheckCheck size={15} aria-hidden="true"/>{isEn ? "Mark loaded as read" : "Đánh dấu đã tải là đã đọc"}</button> : undefined}/>
     <section className="card notification-center">
-      <div className="notification-center-head"><div><strong>{isEn ? "Your activity" : "Hoạt động của bạn"}</strong><span>{isEn ? `${unreadCount} unread in loaded items` : `${unreadCount} thông báo chưa đọc trong danh sách đã tải`}</span></div><span className="notification-refresh" title={isEn ? "Live updates are enabled" : "Đang bật cập nhật trực tiếp"}><RefreshCw size={15}/><span>{isEn ? "Live" : "Trực tiếp"}</span></span></div>
-      <div className="notification-filters" role="group" aria-label={isEn ? "Notification filters" : "Lọc thông báo"}>{filterOptions.map(option => <button type="button" key={option.value} className={filter === option.value ? "active" : ""} onClick={() => setFilter(option.value)}>{option.label}</button>)}</div>
-      {error && <div className="alert" role="status">{error} <button className="text-link" type="button" onClick={() => window.location.reload()}>{isEn ? "Retry" : "Thử lại"}</button></div>}
-      {loading ? <div className="notification-loading"><span className="skeleton-line"/><span className="skeleton-line short"/><span className="skeleton-line"/></div> : filteredItems.length === 0 ? <EmptyState icon={Bell} title={filter === "unread" ? (isEn ? "No unread notifications" : "Không có thông báo chưa đọc") : (isEn ? "You are all caught up" : "Bạn đã xem hết thông báo")} description={isEn ? "New activity will appear here automatically." : "Hoạt động mới sẽ tự động xuất hiện tại đây."}/> : <div className="notification-groups">
+      <div className="notification-center-head"><div><strong>{isEn ? "Your activity" : "Hoạt động của bạn"}</strong><span>{isEn ? `${unreadCount} unread in loaded items` : `${unreadCount} thông báo chưa đọc trong danh sách đã tải`}</span></div><span className="notification-refresh" title={isEn ? "Live updates are enabled" : "Đang bật cập nhật trực tiếp"}><RefreshCw size={15} aria-hidden="true"/><span>{isEn ? "Live" : "Trực tiếp"}</span></span></div>
+      <div className="notification-filters" role="group" aria-label={isEn ? "Notification filters" : "Lọc thông báo"}>{filterOptions.map(option => <button type="button" key={option.value} aria-pressed={filter === option.value} className={filter === option.value ? "active" : ""} onClick={() => setFilter(option.value)}>{option.label}</button>)}</div>
+      {error && items.length > 0 && <div className="alert" role="status">{error} <button className="text-link" type="button" onClick={() => setReloadKey(k => k + 1)}>{isEn ? "Retry" : "Thử lại"}</button></div>}
+      {loading ? <div className="notification-loading"><LoadingSkeleton rows={5} label={isEn ? "Loading notifications" : "Đang tải thông báo"}/></div> : error && items.length === 0 ? <div className="notification-loading"><ErrorState title={isEn ? "Notifications could not be loaded" : "Không thể tải thông báo"} description={error} retry={() => setReloadKey(k => k + 1)} retryLabel={isEn ? "Try again" : "Thử lại"}/></div> : filteredItems.length === 0 ? <EmptyState icon={Bell} title={filter === "unread" ? (isEn ? "No unread notifications" : "Không có thông báo chưa đọc") : (isEn ? "You are all caught up" : "Bạn đã xem hết thông báo")} description={isEn ? "New activity will appear here automatically." : "Hoạt động mới sẽ tự động xuất hiện tại đây."}/> : <div className="notification-groups">
         {groupedItems.map(([group, rows]) => <section className="notification-group" key={group}><h3>{group}</h3><div className="notification-list">{rows.map(item => {
           const Icon = noticeIcon(item.type);
           return <article className={`notification-row ${item.isRead ? "read" : "unread"}`} key={item.id}>
             <button className="notification-open" type="button" onClick={() => void openNotice(item)} aria-label={isEn ? "Open notification" : "Mở thông báo"}>
-              <span className={`notification-icon type-${item.type || "other"}`}><Icon size={18}/></span>
-              <span className="notification-copy"><span className="notification-title-line"><strong>{noticeTitle(item, isEn)}</strong>{!item.isRead && <i/>}</span><span>{noticeBody(item, isEn)}</span><small><Clock3 size={11}/>{relativeTime(item.createdAt, isEn)}</small>
+              <span className={`notification-icon type-${item.type || "other"}`} aria-hidden="true"><Icon size={18}/></span>
+              <span className="notification-copy"><span className="notification-title-line"><strong>{noticeTitle(item, isEn)}</strong>{!item.isRead && <i aria-hidden="true"/>}</span><span>{noticeBody(item, isEn)}</span><small><Clock3 size={11} aria-hidden="true"/>{relativeTime(item.createdAt, isEn)}</small>
               </span>
             </button>
-            <div className="notification-row-actions">{!item.isRead && <button type="button" title={isEn ? "Mark read" : "Đánh dấu đã đọc"} aria-label={isEn ? "Mark read" : "Đánh dấu đã đọc"} disabled={busyIds.includes(item.id)} onClick={() => void markRead(item)}><Check size={15}/></button>}<button type="button" title={isEn ? "Delete" : "Xóa"} aria-label={isEn ? "Delete" : "Xóa"} disabled={busyIds.includes(item.id)} onClick={() => void removeNotification(item)}><Trash2 size={15}/></button></div>
+            <div className="notification-row-actions">{!item.isRead && <button type="button" title={isEn ? "Mark read" : "Đánh dấu đã đọc"} aria-label={isEn ? "Mark read" : "Đánh dấu đã đọc"} disabled={busyIds.includes(item.id)} onClick={() => void markRead(item)}><Check size={15} aria-hidden="true"/></button>}<button type="button" title={isEn ? "Delete" : "Xóa"} aria-label={isEn ? "Delete" : "Xóa"} disabled={busyIds.includes(item.id)} onClick={() => void removeNotification(item)}><Trash2 size={15} aria-hidden="true"/></button></div>
           </article>;
         })}</div></section>)}
       </div>}

@@ -1,10 +1,9 @@
 import test, { before, after } from "node:test";
-import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 const requireTools = createRequire(path.join(process.env.STP_RULES_TEST_TOOLS_DIR || process.cwd(), "package.json"));
-const { initializeTestEnvironment, assertFails } = requireTools("@firebase/rules-unit-testing");
+const { initializeTestEnvironment, assertFails, assertSucceeds } = requireTools("@firebase/rules-unit-testing");
 const { ref, uploadBytes, getBytes } = await import("firebase/storage");
 let env;
 before(async () => {
@@ -18,14 +17,17 @@ async function seedObject(objectPath) {
   });
 }
 
-test("profile and forum images cannot be read or written directly by clients", async () => {
+test("verified owners can upload and verified members can read profile and forum images", async () => {
   const paths = ["avatars/member-a/avatar.png", "profile-covers/member-a/cover.png", "forum-images/member-a/post.png"];
-  for (const objectPath of paths) await seedObject(objectPath);
   const storage = env.authenticatedContext("member-a", { email_verified: true }).storage();
   for (const objectPath of paths) {
-    await assertFails(uploadBytes(ref(storage, objectPath), new Uint8Array([9, 8, 7])));
-    await assertFails(getBytes(ref(storage, objectPath)));
+    await assertSucceeds(uploadBytes(ref(storage, objectPath), new Uint8Array([9, 8, 7]), { contentType: "image/png" }));
+    await assertSucceeds(getBytes(ref(storage, objectPath)));
   }
+  const other = env.authenticatedContext("member-b", { email_verified: true }).storage();
+  await assertFails(uploadBytes(ref(other, "avatars/member-a/hack.png"), new Uint8Array([9, 8, 7]), { contentType: "image/png" }));
+  const anonymous = env.unauthenticatedContext().storage();
+  await assertFails(getBytes(ref(anonymous, "avatars/member-a/avatar.png")));
 });
 
 test("private attachments cannot be read or written directly by clients", async () => {

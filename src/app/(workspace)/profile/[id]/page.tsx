@@ -3,8 +3,12 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
-import { addDoc, collection, doc, getDoc, serverTimestamp, writeBatch } from "firebase/firestore";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  addDoc, collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs,
+  limit, query, serverTimestamp, setDoc, where, writeBatch,
+} from "firebase/firestore";
+import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
 import {
   Award, Ban, CalendarDays, Check, Clipboard, Eye, FileText, Flag, Hash, Heart, ImagePlus,
   Mail, MessageCircle, PencilLine, ShieldCheck, ThumbsUp, UserRound, Users, X,
@@ -14,7 +18,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
-import { db } from "@/lib/firebase/client";
+import { db, storage } from "@/lib/firebase/client";
 import { formatDate, initials } from "@/lib/utils";
 import { optimizeImageFile } from "@/lib/image-optimizer";
 
@@ -37,6 +41,8 @@ export default function MemberProfilePage() {
   const router = useRouter();
   const { user, memberId: ownMemberId, locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const rawId = typeof params?.id === "string" ? params.id.trim() : "";
   const isValidFormat = /^\d{6}$/.test(rawId) && rawId !== "000000";
 
@@ -64,7 +70,30 @@ export default function MemberProfilePage() {
   const [reportBusy, setReportBusy] = useState(false);
   const [copyDone, setCopyDone] = useState(false);
 
+  const resolveFallbackMediaUrl = useCallback(async (raw: unknown): Promise<{ url: string | null; path: string | null }> => {
+    if (typeof raw !== "string" || !raw.trim()) return { url: null, path: null };
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("https://")) return { url: trimmed, path: null };
+    if (storage) {
+      try {
+        const url = await getDownloadURL(storageRef(storage, trimmed));
+        return { url, path: trimmed };
+      } catch {
+        return { url: null, path: trimmed };
+      }
+    }
+    return { url: null, path: trimmed };
+  }, []);
+
+  const toIso = (val: unknown): string | null => {
+    if (val && typeof val === "object" && "toDate" in val && typeof (val as { toDate?: unknown }).toDate === "function") {
+      return (val as { toDate: () => Date }).toDate().toISOString();
+    }
+    return typeof val === "string" ? val : null;
+  };
+
   const loadProfile = useCallback(async () => {
+    await Promise.resolve();
     if (!isValidFormat || !user || !user.emailVerified) { setNotFound(!isValidFormat); setLoading(false); return; }
     setLoading(true); setNotFound(false); setLoadError(""); setFeedback(null);
     try {
@@ -77,34 +106,108 @@ export default function MemberProfilePage() {
       } else if (response.status === 404) {
         setProfile(null); setNotFound(true);
       } else {
-        // Read-only fallback keeps public profiles available when the server SDK is not configured.
         if (!db) throw new Error("Profile service unavailable");
-        const snap = await getDoc(doc(db, "publicProfiles", rawId));
-        if (!snap.exists()) { setProfile(null); setNotFound(true); }
-        else {
-          const data = snap.data();
-          if (data.profileVisibility === "private" && data.uid !== user.uid) { setProfile(null); setNotFound(true); }
-          else {
-            const fallback: Profile = {
-              memberId: rawId, uid: String(data.uid || ""), fullName: String(data.fullName || "STP Member"),
-              username: String(data.username || "member"), bio: String(data.bio || ""), role: String(data.role || "member"),
-              emailVerified: data.emailVerified === true, avatarUrl: null,
-              coverUrl: null,
-              profileVisibility: data.profileVisibility === "private" ? "private" : "members", createdAt: null,
-            };
-            setProfile(fallback); setEditFullName(fallback.fullName); setEditBio(fallback.bio); setEditUsername(fallback.username);
-          }
-        }
-        setFeedback({ type: "error", text: isEn ? "Some profile statistics are temporarily unavailable." : "Một số thống kê hồ sơ hiện chưa tải được." });
+        const database = db;
+        const snap = await getDoc(doc(database, "publicProfiles", rawId));
+        if (!snap.exists()) { setProfile(null); setNotFound(true); return; }
+        const data = snap.data();
+        const targetUid = String(data.uid || "");
+        if (data.profileVisibility === "private" && targetUid !== user.uid) { setProfile(null); setNotFound(true); return; }
+
+        const isOwn = targetUid === user.uid;
+        const [avatarResolved, coverResolved, ownUserSnap, postsSnap, materialsSnap, followersCount, followingCount, commentsSnap] = await Promise.all([
+          resolveFallbackMediaUrl(data.avatarUrl),
+          resolveFallbackMediaUrl(data.coverUrl),
+          isOwn ? getDoc(doc(database, "users", user.uid)).catch(() => null) : Promise.resolve(null),
+          getDocs(query(collection(database, "forumPosts"), where("authorId", "==", targetUid), where("status", "==", "published"), limit(30))).catch(() => null),
+          getDocs(query(collection(database, "materials"), where("authorId", "==", targetUid), where("status", "==", "published"), limit(30))).catch(() => null),
+          isOwn ? getCountFromServer(query(collection(database, "follows"), where("followingUid", "==", targetUid))).then(s => s.data().count).catch(() => 0) : Promise.resolve(0),
+          isOwn ? getCountFromServer(query(collection(database, "follows"), where("followerUid", "==", targetUid))).then(s => s.data().count).catch(() => 0) : Promise.resolve(0),
+          getDocs(query(collection(database, "forumComments"), where("authorId", "==", targetUid), limit(30))).catch(() => null),
+        ]);
+
+        const postsList: Array<PostActivity & { reactionCount: number }> = (postsSnap?.docs || [])
+          .map(d => ({
+            id: d.id,
+            title: String(d.data().title || ""),
+            content: String(d.data().content || ""),
+            category: String(d.data().category || ""),
+            imageUrl: typeof d.data().imageUrl === "string" ? d.data().imageUrl : null,
+            createdAt: toIso(d.data().createdAt),
+            reactionCount: Math.max(0, Number(d.data().reactionCount) || 0),
+          }))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+
+        const commentsList: CommentActivity[] = (commentsSnap?.docs || [])
+          .map(d => ({
+            id: d.id,
+            postId: String(d.data().postId || ""),
+            content: String(d.data().content || ""),
+            createdAt: toIso(d.data().createdAt),
+          }))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+
+        const materialsList: MaterialActivity[] = (materialsSnap?.docs || [])
+          .map(d => ({
+            id: d.id,
+            title: String(d.data().title || ""),
+            summary: String(d.data().summary || ""),
+            category: String(d.data().category || ""),
+            createdAt: toIso(d.data().createdAt),
+          }))
+          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+
+        const postLikes = postsList.reduce((acc, item) => acc + item.reactionCount, 0);
+        const ownLikes = ownUserSnap?.exists() ? Math.max(0, Number(ownUserSnap.data().receivedLikesCount) || 0) : 0;
+
+        const fallback: Profile = {
+          memberId: rawId,
+          uid: targetUid,
+          fullName: String(data.fullName || "STP Member"),
+          username: String(data.username || "member"),
+          bio: String(data.bio || ""),
+          role: String(data.role || "member"),
+          emailVerified: data.emailVerified === true,
+          avatarUrl: avatarResolved.url,
+          coverUrl: coverResolved.url,
+          avatarPath: avatarResolved.path,
+          coverPath: coverResolved.path,
+          profileVisibility: data.profileVisibility === "private" ? "private" : "members",
+          createdAt: toIso(data.createdAt),
+        };
+        setProfile(fallback);
+        setStats({
+          followers: followersCount,
+          following: followingCount,
+          posts: postsList.length,
+          comments: commentsList.length,
+          materials: materialsList.length,
+          likes: Math.max(postLikes, ownLikes),
+        });
+        setActivity({
+          posts: postsList.map(({ id, title, content, category, imageUrl, createdAt }) => ({
+            id,
+            title,
+            content,
+            category,
+            imageUrl,
+            createdAt,
+          })),
+          comments: commentsList,
+          materials: materialsList,
+        });
+        setEditFullName(fallback.fullName);
+        setEditBio(fallback.bio);
+        setEditUsername(fallback.username);
       }
     } catch {
       setProfile(null);
       setNotFound(false);
-      setLoadError(isEn ? "Unable to load this profile. Check your connection and try again." : "Không thể tải hồ sơ thành viên. Hãy kiểm tra kết nối và thử lại.");
+      setLoadError(isEnRef.current ? "Unable to load this profile. Check your connection and try again." : "Không thể tải hồ sơ thành viên. Hãy kiểm tra kết nối và thử lại.");
     } finally { setLoading(false); }
-  }, [isValidFormat, rawId, user, isEn]);
+  }, [isValidFormat, rawId, user, resolveFallbackMediaUrl]);
 
-  useEffect(() => { void loadProfile(); }, [loadProfile]);
+  useEffect(() => { Promise.resolve().then(() => { void loadProfile(); }); }, [loadProfile]);
 
   const isOwnProfile = Boolean(user && profile && profile.uid === user.uid);
 
@@ -130,6 +233,37 @@ export default function MemberProfilePage() {
     try {
       const token = await user.getIdToken();
       const response = await fetch("/api/social/follow", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ targetUid: profile.uid }), cache: "no-store" });
+      if (response.status === 503 && db) {
+        const database = db;
+        const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
+        const existing = await getDoc(followRef);
+        if (existing.exists()) {
+          await deleteDoc(followRef);
+          setIsFollowing(false);
+          setStats(current => ({ ...current, followers: Math.max(0, current.followers - 1) }));
+        } else {
+          await setDoc(followRef, { followerUid: user.uid, followingUid: profile.uid, createdAt: serverTimestamp() });
+          setIsFollowing(true);
+          setStats(current => ({ ...current, followers: current.followers + 1 }));
+          void getDoc(doc(database, "users", user.uid)).then(userSnap => {
+            const actorName = String(userSnap.data()?.fullName || user.displayName || "STP Member").trim().slice(0, 60);
+            return addDoc(collection(database, "notifications"), {
+              uid: profile.uid,
+              title: "New follower",
+              body: `${actorName} started following you.`,
+              isRead: false,
+              type: "follow",
+              actorUid: user.uid,
+              actorName,
+              targetType: "profile",
+              targetId: user.uid,
+              href: ownMemberId ? `/profile/${ownMemberId}` : `/profile/${profile.memberId}`,
+              createdAt: serverTimestamp(),
+            });
+          }).catch(() => {});
+        }
+        return;
+      }
       const result = await response.json() as { following?: boolean; message?: string };
       if (!response.ok || typeof result.following !== "boolean") throw new Error(result.message || "Follow failed");
       setIsFollowing(result.following);
@@ -152,6 +286,25 @@ export default function MemberProfilePage() {
         method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }), cache: "no-store",
       });
+      if (response.status === 503 && db) {
+        const database = db;
+        const blockRef = doc(database, "userBlocks", `${user.uid}_${profile.uid}`);
+        if (nextBlocked) {
+          const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
+          const followSnap = await getDoc(followRef);
+          const batch = writeBatch(database);
+          batch.set(blockRef, { blockerUid: user.uid, blockedUid: profile.uid, createdAt: serverTimestamp() });
+          if (followSnap.exists()) batch.delete(followRef);
+          await batch.commit();
+        } else {
+          await deleteDoc(blockRef);
+        }
+        setBlockedByMe(nextBlocked);
+        setIsFollowing(false);
+        await loadProfile();
+        setFeedback({ type: "success", text: nextBlocked ? (isEn ? "Member blocked." : "Đã chặn thành viên.") : (isEn ? "Member unblocked." : "Đã bỏ chặn thành viên.") });
+        return;
+      }
       const result = await response.json() as { blocked?: boolean; message?: string };
       if (!response.ok || typeof result.blocked !== "boolean") throw new Error(result.message || "Block update failed");
       setBlockedByMe(result.blocked);
@@ -180,6 +333,22 @@ export default function MemberProfilePage() {
         body: JSON.stringify({ fullName: cleanName, username: cleanUsername, bio: cleanBio }),
         cache: "no-store",
       });
+      if (response.status === 503 && db) {
+        const batch = writeBatch(db);
+        batch.update(doc(db, "users", user.uid), { fullName: cleanName, bio: cleanBio, updatedAt: serverTimestamp() });
+        batch.update(doc(db, "publicProfiles", profile.memberId), { fullName: cleanName, bio: cleanBio, updatedAt: serverTimestamp() });
+        await batch.commit();
+        const usernameChanged = cleanUsername !== profile.username;
+        setProfile(current => current ? { ...current, fullName: cleanName, bio: cleanBio } : current);
+        setEditing(false);
+        setFeedback({
+          type: "success",
+          text: usernameChanged
+            ? (isEn ? "Display name and bio saved. Changing username requires server Admin credentials." : "Đã lưu tên hiển thị và giới thiệu. Đổi username duy nhất cần cấu hình máy chủ Admin.")
+            : (isEn ? "Profile updated." : "Đã cập nhật hồ sơ thành công."),
+        });
+        return;
+      }
       const result = await response.json() as { message?: string; fullName?: string; username?: string; bio?: string };
       if (!response.ok) throw new Error(result.message || "Profile update failed");
       setProfile(current => current ? { ...current, fullName: cleanName, username: cleanUsername, bio: cleanBio } : current);
@@ -205,11 +374,31 @@ export default function MemberProfilePage() {
       form.append("purpose", kind);
       form.append("file", optimizedFile);
       const uploadResponse = await fetch("/api/media/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, cache: "no-store" });
-      const uploadResult = await uploadResponse.json() as { path?: string; signedUrl?: string; message?: string };
-      if (!uploadResponse.ok || !uploadResult.path || !uploadResult.signedUrl) throw new Error(uploadResult.message || "Image upload failed");
       const field = kind === "avatar" ? "avatarUrl" : "coverUrl";
       const pathField = kind === "avatar" ? "avatarPath" : "coverPath";
       const previousPath = profile[pathField] || null;
+
+      if (uploadResponse.status === 503 && storage) {
+        const ext = optimizedFile.type === "image/png" ? "png" : optimizedFile.type === "image/webp" ? "webp" : "jpg";
+        const folder = kind === "avatar" ? "avatars" : "profile-covers";
+        const clientPath = `${folder}/${user.uid}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`;
+        const fileRef = storageRef(storage, clientPath);
+        await uploadBytes(fileRef, optimizedFile, { contentType: optimizedFile.type });
+        const downloadUrl = await getDownloadURL(fileRef);
+        const batch = writeBatch(db);
+        batch.update(doc(db, "users", user.uid), { [field]: downloadUrl, updatedAt: serverTimestamp() });
+        batch.update(doc(db, "publicProfiles", profile.memberId), { [field]: downloadUrl, updatedAt: serverTimestamp() });
+        await batch.commit();
+        if (previousPath && previousPath !== clientPath) {
+          try { await deleteObject(storageRef(storage, previousPath)); } catch { /* best effort cleanup */ }
+        }
+        setProfile(current => current ? { ...current, [field]: downloadUrl, [pathField]: clientPath } : current);
+        setFeedback({ type: "success", text: kind === "avatar" ? (isEn ? "Avatar updated." : "Đã cập nhật ảnh đại diện.") : (isEn ? "Cover image updated." : "Đã cập nhật ảnh bìa.") });
+        return;
+      }
+
+      const uploadResult = await uploadResponse.json() as { path?: string; signedUrl?: string; message?: string };
+      if (!uploadResponse.ok || !uploadResult.path || !uploadResult.signedUrl) throw new Error(uploadResult.message || "Image upload failed");
       const batch = writeBatch(db);
       batch.update(doc(db, "users", user.uid), { [field]: uploadResult.path, updatedAt: serverTimestamp() });
       batch.update(doc(db, "publicProfiles", profile.memberId), { [field]: uploadResult.path, updatedAt: serverTimestamp() });
@@ -269,39 +458,39 @@ export default function MemberProfilePage() {
   ];
 
   return <>
-    <PageHeading eyebrow={isOwnProfile ? "YOUR SPACE" : "MEMBER PROFILE"} title={isOwnProfile ? (isEn ? "My profile" : "Trang cá nhân") : `${isEn ? "Member profile" : "Hồ sơ thành viên"} #${rawId}`} description={isOwnProfile ? (isEn ? "Your public profile and community activity." : "Hồ sơ công khai và hoạt động cộng đồng của bạn.") : (isEn ? "Public information shared by this STP member." : "Thông tin công khai do thành viên STP chia sẻ.")} action={<form onSubmit={handleLookup} className="profile-lookup"><input className="search-input" value={lookupId} onChange={e => setLookupId(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder={isEn ? "Member ID" : "Tìm mã thành viên"} inputMode="numeric" maxLength={6}/><button type="submit" className="btn btn-outline">{isEn ? "View" : "Xem"}</button></form>}/>
+    <PageHeading eyebrow={isOwnProfile ? "YOUR SPACE" : "MEMBER PROFILE"} title={isOwnProfile ? (isEn ? "My profile" : "Trang cá nhân") : `${isEn ? "Member profile" : "Hồ sơ thành viên"} #${rawId}`} description={isOwnProfile ? (isEn ? "Your public profile and community activity." : "Hồ sơ công khai và hoạt động cộng đồng của bạn.") : (isEn ? "Public information shared by this STP member." : "Thông tin công khai do thành viên STP chia sẻ.")} action={<form onSubmit={handleLookup} className="profile-lookup" role="search"><input className="search-input" value={lookupId} onChange={e => setLookupId(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder={isEn ? "Member ID" : "Tìm mã thành viên"} aria-label={isEn ? "Find member by 6-digit ID" : "Tìm mã thành viên 6 chữ số"} inputMode="numeric" maxLength={6}/><button type="submit" className="btn btn-outline">{isEn ? "View" : "Xem"}</button></form>}/>
 
     {loading ? <LoadingSkeleton rows={6} label={isEn ? "Loading member profile" : "Đang tải hồ sơ thành viên"}/> : loadError ? <ErrorState title={isEn ? "Profile could not be loaded" : "Không thể tải hồ sơ"} description={loadError} retry={() => void loadProfile()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : notFound || !profile ? <section className="card"><EmptyState icon={UserRound} title={isEn ? "Profile not found" : "Không tìm thấy hồ sơ thành viên"} description={isEn ? "The profile may not exist or is private." : "Hồ sơ không tồn tại hoặc đang ở chế độ riêng tư."}/>{ownMemberId && <div className="profile-center-action"><Link href={`/profile/${ownMemberId}`} className="btn btn-primary">{isEn ? "View my profile" : "Về hồ sơ của tôi"}</Link></div>}</section> : <>
       {feedback && <div className={`alert ${feedback.type === "success" ? "success" : ""}`} role="status">{feedback.text}</div>}
       <section className="card profile-hero-card">
         <div className="profile-cover" style={profile.coverUrl ? { backgroundImage: `linear-gradient(180deg,rgba(7,20,42,.06),rgba(7,20,42,.35)),url("${profile.coverUrl}")` } : undefined}>
-          {isOwnProfile && <label className="profile-cover-edit"><ImagePlus size={14}/>{uploading === "cover" ? (isEn ? "Uploading..." : "Đang tải...") : (isEn ? "Change cover" : "Đổi ảnh bìa")}<input type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={Boolean(uploading)} onChange={event => void uploadProfileImage("cover", event)}/></label>}
+          {isOwnProfile && <label className="profile-cover-edit"><ImagePlus size={14} aria-hidden="true"/>{uploading === "cover" ? (isEn ? "Uploading..." : "Đang tải...") : (isEn ? "Change cover" : "Đổi ảnh bìa")}<input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" aria-label={isEn ? "Upload cover image" : "Tải ảnh bìa"} disabled={Boolean(uploading)} onChange={event => void uploadProfileImage("cover", event)}/></label>}
         </div>
         <div className="profile-hero-body">
           <div className="profile-avatar-wrap">
-            {profile.avatarUrl ? <Image src={profile.avatarUrl} alt={profile.fullName} width={112} height={112} sizes="112px" loading="eager" unoptimized className="profile-avatar-image"/> : <div className="profile-avatar">{initials(profile.fullName)}</div>}
-            {isOwnProfile && <label className="profile-avatar-edit" title={isEn ? "Change avatar" : "Đổi ảnh đại diện"}><ImagePlus size={15}/><input type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={Boolean(uploading)} onChange={event => void uploadProfileImage("avatar", event)}/></label>}
+            {profile.avatarUrl ? <Image src={profile.avatarUrl} alt={profile.fullName} width={112} height={112} sizes="112px" loading="eager" decoding="async" unoptimized className="profile-avatar-image"/> : <div className="profile-avatar">{initials(profile.fullName)}</div>}
+            {isOwnProfile && <label className="profile-avatar-edit" title={isEn ? "Change avatar" : "Đổi ảnh đại diện"}><ImagePlus size={15} aria-hidden="true"/><input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" aria-label={isEn ? "Upload avatar image" : "Tải ảnh đại diện"} disabled={Boolean(uploading)} onChange={event => void uploadProfileImage("avatar", event)}/></label>}
           </div>
-          <div className="profile-identity"><div className="profile-name-line"><h2>{profile.fullName}</h2><span className="badge badge-blue"><Hash size={11}/>{profile.memberId}</span>{profile.emailVerified && <span className="badge badge-green"><ShieldCheck size={12}/>{isEn ? "Verified" : "Đã xác minh"}</span>}</div><p>@{profile.username}</p><span className="profile-role-label">{profile.role === "admin" || profile.role === "super_admin" ? (isEn ? "Administrator" : "Quản trị viên") : (isEn ? "STP member" : "Thành viên STP")}</span></div>
+          <div className="profile-identity"><div className="profile-name-line"><h2>{profile.fullName}</h2><span className="badge badge-blue"><Hash size={11} aria-hidden="true"/>{profile.memberId}</span>{profile.emailVerified && <span className="badge badge-green"><ShieldCheck size={12} aria-hidden="true"/>{isEn ? "Verified" : "Đã xác minh"}</span>}</div><p>@{profile.username}</p><span className="profile-role-label">{profile.role === "admin" || profile.role === "super_admin" ? (isEn ? "Administrator" : "Quản trị viên") : (isEn ? "STP member" : "Thành viên STP")}</span></div>
           <div className="profile-hero-actions">
-            {!isOwnProfile && user && <button type="button" className={`btn ${isFollowing ? "btn-outline" : "btn-primary"}`} disabled={followBusy} onClick={() => void toggleFollow()}>{followBusy ? (isEn ? "Updating..." : "Đang cập nhật...") : isFollowing ? (isEn ? "Following" : "Đang theo dõi") : (isEn ? "Follow" : "Theo dõi")}</button>}
-            {isOwnProfile && <button type="button" className="btn btn-outline" onClick={() => { setEditFullName(profile.fullName); setEditBio(profile.bio); setEditUsername(profile.username); setEditing(value => !value); }}><PencilLine size={14}/>{isEn ? "Edit profile" : "Chỉnh sửa hồ sơ"}</button>}
-            <button type="button" className="btn btn-outline" onClick={() => void copyProfileLink()}><Clipboard size={14}/>{copyDone ? (isEn ? "Copied" : "Đã sao chép") : (isEn ? "Share" : "Chia sẻ")}</button>
-            {!isOwnProfile && <><button type="button" className="profile-more-btn" title={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-label={isEn ? "Report profile" : "Báo cáo hồ sơ"} onClick={() => setReportOpen(value => !value)}><Flag size={16}/></button><button type="button" className="profile-more-btn" title={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-label={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} disabled={blockBusy} onClick={() => void toggleBlock()}><Ban size={16}/></button></>}
+            {!isOwnProfile && user && <button type="button" className={`btn ${isFollowing ? "btn-outline" : "btn-primary"}`} disabled={followBusy} aria-pressed={isFollowing} onClick={() => void toggleFollow()}>{followBusy ? (isEn ? "Updating..." : "Đang cập nhật...") : isFollowing ? (isEn ? "Following" : "Đang theo dõi") : (isEn ? "Follow" : "Theo dõi")}</button>}
+            {isOwnProfile && <button type="button" className="btn btn-outline" aria-expanded={editing} onClick={() => { setEditFullName(profile.fullName); setEditBio(profile.bio); setEditUsername(profile.username); setEditing(value => !value); }}><PencilLine size={14} aria-hidden="true"/>{isEn ? "Edit profile" : "Chỉnh sửa hồ sơ"}</button>}
+            <button type="button" className="btn btn-outline" onClick={() => void copyProfileLink()}><Clipboard size={14} aria-hidden="true"/>{copyDone ? (isEn ? "Copied" : "Đã sao chép") : (isEn ? "Share" : "Chia sẻ")}</button>
+            {!isOwnProfile && <><button type="button" className="profile-more-btn" title={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-label={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-expanded={reportOpen} onClick={() => setReportOpen(value => !value)}><Flag size={16} aria-hidden="true"/></button><button type="button" className="profile-more-btn" title={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-label={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-pressed={blockedByMe} disabled={blockBusy} onClick={() => void toggleBlock()}><Ban size={16} aria-hidden="true"/></button></>}
           </div>
         </div>
-        {isOwnProfile && editing && <form className="profile-edit-form" onSubmit={event => void saveProfile(event)}><div className="field"><label>{isEn ? "Display name" : "Tên hiển thị"}</label><input value={editFullName} onChange={event => setEditFullName(event.target.value)} required maxLength={60}/></div><div className="field"><label>{isEn ? "Username" : "Tên người dùng"}</label><input value={editUsername} onChange={event => setEditUsername(event.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, "").slice(0, 20))} minLength={3} maxLength={20} required/><small className="settings-hint">{isEn ? "3–20 lowercase letters, numbers, dots or underscores. Must be unique." : "3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới. Username phải duy nhất."}</small></div><div className="field"><label>{isEn ? "About you" : "Giới thiệu"}</label><textarea rows={3} maxLength={500} value={editBio} onChange={event => setEditBio(event.target.value)} placeholder={isEn ? "Tell the community about yourself..." : "Viết vài dòng giới thiệu về bạn..."}/></div><div className="toolbar"><button type="submit" className="btn btn-primary" disabled={saving}><Check size={14}/>{saving ? (isEn ? "Saving..." : "Đang lưu...") : (isEn ? "Save" : "Lưu thay đổi")}</button><button type="button" className="btn btn-outline" onClick={() => setEditing(false)}><X size={14}/>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
+        {isOwnProfile && editing && <form className="profile-edit-form" onSubmit={event => void saveProfile(event)}><div className="field"><label htmlFor="profile-edit-name">{isEn ? "Display name" : "Tên hiển thị"}</label><input id="profile-edit-name" value={editFullName} onChange={event => setEditFullName(event.target.value)} required maxLength={60}/></div><div className="field"><label htmlFor="profile-edit-username">{isEn ? "Username" : "Tên người dùng"}</label><input id="profile-edit-username" value={editUsername} onChange={event => setEditUsername(event.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, "").slice(0, 20))} minLength={3} maxLength={20} required/><small className="settings-hint">{isEn ? "3–20 lowercase letters, numbers, dots or underscores. Must be unique." : "3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới. Username phải duy nhất."}</small></div><div className="field"><label htmlFor="profile-edit-bio">{isEn ? "About you" : "Giới thiệu"}</label><textarea id="profile-edit-bio" rows={3} maxLength={500} value={editBio} onChange={event => setEditBio(event.target.value)} placeholder={isEn ? "Tell the community about yourself..." : "Viết vài dòng giới thiệu về bạn..."}/></div><div className="toolbar"><button type="submit" className="btn btn-primary" disabled={saving}><Check size={14} aria-hidden="true"/>{saving ? (isEn ? "Saving..." : "Đang lưu...") : (isEn ? "Save" : "Lưu thay đổi")}</button><button type="button" className="btn btn-outline" onClick={() => setEditing(false)}><X size={14} aria-hidden="true"/>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
         {reportOpen && <form className="profile-report-form" onSubmit={event => void reportProfile(event)}><label htmlFor="profile-report-reason">{isEn ? "Why are you reporting this profile?" : "Lý do báo cáo hồ sơ"}</label><textarea id="profile-report-reason" rows={3} minLength={5} maxLength={1000} value={reportReason} onChange={event => setReportReason(event.target.value)} required/><div className="toolbar"><button className="btn btn-danger" type="submit" disabled={reportBusy || reportReason.trim().length < 5}>{reportBusy ? (isEn ? "Sending..." : "Đang gửi...") : (isEn ? "Submit report" : "Gửi báo cáo")}</button><button className="btn btn-outline" type="button" onClick={() => setReportOpen(false)}>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
       </section>
 
       <section className="profile-stats-grid">
-        {[{label:isEn?"Followers":"Người theo dõi",value:stats.followers,icon:<Users size={18}/>},{label:isEn?"Following":"Đang theo dõi",value:stats.following,icon:<UserRound size={18}/>},{label:isEn?"Forum posts":"Bài viết Forum",value:stats.posts,icon:<ThumbsUp size={18}/>},{label:isEn?"Likes received":"Lượt thích nhận được",value:stats.likes,icon:<Heart size={18}/>},{label:isEn?"Comments":"Bình luận",value:stats.comments,icon:<MessageCircle size={18}/>},{label:isEn?"Materials":"Tài liệu",value:stats.materials,icon:<FileText size={18}/>}].map(item => <div className="card profile-stat-card" key={item.label}><span>{item.icon}{item.label}</span><strong>{item.value.toLocaleString("vi-VN")}</strong></div>)}
+        {[{label:isEn?"Followers":"Người theo dõi",value:stats.followers,icon:<Users size={18} aria-hidden="true"/>},{label:isEn?"Following":"Đang theo dõi",value:stats.following,icon:<UserRound size={18} aria-hidden="true"/>},{label:isEn?"Forum posts":"Bài viết Forum",value:stats.posts,icon:<ThumbsUp size={18} aria-hidden="true"/>},{label:isEn?"Likes received":"Lượt thích nhận được",value:stats.likes,icon:<Heart size={18} aria-hidden="true"/>},{label:isEn?"Comments":"Bình luận",value:stats.comments,icon:<MessageCircle size={18} aria-hidden="true"/>},{label:isEn?"Materials":"Tài liệu",value:stats.materials,icon:<FileText size={18} aria-hidden="true"/>}].map(item => <div className="card profile-stat-card" key={item.label}><span>{item.icon}{item.label}</span><strong>{item.value.toLocaleString("vi-VN")}</strong></div>)}
       </section>
 
-      <nav className="profile-tabs" aria-label={isEn ? "Profile sections" : "Các mục hồ sơ"}>{tabs.map(tab => <button type="button" key={tab.key} className={activeTab === tab.key ? "active" : ""} onClick={() => setActiveTab(tab.key)}>{tab.label}{tab.count !== undefined && <span>{tab.count}</span>}</button>)}</nav>
+      <div className="profile-tabs" role="tablist" aria-label={isEn ? "Profile sections" : "Các mục hồ sơ"}>{tabs.map(tab => <button type="button" role="tab" aria-selected={activeTab === tab.key} key={tab.key} className={activeTab === tab.key ? "active" : ""} onClick={() => setActiveTab(tab.key)}>{tab.label}{tab.count !== undefined && <span>{tab.count}</span>}</button>)}</div>
 
-      {activeTab === "overview" && <div className="grid two-col profile-lower-grid"><section className="card card-pad"><div className="panel-head"><h2 className="section-title">{isEn ? "About" : "Giới thiệu"}</h2><UserRound size={18}/></div><p className="profile-bio">{profile.bio || (isOwnProfile ? (isEn ? "Add a short introduction to help other members know you." : "Bạn chưa thêm phần giới thiệu. Hãy chia sẻ đôi điều về bản thân.") : (isEn ? "No introduction yet." : "Thành viên chưa thêm phần giới thiệu."))}</p><div className="profile-detail-list"><div><Hash size={15}/><span>{isEn ? "Member ID" : "Mã thành viên"}</span><strong>#{profile.memberId}</strong></div><div><CalendarDays size={15}/><span>{isEn ? "Joined" : "Ngày tham gia"}</span><strong>{profile.createdAt ? formatDate(profile.createdAt) : "—"}</strong></div><div><Eye size={15}/><span>{isEn ? "Visibility" : "Hiển thị"}</span><strong>{isOwnProfile && profile.profileVisibility === "private" ? (isEn ? "Only me" : "Chỉ mình tôi") : (isEn ? "STP members" : "Thành viên STP")}</strong></div>{isOwnProfile && <div><Mail size={15}/><span>Email</span><strong>{user?.email || "—"}</strong></div>}</div>{isOwnProfile && <Link href="/settings" className="text-link">{isEn ? "Privacy and account settings" : "Cài đặt tài khoản và quyền riêng tư"}</Link>}</section>
-        <section className="card card-pad"><div className="panel-head"><h2 className="section-title">{isEn ? "Achievements" : "Thành tích"}</h2><Award size={18}/></div><div className="profile-achievement-grid">{achievements.map(item => <div key={item.id} className={`profile-achievement ${item.unlocked ? "unlocked" : "locked"}`}><span><Award size={18}/></span><div><strong>{item.title}</strong><p>{item.description}</p></div><small>{item.unlocked ? (isEn ? "Unlocked" : "Đã đạt") : (isEn ? "In progress" : "Chưa đạt")}</small></div>)}</div><p className="settings-hint">{isEn ? "Achievements are based on published activity and community contributions, not official university training points." : "Thành tích dựa trên hoạt động đã công khai và đóng góp cộng đồng, không phải điểm rèn luyện chính thức của trường."}</p></section></div>}
+      {activeTab === "overview" && <div className="grid two-col profile-lower-grid"><section className="card card-pad"><div className="panel-head"><h2 className="section-title">{isEn ? "About" : "Giới thiệu"}</h2><UserRound size={18} aria-hidden="true"/></div><p className="profile-bio">{profile.bio || (isOwnProfile ? (isEn ? "Add a short introduction to help other members know you." : "Bạn chưa thêm phần giới thiệu. Hãy chia sẻ đôi điều về bản thân.") : (isEn ? "No introduction yet." : "Thành viên chưa thêm phần giới thiệu."))}</p><div className="profile-detail-list"><div><Hash size={15} aria-hidden="true"/><span>{isEn ? "Member ID" : "Mã thành viên"}</span><strong>#{profile.memberId}</strong></div><div><CalendarDays size={15} aria-hidden="true"/><span>{isEn ? "Joined" : "Ngày tham gia"}</span><strong>{profile.createdAt ? formatDate(profile.createdAt) : "—"}</strong></div><div><Eye size={15} aria-hidden="true"/><span>{isEn ? "Visibility" : "Hiển thị"}</span><strong>{isOwnProfile && profile.profileVisibility === "private" ? (isEn ? "Only me" : "Chỉ mình tôi") : (isEn ? "STP members" : "Thành viên STP")}</strong></div>{isOwnProfile && <div><Mail size={15} aria-hidden="true"/><span>Email</span><strong>{user?.email || "—"}</strong></div>}</div>{isOwnProfile && <Link href="/settings" className="text-link">{isEn ? "Privacy and account settings" : "Cài đặt tài khoản và quyền riêng tư"}</Link>}</section>
+        <section className="card card-pad"><div className="panel-head"><h2 className="section-title">{isEn ? "Achievements" : "Thành tích"}</h2><Award size={18} aria-hidden="true"/></div><div className="profile-achievement-grid">{achievements.map(item => <div key={item.id} className={`profile-achievement ${item.unlocked ? "unlocked" : "locked"}`}><span aria-hidden="true"><Award size={18}/></span><div><strong>{item.title}</strong><p>{item.description}</p></div><small>{item.unlocked ? (isEn ? "Unlocked" : "Đã đạt") : (isEn ? "In progress" : "Chưa đạt")}</small></div>)}</div><p className="settings-hint">{isEn ? "Achievements are based on published activity and community contributions, not official university training points." : "Thành tích dựa trên hoạt động đã công khai và đóng góp cộng đồng, không phải điểm rèn luyện chính thức của trường."}</p></section></div>}
 
       {activeTab === "posts" && <ActivityList emptyTitle={isEn ? "No published posts" : "Chưa có bài viết công khai"} items={activity.posts} render={item => <Link href={`/forum?post=${item.id}`} className="profile-activity-card" key={item.id}><div className="profile-activity-meta"><span>{item.category || "Forum"}</span><time>{item.createdAt ? formatDate(item.createdAt) : ""}</time></div><strong>{item.title}</strong><p>{item.content}</p>{item.imageUrl && <span className="profile-activity-image-label">{isEn ? "Includes an image" : "Có ảnh đính kèm"}</span>}</Link>}/>}
       {activeTab === "comments" && <ActivityList emptyTitle={isEn ? "No comments yet" : "Chưa có bình luận"} items={activity.comments} render={item => <Link href={`/forum?post=${item.postId}`} className="profile-activity-card" key={item.id}><div className="profile-activity-meta"><span>{isEn ? "Forum comment" : "Bình luận Forum"}</span><time>{item.createdAt ? formatDate(item.createdAt) : ""}</time></div><p>{item.content}</p></Link>}/>}

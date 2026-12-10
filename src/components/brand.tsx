@@ -28,6 +28,7 @@ export function Brand({ compact = false }: { compact?: boolean }) {
             alt="Logo Trường Đại học Tôn Đức Thắng"
             width={74}
             height={22}
+            decoding="async"
             unoptimized
             onError={(event) => {
               event.currentTarget.style.display = "none";

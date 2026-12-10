@@ -1,4 +1,4 @@
-const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 
 /** Resize and re-encode selected images in the browser. Re-encoding also strips EXIF metadata. */
 export async function optimizeImageFile(file: File, maxEdge: number, quality = 0.84): Promise<File> {

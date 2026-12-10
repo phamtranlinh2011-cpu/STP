@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc } from "firebase/firestore";
 import { Newspaper, Plus, Trash2 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
@@ -16,6 +16,8 @@ type NewsItem = { id: string; title: string; summary: string; category: string; 
 export default function AdminNewsPage() {
   const { user, locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [rows, setRows] = useState<NewsItem[]>([]);
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
@@ -25,15 +27,16 @@ export default function AdminNewsPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const load = useCallback(async () => {
+    await Promise.resolve();
     if (!db) { setLoading(false); return; }
     setLoading(true);
     try {
       const snap = await getDocs(query(collection(db, "news"), orderBy("publishedAt", "desc"), limit(100)));
       setRows(snap.docs.map((item) => ({ id: item.id, ...item.data() } as NewsItem)));
-    } catch { setError(isEn ? "Unable to load news." : "Không thể tải tin tức."); }
+    } catch { setError(isEnRef.current ? "Unable to load news." : "Không thể tải tin tức."); }
     finally { setLoading(false); }
-  }, [isEn]);
-  useEffect(() => { void load(); }, [load]);
+  }, []);
+  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!db || !user) return;
@@ -70,7 +73,7 @@ export default function AdminNewsPage() {
   }
   return <>
     <PageHeading eyebrow="CONTENT MANAGEMENT" title={isEn ? "News management" : "Quản lý tin tức"} description={isEn ? "Create news drafts, publish or archive announcements." : "Tạo tin tức dạng nháp, xuất bản hoặc lưu trữ thông báo."}/>
-    {error && <div className="alert">{error}</div>}{notice && <div className="alert success">{notice}</div>}
+    {error && !(!loading && rows.length === 0) && <div className="alert" role="status">{error}</div>}{notice && <div className="alert success" role="status">{notice}</div>}
     <form className="card card-pad" onSubmit={(event) => void create(event)}><h2 className="section-title"><Plus size={17}/>{isEn ? "Create news" : "Tạo tin tức"}</h2><div className="field"><label>{isEn ? "Title" : "Tiêu đề"}</label><input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} required/></div><div className="field"><label>{isEn ? "Category" : "Danh mục"}</label><input value={category} onChange={(event) => setCategory(event.target.value)} maxLength={60} required/></div><div className="field"><label>{isEn ? "Summary" : "Nội dung tóm tắt"}</label><textarea value={summary} onChange={(event) => setSummary(event.target.value)} rows={4} maxLength={2000} required/></div><button className="btn btn-primary" disabled={busy === "new"}>{isEn ? "Save draft" : "Lưu bản nháp"}</button></form>
     <div className="section-header" style={{marginTop:22}}><h2 className="section-title">{isEn ? "Existing news" : "Tin tức hiện có"}</h2><span className="badge">{rows.length}</span></div>
     {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading news" : "Đang tải tin tức"}/> : error && rows.length === 0 ? <ErrorState title={isEn ? "News could not be loaded" : "Không thể tải tin tức"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : rows.length === 0 ? <section className="card"><EmptyState icon={Newspaper} title={isEn ? "No news items" : "Chưa có tin tức"} description={isEn ? "Create the first news draft above." : "Tạo bản tin đầu tiên ở phía trên."}/></section> : <div className="grid">{rows.map((item) => <article className="card item-card" key={item.id}><div className="item-meta"><span className="badge">{item.status}</span><span>{item.category}</span></div><h3>{item.title}</h3><p>{item.summary}</p><div className="toolbar">{item.status === "draft" && <button className="btn btn-primary" disabled={busy === item.id} onClick={() => void setStatus(item, "published")}>{isEn ? "Publish" : "Xuất bản"}</button>}{item.status === "published" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void setStatus(item, "draft")}>{isEn ? "Unpublish" : "Gỡ xuất bản"}</button>}{item.status !== "archived" && <button className="btn btn-outline" disabled={busy === item.id} onClick={() => void setStatus(item, "archived")}>{isEn ? "Archive" : "Lưu trữ"}</button>}<button className="btn btn-danger" disabled={busy === item.id} onClick={() => void remove(item)}><Trash2 size={13}/>{isEn ? "Delete" : "Xóa"}</button></div></article>)}</div>}

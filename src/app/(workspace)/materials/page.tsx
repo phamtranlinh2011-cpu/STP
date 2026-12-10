@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addDoc,
   collection,
@@ -35,7 +35,8 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
-import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
@@ -93,6 +94,8 @@ function statusBadge(status: MaterialStatus, isEn: boolean) {
 export default function MaterialsPage() {
   const { user, userRole, locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [items, setItems] = useState<MaterialItem[]>([]);
   const [myItems, setMyItems] = useState<MaterialItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -115,62 +118,66 @@ export default function MaterialsPage() {
 
   useEffect(() => {
     const initialQuery = new URLSearchParams(window.location.search).get("q");
-    if (initialQuery) setSearch(initialQuery);
+    if (initialQuery) Promise.resolve().then(() => setSearch(initialQuery));
+  }, []);
+
+  const loadPublished = useCallback(async () => {
+    await Promise.resolve();
+    if (!db) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      try {
+        const snap = await getDocs(
+          query(collection(db, "materials"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(40)),
+        );
+        const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MaterialItem));
+        const withTarget = await includeSearchTarget(db, "materials", rows);
+        setItems(withTarget);
+      } catch (indexErr) {
+        const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
+        if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
+          const fallbackSnap = await getDocs(
+            query(collection(db, "materials"), where("status", "==", "published"), limit(40)),
+          );
+          const sorted = fallbackSnap.docs
+            .map((d) => ({ id: d.id, ...d.data() } as MaterialItem))
+            .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          const withTarget = await includeSearchTarget(db, "materials", sorted);
+          setItems(withTarget);
+        } else {
+          throw indexErr;
+        }
+      }
+    } catch (err) {
+      setError(isEnRef.current ? "Unable to load materials from Firestore." : "Không thể tải danh sách tài liệu từ Firestore.");
+      if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+        logFirestoreError(err, OperationType.LIST, "materials");
+      }
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
     let active = true;
-    async function loadPublished() {
-      if (!db) {
-        if (active) setLoading(false);
-        return;
-      }
-      try {
-        try {
-          const snap = await getDocs(
-            query(collection(db, "materials"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(50)),
-          );
-          const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MaterialItem));
-          const withTarget = await includeSearchTarget(db, "materials", rows);
-          if (active) setItems(withTarget);
-        } catch (indexErr) {
-          const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
-          if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
-            const fallbackSnap = await getDocs(
-              query(collection(db, "materials"), where("status", "==", "published"), limit(50)),
-            );
-            const sorted = fallbackSnap.docs
-              .map((d) => ({ id: d.id, ...d.data() } as MaterialItem))
-              .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-            const withTarget = await includeSearchTarget(db, "materials", sorted);
-            if (active) setItems(withTarget);
-          } else {
-            throw indexErr;
-          }
-        }
-      } catch (err) {
-        if (active) setError(isEn ? "Unable to load materials from Firestore." : "Không thể tải danh sách tài liệu từ Firestore.");
-        if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-          handleFirestoreError(err, OperationType.LIST, "materials");
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    void loadPublished();
-    return () => {
-      active = false;
-    };
-  }, []);
+    Promise.resolve().then(() => {
+      if (active) void loadPublished();
+    });
+    return () => { active = false; };
+  }, [loadPublished]);
 
   useEffect(() => {
     let active = true;
     async function loadMySubmissions() {
+      await Promise.resolve();
       if (!db || !user || !user.emailVerified) {
         if (active) setMyItems([]);
         return;
       }
-      await Promise.resolve();
       if (!active) return;
       setLoadingMine(true);
       try {
@@ -183,7 +190,7 @@ export default function MaterialsPage() {
         if (active) setMyItems(sorted);
       } catch (err) {
         if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-          handleFirestoreError(err, OperationType.LIST, "materials");
+          logFirestoreError(err, OperationType.LIST, "materials");
         }
       } finally {
         if (active) setLoadingMine(false);
@@ -233,7 +240,11 @@ export default function MaterialsPage() {
     try {
       let authorName = (user.displayName || "STP Member").trim().slice(0, 60);
       try {
-        const userSnap = await getDoc(doc(db, "users", user.uid));
+        let userSnap = await getDoc(doc(db, "users", user.uid));
+        if (!userSnap.exists()) {
+          await ensureClientMemberOnboarding(db, user);
+          userSnap = await getDoc(doc(db, "users", user.uid));
+        }
         if (!userSnap.exists()) {
           setError(isEn ? "Your member profile is still being created. Please try again in a few seconds." : "Hồ sơ thành viên đang được khởi tạo, vui lòng thử lại sau vài giây.");
           return;
@@ -244,7 +255,7 @@ export default function MaterialsPage() {
         }
       } catch (err) {
         if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-          handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+          logFirestoreError(err, OperationType.GET, `users/${user.uid}`);
         }
       }
 
@@ -282,7 +293,7 @@ export default function MaterialsPage() {
     } catch (err) {
       setError(isEn ? "Unable to submit the material. Please try again." : "Không thể gửi tài liệu. Vui lòng thử lại.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        handleFirestoreError(err, OperationType.CREATE, "materials");
+        logFirestoreError(err, OperationType.CREATE, "materials");
       }
     } finally {
       setSubmitting(false);
@@ -299,7 +310,7 @@ export default function MaterialsPage() {
     } catch (err) {
       setError(isEn ? "Unable to remove this material." : "Không thể xóa tài liệu này.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        handleFirestoreError(err, OperationType.DELETE, `materials/${item.id}`);
+        logFirestoreError(err, OperationType.DELETE, `materials/${item.id}`);
       }
     } finally {
       setDeletingId(null);
@@ -330,8 +341,8 @@ export default function MaterialsPage() {
                 {isEn ? "Review materials" : "Duyệt tài liệu"}
               </Link>
             )}
-            <button type="button" className="btn btn-primary" onClick={() => setOpenForm((v) => !v)}>
-              <Plus size={15} />
+            <button type="button" className="btn btn-primary" aria-expanded={openForm} onClick={() => setOpenForm((v) => !v)}>
+              <Plus size={15} aria-hidden="true" />
               {isEn ? "Submit material" : "Đăng tài liệu"}
             </button>
           </div>
@@ -430,27 +441,29 @@ export default function MaterialsPage() {
         </section>
       )}
 
-      {error && <div className="alert">{error}</div>}
-      {notice && <div className="alert success">{notice}</div>}
+      {error && !(!loading && items.length === 0) && <div className="alert" role="status">{error}</div>}
+      {notice && <div className="alert success" role="status">{notice}</div>}
 
       <div className="card card-pad" style={{ marginBottom: 18 }}>
-        <div className="toolbar">
+        <div className="toolbar" role="search">
           <div className="search-wrap">
-            <Search size={16} />
+            <Search size={16} aria-hidden="true" />
             <input
               className="search-input"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={isEn ? "Search textbooks, outlines, slides or authors..." : "Tìm giáo trình, đề cương, slide, tác giả..."}
+              aria-label={isEn ? "Search learning materials" : "Tìm kiếm tài liệu học tập"}
             />
           </div>
-          <SlidersHorizontal size={17} color="var(--muted)" />
+          <SlidersHorizontal size={17} color="var(--muted)" aria-hidden="true" />
         </div>
-        <div className="toolbar" style={{ marginTop: 13 }}>
+        <div className="toolbar" style={{ marginTop: 13 }} role="group" aria-label={isEn ? "Material categories" : "Danh mục tài liệu"}>
           {categories.map((c) => (
             <button
               key={c}
               type="button"
+              aria-pressed={category === c}
               onClick={() => setCategory(c)}
               className={`btn ${category === c ? "btn-primary" : "btn-outline"}`}
               style={{ minHeight: 33, padding: "0 12px" }}
@@ -461,7 +474,7 @@ export default function MaterialsPage() {
         </div>
       </div>
 
-      {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/> : error && !items.length ? <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={error} retryLabel={isEn ? "Try again" : "Thử lại"} retry={() => { setLoading(true); setError(""); if (db) void getDocs(query(collection(db, "materials"), where("status", "==", "published"), limit(50))).then(async snap => setItems(await includeSearchTarget(db, "materials", snap.docs.map(d => ({id:d.id,...d.data()} as MaterialItem))))).catch(() => setError(isEn ? "Unable to load materials." : "Không thể tải tài liệu.")).finally(() => setLoading(false)); }}/>: filtered.length === 0 ? (
+      {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/> : error && !items.length ? <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={error} retryLabel={isEn ? "Try again" : "Thử lại"} retry={() => void loadPublished()}/> : filtered.length === 0 ? (
         <section className="card">
           <EmptyState icon={BookOpen} title={isEn ? "No approved materials" : "Chưa có tài liệu được duyệt"} description={isEn ? "Use Submit material to contribute a useful resource. It will appear after review." : "Hãy đóng góp tài liệu hữu ích bằng nút Đăng tài liệu. Tài liệu sẽ hiển thị tại đây sau khi quản trị viên duyệt."}/>
         </section>

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collection, getDocs, limit, orderBy, query, where } from "firebase/firestore";
 import { ArrowUpRight, CalendarClock, Search, SlidersHorizontal, Wrench } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
@@ -11,7 +11,7 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
-import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
 import { includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
@@ -30,6 +30,8 @@ function toMillis(value: unknown): number {
 export default function ToolsPage() {
   const { userRole, locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [items, setItems] = useState<ToolItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -37,29 +39,31 @@ export default function ToolsPage() {
   const [error, setError] = useState("");
   const isAdmin = userRole === "admin" || userRole === "super_admin";
 
-  useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) setSearch(initial); }, []);
+  useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
   const load = useCallback(async () => {
-    if (!db) { setLoading(false); setError(isEn ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
+    await Promise.resolve();
+    const en = isEnRef.current;
+    if (!db) { setLoading(false); setError(en ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
     setLoading(true); setError("");
     try {
       let rows: ToolItem[];
       try {
-        const snapshot = await getDocs(query(collection(db, "tools"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(50)));
+        const snapshot = await getDocs(query(collection(db, "tools"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(40)));
         rows = snapshot.docs.map(document => ({ id: document.id, ...document.data() } as ToolItem));
       } catch (indexErr) {
         const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
         if (code !== "failed-precondition" && !(indexErr instanceof Error && /index/i.test(indexErr.message))) throw indexErr;
-        const fallback = await getDocs(query(collection(db, "tools"), where("status", "==", "published"), limit(50)));
+        const fallback = await getDocs(query(collection(db, "tools"), where("status", "==", "published"), limit(40)));
         rows = fallback.docs.map(document => ({ id: document.id, ...document.data() } as ToolItem)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
       }
       try { rows = await includeSearchTarget(db, "tools", rows); } catch { /* Keep the feed usable if a selected search result is unavailable. */ }
       setItems(rows);
     } catch (cause) {
-      setError(isEn ? "Unable to load tools. Check your connection and retry." : "Không thể tải danh sách công cụ. Hãy kiểm tra kết nối và thử lại.");
-      if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) handleFirestoreError(cause, OperationType.LIST, "tools");
+      setError(isEnRef.current ? "Unable to load tools. Check your connection and retry." : "Không thể tải danh sách công cụ. Hãy kiểm tra kết nối và thử lại.");
+      if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) logFirestoreError(cause, OperationType.LIST, "tools");
     } finally { setLoading(false); }
-  }, [isEn]);
-  useEffect(() => { void load(); }, [load]);
+  }, []);
+  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
   useSearchTargetHighlight(items);
 
   const filtered = useMemo(() => {

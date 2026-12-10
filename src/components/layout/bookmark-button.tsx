@@ -2,9 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { Bookmark, BookmarkCheck } from "lucide-react";
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
+import { deleteDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
+import {
+  loadUserBookmarksMap,
+  readCachedBookmarkIds,
+  setBookmarkCacheEntry,
+  subscribeBookmarkCache,
+} from "@/lib/bookmarks-cache";
 
 type BookmarkType = "news" | "opportunity" | "tool" | "material" | "forumPost";
 
@@ -14,37 +20,76 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
   const [busy, setBusy] = useState(false);
   const [known, setKnown] = useState(false);
 
+  const uid = user?.uid ?? null;
+  const bookmarkId = uid ? `${uid}_${itemType}_${itemId}` : "";
+
   useEffect(() => {
     let active = true;
-    async function check() {
-      if (!db || !user) { setKnown(true); setSaved(false); return; }
-      try {
-        const id = `${user.uid}_${itemType}_${itemId}`;
-        const snap = await getDoc(doc(db, "bookmarks", id));
-        if (active) setSaved(snap.exists());
-      } catch {
-        if (active) setSaved(false);
-      } finally {
-        if (active) setKnown(true);
-      }
+    if (!db || !uid || !bookmarkId) {
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setSaved(false);
+        setKnown(true);
+      });
+      return () => { active = false; };
     }
-    void check();
-    return () => { active = false; };
-  }, [itemId, itemType, user]);
+
+    const syncFromCache = () => {
+      const cached = readCachedBookmarkIds(uid);
+      if (!cached || !active) return false;
+      setSaved(cached.has(bookmarkId));
+      setKnown(true);
+      return true;
+    };
+
+    const unsubscribe = subscribeBookmarkCache(() => {
+      syncFromCache();
+    });
+
+    if (!syncFromCache()) {
+      void loadUserBookmarksMap(uid).then((entries) => {
+        if (!active) return;
+        setSaved(entries.has(bookmarkId));
+        setKnown(true);
+      });
+    }
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [uid, bookmarkId]);
 
   async function toggle() {
-    if (!user || !db || busy) return;
+    if (!user || !db || busy || !bookmarkId) return;
     setBusy(true);
     try {
-      const id = `${user.uid}_${itemType}_${itemId}`;
-      const bookmarkRef = doc(db, "bookmarks", id);
-      const existing = await getDoc(bookmarkRef);
-      if (existing.exists()) {
+      const bookmarkRef = doc(db, "bookmarks", bookmarkId);
+      if (saved) {
         await deleteDoc(bookmarkRef);
         setSaved(false);
+        setBookmarkCacheEntry(user.uid, bookmarkId, null);
       } else {
-        await setDoc(bookmarkRef, { uid: user.uid, itemId, itemType, title: title.slice(0, 160), path, ...(category ? { category: category.slice(0, 60) } : {}), createdAt: serverTimestamp() });
+        const cleanTitle = title.slice(0, 160);
+        const cleanCategory = category ? category.slice(0, 60) : undefined;
+        await setDoc(bookmarkRef, {
+          uid: user.uid,
+          itemId,
+          itemType,
+          title: cleanTitle,
+          path,
+          ...(cleanCategory ? { category: cleanCategory } : {}),
+          createdAt: serverTimestamp(),
+        });
         setSaved(true);
+        setBookmarkCacheEntry(user.uid, bookmarkId, {
+          id: bookmarkId,
+          itemId,
+          itemType,
+          title: cleanTitle,
+          path,
+          ...(cleanCategory ? { category: cleanCategory } : {}),
+        });
       }
       setKnown(true);
     } catch {
@@ -56,7 +101,7 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
 
   if (!user) return null;
   return <button type="button" className={`btn forum-state-btn ${saved ? "is-active is-saved" : "btn-outline"}`} onClick={() => void toggle()} disabled={busy || !known} aria-pressed={saved} aria-label={saved ? (locale === "en" ? "Remove bookmark" : "Bỏ lưu") : (locale === "en" ? "Save item" : "Lưu mục này")} title={saved ? (locale === "en" ? "Saved" : "Đã lưu") : (locale === "en" ? "Save" : "Lưu")} style={{ minHeight: 30, padding: "0 10px", fontSize: 11 }}>
-    {saved ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
+    {saved ? <BookmarkCheck size={14} aria-hidden="true" /> : <Bookmark size={14} aria-hidden="true" />}
     {saved ? (locale === "en" ? "Saved" : "Đã lưu") : (locale === "en" ? "Save" : "Lưu")}
   </button>;
 }

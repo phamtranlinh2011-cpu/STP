@@ -11,6 +11,7 @@ export async function syncSearchIndex(user: TokenProvider, collection: SearchInd
     cache: "no-store",
   });
   if (!response.ok) {
+    if (response.status === 503) return;
     const payload = await response.json().catch(() => ({})) as { message?: string };
     throw new Error(payload.message || "Could not update search index.");
   }

@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Search, X, LoaderCircle, ArrowUpRight } from "lucide-react";
+import { collection, getDocs, limit, query, where } from "firebase/firestore";
 import { useApp } from "@/components/providers/app-provider";
+import { db } from "@/lib/firebase/client";
+import { normalizeSearchText } from "@/lib/search-index.mjs";
 
 type SearchHit = { id: string; title: string; summary: string; category: string; type: string; path: string };
 type SearchPayload = { results?: SearchHit[]; message?: string; indexed?: boolean };
@@ -31,9 +34,81 @@ function localizedSearchError(status: number, isEn: boolean) {
   return isEn ? "Search failed. Please try again." : "Tìm kiếm thất bại. Vui lòng thử lại.";
 }
 
+type CachedFallbackItem = {
+  id: string;
+  title: string;
+  summary: string;
+  category: string;
+  authorName: string;
+  type: string;
+  path: string;
+  haystack: string;
+};
+let fallbackCache: { uid: string; fetchedAt: number; rows: CachedFallbackItem[] } | null = null;
+const FALLBACK_CACHE_TTL_MS = 60_000;
+
+async function clientFallbackSearch(uid: string, term: string): Promise<SearchHit[]> {
+  if (!db) return [];
+  const normalizedQuery = normalizeSearchText(term);
+  if (normalizedQuery.length < 2) return [];
+  const sources = [
+    { collectionName: "news", type: "News", path: "/news", summaryField: "summary" },
+    { collectionName: "opportunities", type: "Opportunities", path: "/opportunities", summaryField: "summary" },
+    { collectionName: "tools", type: "Tools", path: "/tools", summaryField: "summary" },
+    { collectionName: "materials", type: "Materials", path: "/materials", summaryField: "summary" },
+    { collectionName: "forumPosts", type: "Forum", path: "/forum", summaryField: "content" },
+  ] as const;
+
+  let dataset = fallbackCache && fallbackCache.uid === uid && Date.now() - fallbackCache.fetchedAt < FALLBACK_CACHE_TTL_MS
+    ? fallbackCache.rows
+    : null;
+
+  if (!dataset) {
+    const snaps = await Promise.all(
+      sources.map(async (source) => {
+        try {
+          const snap = await getDocs(query(collection(db!, source.collectionName), where("status", "==", "published"), limit(20)));
+          return { source, docs: snap.docs };
+        } catch {
+          return { source, docs: [] };
+        }
+      }),
+    );
+
+    dataset = [];
+    for (const { source, docs } of snaps) {
+      for (const item of docs) {
+        const data = item.data();
+        const title = String(data.title || "");
+        const summary = String(data[source.summaryField] || "");
+        const category = String(data.category || "");
+        const authorName = String(data.authorName || "");
+        dataset.push({
+          id: item.id,
+          title,
+          summary: summary.slice(0, 180),
+          category,
+          authorName,
+          type: source.type,
+          path: source.path,
+          haystack: normalizeSearchText(`${title} ${summary} ${category} ${authorName}`),
+        });
+      }
+    }
+    fallbackCache = { uid, fetchedAt: Date.now(), rows: dataset };
+  }
+
+  return dataset
+    .filter((entry) => entry.haystack.includes(normalizedQuery))
+    .slice(0, 24)
+    .map(({ id, title, summary, category, type, path }) => ({ id, title, summary, category, type, path }));
+}
+
 export function GlobalSearch() {
   const { locale, user } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [open, setOpen] = useState(false);
   const [term, setTerm] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -42,56 +117,86 @@ export function GlobalSearch() {
   const [error, setError] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  const trimmedTerm = term.trim();
+  const hasSearchQuery = open && trimmedTerm.length >= 2;
+
   useEffect(() => {
-    if (!open || term.trim().length < 2) {
+    if (!hasSearchQuery) {
       abortRef.current?.abort();
-      setHits([]); setLoading(false); setSearched(false); setError(""); setActiveIndex(0);
       return;
     }
     let active = true;
     const timer = window.setTimeout(async () => {
-      if (!user) { setError(isEn ? "Sign in to search STP." : "Vui lòng đăng nhập để tìm kiếm STP."); setLoading(false); setSearched(true); return; }
+      const en = isEnRef.current;
+      if (!user) {
+        if (active) {
+          setError(en ? "Sign in to search STP." : "Vui lòng đăng nhập để tìm kiếm STP.");
+          setLoading(false);
+          setSearched(true);
+        }
+        return;
+      }
       abortRef.current?.abort();
       const controller = new AbortController(); abortRef.current = controller;
       setLoading(true); setSearched(false); setError("");
       try {
         const token = await user.getIdToken();
-        const response = await fetch(`/api/search?q=${encodeURIComponent(term.trim())}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: controller.signal });
+        const response = await fetch(`/api/search?q=${encodeURIComponent(trimmedTerm)}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: controller.signal });
+        if (response.status === 503 && db) {
+          const fallbackHits = await clientFallbackSearch(user.uid, trimmedTerm);
+          if (active) {
+            setHits(fallbackHits);
+            setActiveIndex(0);
+            setSearched(true);
+          }
+          return;
+        }
         const payload = await response.json() as SearchPayload;
-        if (!response.ok) throw new Error(localizedSearchError(response.status, isEn));
+        if (!response.ok) throw new Error(localizedSearchError(response.status, en));
         if (active) { setHits(Array.isArray(payload.results) ? payload.results : []); setActiveIndex(0); setSearched(true); }
       } catch (cause) {
         if (active && !(cause instanceof DOMException && cause.name === "AbortError")) {
-          setError(cause instanceof Error ? cause.message : (isEn ? "Search failed." : "Không thể tìm kiếm.")); setSearched(true); setHits([]);
+          setError(cause instanceof Error ? cause.message : (en ? "Search failed." : "Không thể tìm kiếm.")); setSearched(true); setHits([]);
         }
       } finally { if (active) setLoading(false); }
     }, 300);
     return () => { active = false; window.clearTimeout(timer); abortRef.current?.abort(); };
-  }, [open, term, user, isEn]);
+  }, [hasSearchQuery, trimmedTerm, user]);
 
   useEffect(() => {
     if (!open) return;
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [open]);
 
+  const visibleHits = hasSearchQuery ? hits : [];
+  const visibleLoading = hasSearchQuery && loading;
+  const visibleSearched = hasSearchQuery && searched;
+  const visibleError = hasSearchQuery ? error : "";
+
   function onInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "ArrowDown" && hits.length) { event.preventDefault(); setActiveIndex(current => Math.min(current + 1, hits.length - 1)); }
-    if (event.key === "ArrowUp" && hits.length) { event.preventDefault(); setActiveIndex(current => Math.max(0, current - 1)); }
-    if (event.key === "Enter" && hits[activeIndex]) { event.preventDefault(); window.location.assign(resultHref(hits[activeIndex], term)); setOpen(false); }
+    if (event.key === "ArrowDown" && visibleHits.length) { event.preventDefault(); setActiveIndex(current => Math.min(current + 1, visibleHits.length - 1)); }
+    if (event.key === "ArrowUp" && visibleHits.length) { event.preventDefault(); setActiveIndex(current => Math.max(0, current - 1)); }
+    if (event.key === "Enter" && visibleHits[activeIndex]) { event.preventDefault(); window.location.assign(resultHref(visibleHits[activeIndex], term)); setOpen(false); }
   }
 
   return <div className="global-search-root">
-    <button type="button" className="icon-button" aria-label={isEn ? "Open global search" : "Mở tìm kiếm toàn trang"} aria-expanded={open} aria-haspopup="dialog" onClick={() => { setOpen(value => !value); setTerm(""); window.setTimeout(() => inputRef.current?.focus(), 0); }}>
-      {open ? <X size={17}/> : <Search size={17}/>}
+    <button ref={triggerRef} type="button" className="icon-button" aria-label={isEn ? "Open global search" : "Mở tìm kiếm toàn trang"} aria-expanded={open} aria-haspopup="dialog" onClick={() => { setOpen(value => !value); setTerm(""); setHits([]); setError(""); setSearched(false); setActiveIndex(0); window.setTimeout(() => inputRef.current?.focus(), 0); }}>
+      {open ? <X size={17} aria-hidden="true"/> : <Search size={17} aria-hidden="true"/>}
     </button>
     {open && <div className="global-search-panel" role="dialog" aria-label={isEn ? "Global search" : "Tìm kiếm toàn trang"} aria-modal="false">
-      <div className="global-search-input"><Search size={16}/><input ref={inputRef} autoFocus value={term} onChange={event => setTerm(event.target.value)} placeholder={isEn ? "Search news, opportunities, tools, materials, Forum..." : "Tìm tin tức, cơ hội, công cụ, tài liệu, diễn đàn..."} aria-label={isEn ? "Search all STP content" : "Tìm kiếm toàn bộ nội dung STP"} aria-controls="global-search-results" aria-activedescendant={hits[activeIndex] ? `global-search-${hits[activeIndex].id}` : undefined} onKeyDown={onInputKeyDown}/></div>
-      <div className="global-search-results" id="global-search-results" role="listbox" aria-label={isEn ? "Search results" : "Kết quả tìm kiếm"} aria-busy={loading} aria-live="polite">
-        {term.trim().length < 2 ? <p className="muted global-search-hint">{isEn ? "Enter at least 2 characters to search across STP." : "Nhập ít nhất 2 ký tự để tìm trên toàn STP."}</p> : loading ? <p className="muted global-search-hint"><LoaderCircle size={14} className="spin"/> {isEn ? "Searching..." : "Đang tìm kiếm..."}</p> : error ? <p className="muted global-search-hint" role="alert">{error}</p> : hits.length ? hits.map((hit, index) => <Link key={`${hit.type}-${hit.id}`} id={`global-search-${hit.id}`} role="option" aria-selected={index === activeIndex} href={resultHref(hit, term)} className={`global-search-hit${index === activeIndex ? " active" : ""}`} onMouseEnter={() => setActiveIndex(index)} onClick={() => setOpen(false)}><span className="global-search-hit-type">{TYPE_LABELS[hit.type]?.[isEn ? "en" : "vi"] || hit.type}</span><strong>{hit.title || (isEn ? "Untitled" : "Chưa có tiêu đề")}</strong>{hit.summary && <span>{hit.summary.slice(0, 150)}</span>}<ArrowUpRight size={14}/></Link>) : searched ? <p className="muted global-search-hint">{isEn ? "No matching results found." : "Không tìm thấy kết quả phù hợp."}</p> : null}
+      <div className="global-search-input"><Search size={16} aria-hidden="true"/><input ref={inputRef} autoFocus value={term} onChange={event => { const next = event.target.value; setTerm(next); if (next.trim().length < 2) { setHits([]); setError(""); setSearched(false); setLoading(false); } }} placeholder={isEn ? "Search news, opportunities, tools, materials, Forum..." : "Tìm tin tức, cơ hội, công cụ, tài liệu, diễn đàn..."} aria-label={isEn ? "Search all STP content" : "Tìm kiếm toàn bộ nội dung STP"} aria-controls="global-search-results" aria-activedescendant={visibleHits[activeIndex] ? `global-search-${visibleHits[activeIndex].id}` : undefined} onKeyDown={onInputKeyDown}/></div>
+      <div className="global-search-results" id="global-search-results" role="listbox" aria-label={isEn ? "Search results" : "Kết quả tìm kiếm"} aria-busy={visibleLoading} aria-live="polite">
+        {trimmedTerm.length < 2 ? <p className="muted global-search-hint">{isEn ? "Enter at least 2 characters to search across STP." : "Nhập ít nhất 2 ký tự để tìm trên toàn STP."}</p> : visibleLoading ? <p className="muted global-search-hint"><LoaderCircle size={14} className="spin" aria-hidden="true"/> {isEn ? "Searching..." : "Đang tìm kiếm..."}</p> : visibleError ? <p className="muted global-search-hint" role="alert">{visibleError}</p> : visibleHits.length ? visibleHits.map((hit, index) => <Link key={`${hit.type}-${hit.id}`} id={`global-search-${hit.id}`} role="option" aria-selected={index === activeIndex} href={resultHref(hit, term)} className={`global-search-hit${index === activeIndex ? " active" : ""}`} onMouseEnter={() => setActiveIndex(index)} onClick={() => setOpen(false)}><span className="global-search-hit-type">{TYPE_LABELS[hit.type]?.[isEn ? "en" : "vi"] || hit.type}</span><strong>{hit.title || (isEn ? "Untitled" : "Chưa có tiêu đề")}</strong>{hit.summary && <span>{hit.summary.slice(0, 150)}</span>}<ArrowUpRight size={14} aria-hidden="true"/></Link>) : visibleSearched ? <p className="muted global-search-hint">{isEn ? "No matching results found." : "Không tìm thấy kết quả phù hợp."}</p> : null}
       </div>
       <div className="global-search-foot">{isEn ? "Search covers published news, opportunities, tools, materials and Forum posts." : "Tìm kiếm tin tức, cơ hội, công cụ, tài liệu và bài viết Forum đã xuất bản."}</div>
     </div>}

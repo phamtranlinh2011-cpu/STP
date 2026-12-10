@@ -1,15 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bookmark, ExternalLink, Trash2 } from "lucide-react";
+import { collection, deleteDoc, doc, getDocs, limit, query, where } from "firebase/firestore";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
+import { db } from "@/lib/firebase/client";
+import { setBookmarkCacheEntry } from "@/lib/bookmarks-cache";
 
 type SavedItem = { id: string; uid: string; itemId: string; itemType: string; title: string; path: string; category?: string; createdAt?: string | null };
+
+function toMillis(ts: unknown): number {
+  if (ts && typeof ts === "object" && "toMillis" in ts && typeof (ts as { toMillis?: unknown }).toMillis === "function") return (ts as { toMillis: () => number }).toMillis();
+  if (typeof ts === "string") return Date.parse(ts) || 0;
+  return 0;
+}
 
 export default function BookmarksPage() {
   const { user, locale } = useApp();
@@ -18,22 +27,33 @@ export default function BookmarksPage() {
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
 
   const load = useCallback(async () => {
+    await Promise.resolve();
     if (!user) { setItems([]); setLoading(false); return; }
     setLoading(true); setError("");
     try {
       const token = await user.getIdToken();
       const response = await fetch("/api/bookmarks", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      if (response.status === 503 && db) {
+        const snap = await getDocs(query(collection(db, "bookmarks"), where("uid", "==", user.uid), limit(100)));
+        const rows = snap.docs
+          .map((item) => ({ id: item.id, ...item.data() } as SavedItem))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setItems(rows);
+        return;
+      }
       const payload = await response.json() as { items?: SavedItem[]; message?: string };
-      if (!response.ok || !Array.isArray(payload.items)) throw new Error(payload.message || (isEn ? "Unable to load saved items." : "Không thể tải danh sách đã lưu."));
+      if (!response.ok || !Array.isArray(payload.items)) throw new Error(payload.message || (isEnRef.current ? "Unable to load saved items." : "Không thể tải danh sách đã lưu."));
       setItems(payload.items);
     } catch (err) {
-      setError(err instanceof Error ? err.message : (isEn ? "Unable to load saved items." : "Không thể tải danh sách đã lưu."));
+      setError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load saved items." : "Không thể tải danh sách đã lưu."));
     } finally { setLoading(false); }
-  }, [user, isEn]);
+  }, [user]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
 
   async function remove(item: SavedItem) {
     if (!user || busyId) return;
@@ -41,11 +61,18 @@ export default function BookmarksPage() {
     try {
       const token = await user.getIdToken();
       const response = await fetch(`/api/bookmarks?id=${encodeURIComponent(item.id)}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      if (response.status === 503 && db) {
+        await deleteDoc(doc(db, "bookmarks", item.id));
+        setItems(current => current.filter(entry => entry.id !== item.id));
+        setBookmarkCacheEntry(user.uid, item.id, null);
+        return;
+      }
       const payload = await response.json() as { message?: string };
-      if (!response.ok) throw new Error(payload.message || (isEn ? "Unable to remove this saved item." : "Không thể bỏ lưu mục này."));
+      if (!response.ok) throw new Error(payload.message || (isEnRef.current ? "Unable to remove this saved item." : "Không thể bỏ lưu mục này."));
       setItems(current => current.filter(entry => entry.id !== item.id));
+      setBookmarkCacheEntry(user.uid, item.id, null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : (isEn ? "Unable to remove this saved item." : "Không thể bỏ lưu mục này."));
+      setError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to remove this saved item." : "Không thể bỏ lưu mục này."));
     } finally { setBusyId(null); }
   }
 

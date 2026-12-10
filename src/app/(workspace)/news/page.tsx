@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collection, getDocs, limit, orderBy, query, where } from "firebase/firestore";
 import { CalendarDays, Newspaper, Search } from "lucide-react";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
@@ -9,7 +9,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { db } from "@/lib/firebase/client";
-import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate } from "@/lib/utils";
 import { useApp } from "@/components/providers/app-provider";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
@@ -25,6 +25,8 @@ function toMillis(ts: unknown): number {
 export default function NewsPage() {
   const { locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [items, setItems] = useState<NewsItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -32,11 +34,13 @@ export default function NewsPage() {
 
   useEffect(() => {
     const initialQuery = new URLSearchParams(window.location.search).get("q");
-    if (initialQuery) setSearch(initialQuery);
+    if (initialQuery) Promise.resolve().then(() => setSearch(initialQuery));
   }, []);
 
   const load = useCallback(async () => {
-    if (!db) { setLoading(false); setError(isEn ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
+    await Promise.resolve();
+    const en = isEnRef.current;
+    if (!db) { setLoading(false); setError(en ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
     setLoading(true); setError("");
     try {
       let rows: NewsItem[];
@@ -52,12 +56,12 @@ export default function NewsPage() {
       try { rows = await includeSearchTarget(db, "news", rows); } catch { /* Search result target is optional; keep the published feed usable. */ }
       setItems(rows);
     } catch (cause) {
-      setError(isEn ? "Unable to load news. Check your connection and retry." : "Không thể tải tin tức. Hãy kiểm tra kết nối và thử lại.");
-      if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) handleFirestoreError(cause, OperationType.LIST, "news");
+      setError(isEnRef.current ? "Unable to load news. Check your connection and retry." : "Không thể tải tin tức. Hãy kiểm tra kết nối và thử lại.");
+      if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) logFirestoreError(cause, OperationType.LIST, "news");
     } finally { setLoading(false); }
-  }, [isEn]);
+  }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
   useSearchTargetHighlight(items);
   const filtered = useMemo(() => {
     const needle = normalizeSearchText(search);

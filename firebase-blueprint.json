@@ -74,10 +74,11 @@
       "properties": {
         "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
+        "studentId": { "type": "string", "minLength": 5, "maxLength": 20 },
         "studentIdMasked": { "type": "string", "minLength": 4, "maxLength": 20 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["fullName", "username", "studentIdMasked", "createdAt"]
+      "required": ["fullName", "username", "studentId", "createdAt"]
     },
     "AdminRole": {
       "title": "AdminRole",
@@ -111,6 +112,8 @@
         "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "status": { "type": "string", "enum": ["published", "hidden", "archived"] },
         "reactionCount": { "type": "integer" },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "imagePath": { "type": "string", "maxLength": 256 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -288,6 +291,20 @@
         "expiresAt": { "type": "string", "format": "date-time" }
       },
       "required": ["windowStartedAt", "attempts", "blockedUntil", "expiresAt"]
+    },
+    "AccountDeletionRequest": {
+      "title": "AccountDeletionRequest",
+      "description": "Member request to delete their STP account pending administrator review.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "status": { "type": "string", "enum": ["pending", "reviewing", "approved", "processing", "failed", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "email", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -378,6 +395,10 @@
     "/authLoginAttempts/{attemptId}": {
       "schema": { "$ref": "#/entities/AuthLoginAttempt" },
       "description": "Server-only rate limiting records."
+    },
+    "/accountDeletionRequests/{uid}": {
+      "schema": { "$ref": "#/entities/AccountDeletionRequest" },
+      "description": "Account deletion requests submitted by members."
     }
   }
 }

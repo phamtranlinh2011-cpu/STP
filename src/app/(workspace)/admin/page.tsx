@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
+import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -31,9 +31,11 @@ import {
 import { PageHeading } from "@/components/ui/page-heading";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
+import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
-import { handleFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { resolveAdminRole } from "@/lib/firebase/onboarding";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { logAdminAction } from "@/lib/audit-client";
 import { syncSearchIndex } from "@/lib/search-client";
@@ -117,6 +119,8 @@ function AdminPageInner() {
   const initialTab = searchParams.get("tab");
   const { user, authLoading, userRole, locale } = useApp();
   const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [role, setRole] = useState<string | undefined>();
   const [checkingRole, setCheckingRole] = useState(true);
   const [activeTab, setActiveTab] = useState<AdminTab>(
@@ -130,6 +134,7 @@ function AdminPageInner() {
   const [loadingData, setLoadingData] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
@@ -154,6 +159,8 @@ function AdminPageInner() {
 
     async function check() {
       if (authLoading) return;
+      await Promise.resolve();
+      if (!active) return;
       setCheckingRole(true);
 
       if (!user || !user.emailVerified) {
@@ -166,18 +173,22 @@ function AdminPageInner() {
 
       try {
         const token = await user.getIdTokenResult();
-        let nextRole = token.claims.mustChangePassword === true ? undefined : typeof token.claims.role === "string" ? token.claims.role : undefined;
-        if (!nextRole && token.claims.mustChangePassword !== true && db) {
+        let dbRole: unknown;
+        if (token.claims.mustChangePassword !== true && db) {
           try {
             const adminSnap = await getDoc(doc(db, "admins", user.uid));
-            const dbRole = adminSnap.data()?.role;
-            if (dbRole === "admin" || dbRole === "super_admin") {
-              nextRole = dbRole;
-            }
+            dbRole = adminSnap.data()?.role;
           } catch {
             // No admins doc for non-admin accounts.
           }
         }
+        const nextRole = resolveAdminRole({
+          tokenRole: token.claims.role,
+          adminDocRole: dbRole,
+          email: user.email,
+          emailVerified: user.emailVerified,
+          mustChangePassword: token.claims.mustChangePassword === true,
+        }) ?? undefined;
         if (active) {
           setRole(nextRole);
         }
@@ -197,55 +208,54 @@ function AdminPageInner() {
   const effectiveRole = role || userRole || undefined;
   const hasAdminAccess = effectiveRole === "admin" || effectiveRole === "super_admin";
 
+  const loadAdminData = useCallback(async () => {
+    if (!db || !hasAdminAccess || checkingRole) return;
+    await Promise.resolve();
+    setLoadingData(true);
+    setLoadError("");
+    setError("");
+    try {
+      const fetchList = async <T extends { createdAt?: unknown }>(name: string) => {
+        try {
+          const snap = await getDocs(query(collection(db!, name), orderBy("createdAt", "desc"), limit(50)));
+          return snap.docs.map((d) => ({ id: d.id, ...d.data() } as T & { id: string }));
+        } catch (indexErr) {
+          const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
+          if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
+            const snap = await getDocs(query(collection(db!, name), limit(50)));
+            return snap.docs
+              .map((d) => ({ id: d.id, ...d.data() } as T & { id: string }))
+              .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          }
+          throw indexErr;
+        }
+      };
+
+      const [matRows, toolRows, oppRows] = await Promise.all([
+        fetchList<MaterialRecord>("materials"),
+        fetchList<ToolRecord>("tools"),
+        fetchList<OpportunityRecord>("opportunities"),
+      ]);
+      setMaterials(matRows);
+      setTools(toolRows);
+      setOpportunities(oppRows);
+    } catch (err) {
+      setLoadError(isEnRef.current ? "Unable to load admin data from Firestore." : "Không thể tải dữ liệu quản trị từ Firestore.");
+      if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+        logFirestoreError(err, OperationType.LIST, "materials");
+      }
+    } finally {
+      setLoadingData(false);
+    }
+  }, [hasAdminAccess, checkingRole]);
+
   useEffect(() => {
     let active = true;
-    async function loadAdminData() {
-      if (!db || !hasAdminAccess || checkingRole) return;
-      await Promise.resolve();
-      if (!active) return;
-      setLoadingData(true);
-      setError("");
-      try {
-        const fetchList = async <T extends { createdAt?: unknown }>(name: string) => {
-          try {
-            const snap = await getDocs(query(collection(db!, name), orderBy("createdAt", "desc"), limit(50)));
-            return snap.docs.map((d) => ({ id: d.id, ...d.data() } as T & { id: string }));
-          } catch (indexErr) {
-            const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
-            if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
-              const snap = await getDocs(query(collection(db!, name), limit(50)));
-              return snap.docs
-                .map((d) => ({ id: d.id, ...d.data() } as T & { id: string }))
-                .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-            }
-            throw indexErr;
-          }
-        };
-
-        const [matRows, toolRows, oppRows] = await Promise.all([
-          fetchList<MaterialRecord>("materials"),
-          fetchList<ToolRecord>("tools"),
-          fetchList<OpportunityRecord>("opportunities"),
-        ]);
-        if (active) {
-          setMaterials(matRows);
-          setTools(toolRows);
-          setOpportunities(oppRows);
-        }
-      } catch (err) {
-        if (active) setError(isEn ? "Unable to load admin data from Firestore." : "Không thể tải dữ liệu quản trị từ Firestore.");
-        if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-          handleFirestoreError(err, OperationType.LIST, "materials");
-        }
-      } finally {
-        if (active) setLoadingData(false);
-      }
-    }
-    void loadAdminData();
-    return () => {
-      active = false;
-    };
-  }, [hasAdminAccess, checkingRole]);
+    Promise.resolve().then(() => {
+      if (active) void loadAdminData();
+    });
+    return () => { active = false; };
+  }, [loadAdminData]);
 
   async function moderateMaterial(item: MaterialRecord, nextStatus: MaterialStatus) {
     if (!db) return;
@@ -276,7 +286,7 @@ function AdminPageInner() {
     } catch (err) {
       setError(isEn ? "Unable to update the material status." : "Không thể cập nhật trạng thái tài liệu.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        handleFirestoreError(err, OperationType.UPDATE, `materials/${item.id}`);
+        logFirestoreError(err, OperationType.UPDATE, `materials/${item.id}`);
       }
     } finally {
       setBusyId(null);
@@ -298,7 +308,7 @@ function AdminPageInner() {
     } catch (err) {
       setError(isEn ? "Unable to delete this item." : "Không thể xóa mục này.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        handleFirestoreError(err, OperationType.DELETE, `${colName}/${id}`);
+        logFirestoreError(err, OperationType.DELETE, `${colName}/${id}`);
       }
     } finally {
       setBusyId(null);
@@ -362,7 +372,7 @@ function AdminPageInner() {
     } catch (err) {
       setError(isEn ? "Unable to create the tool." : "Không thể tạo tool mới.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        handleFirestoreError(err, OperationType.CREATE, "tools");
+        logFirestoreError(err, OperationType.CREATE, "tools");
       }
     } finally {
       setCreatingTool(false);
@@ -427,7 +437,7 @@ function AdminPageInner() {
     } catch (err) {
       setError(isEn ? "Unable to create the opportunity." : "Không thể tạo cơ hội mới.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        handleFirestoreError(err, OperationType.CREATE, "opportunities");
+        logFirestoreError(err, OperationType.CREATE, "opportunities");
       }
     } finally {
       setCreatingOpp(false);
@@ -448,7 +458,7 @@ function AdminPageInner() {
         description={isEn ? "Review member-submitted materials, manage student tools and publish opportunities for the community." : "Kiểm duyệt tài liệu do thành viên gửi lên, quản lý Tool và đăng tải cơ hội mới cho cộng đồng."}
       />
       {checkingRole ? (
-        <div className="card card-pad">{isEn ? "Checking permissions..." : "Đang kiểm tra quyền..."}</div>
+        <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"}/>
       ) : !hasAdminAccess ? (
         <section className="card card-pad" style={{ textAlign: "center", padding: 42 }}>
           <ShieldAlert size={34} color="var(--red)" />
@@ -493,35 +503,41 @@ function AdminPageInner() {
             <Link className="btn btn-outline" href="/admin/monitoring">{isEn ? "Monitoring" : "Giám sát"}</Link>
             {effectiveRole === "super_admin" && <Link className="btn btn-outline" href="/admin/users">{isEn ? "Members" : "Thành viên"}</Link>}
           </div>
-          <div className="toolbar" style={{ marginBottom: 18 }}>
+          <div className="toolbar" style={{ marginBottom: 18 }} role="tablist" aria-label={isEn ? "Admin management sections" : "Các mục quản trị"}>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "materials"}
               className={`btn ${activeTab === "materials" ? "btn-primary" : "btn-outline"}`}
               onClick={() => setActiveTab("materials")}
             >
-              <BookOpen size={15} />
+              <BookOpen size={15} aria-hidden="true" />
               {isEn ? "Review materials" : "Duyệt tài liệu"} {pendingCount > 0 ? `(${pendingCount})` : ""}
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "tools"}
               className={`btn ${activeTab === "tools" ? "btn-primary" : "btn-outline"}`}
               onClick={() => setActiveTab("tools")}
             >
-              <Wrench size={15} />
+              <Wrench size={15} aria-hidden="true" />
               {isEn ? "Manage tools" : "Quản lý Tool"}
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={activeTab === "opportunities"}
               className={`btn ${activeTab === "opportunities" ? "btn-primary" : "btn-outline"}`}
               onClick={() => setActiveTab("opportunities")}
             >
-              <BriefcaseBusiness size={15} />
+              <BriefcaseBusiness size={15} aria-hidden="true" />
               {isEn ? "Manage opportunities" : "Quản lý cơ hội"}
             </button>
           </div>
 
-          {error && <div className="alert">{error}</div>}
-          {message && <div className="alert success">{message}</div>}
+          {error && <div className="alert" role="status">{error}</div>}
+          {message && <div className="alert success" role="status">{message}</div>}
 
           {activeTab === "materials" && (
             <section className="card card-pad">
@@ -532,11 +548,12 @@ function AdminPageInner() {
                     {isEn ? "Member submissions are held for review and appear on Materials only after approval." : "Tài liệu thành viên gửi lên mặc định chờ duyệt và chỉ hiển thị ở trang Tài liệu sau khi bạn xác nhận."}
                   </p>
                 </div>
-                <div className="toolbar">
+                <div className="toolbar" role="group" aria-label={isEn ? "Material status filters" : "Lọc trạng thái tài liệu"}>
                   {(["pending", "published", "rejected", "all"] as const).map((statusKey) => (
                     <button
                       key={statusKey}
                       type="button"
+                      aria-pressed={materialFilter === statusKey}
                       className={`btn ${materialFilter === statusKey ? "btn-primary" : "btn-outline"}`}
                       style={{ minHeight: 32, padding: "0 11px" }}
                       onClick={() => setMaterialFilter(statusKey)}
@@ -555,6 +572,8 @@ function AdminPageInner() {
 
               {loadingData ? (
                 <LoadingSkeleton rows={4} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/>
+              ) : loadError && materials.length === 0 ? (
+                <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={loadError} retry={() => void loadAdminData()} retryLabel={isEn ? "Try again" : "Thử lại"}/>
               ) : filteredMaterials.length === 0 ? (
                 <EmptyState
                   icon={BookOpen}
@@ -653,6 +672,13 @@ function AdminPageInner() {
                 </div>
                 {loadingData ? (
                   <LoadingSkeleton rows={4} label={isEn ? "Loading items" : "Đang tải nội dung"}/>
+                ) : loadError && tools.length === 0 ? (
+                  <ErrorState
+                    title={isEn ? "Could not load tools" : "Không thể tải danh sách Tool"}
+                    description={loadError}
+                    retry={() => void loadAdminData()}
+                    retryLabel={isEn ? "Retry" : "Thử lại"}
+                  />
                 ) : tools.length === 0 ? (
                   <EmptyState
                     icon={Wrench}
@@ -780,6 +806,13 @@ function AdminPageInner() {
                 </div>
                 {loadingData ? (
                   <LoadingSkeleton rows={4} label={isEn ? "Loading items" : "Đang tải nội dung"}/>
+                ) : loadError && opportunities.length === 0 ? (
+                  <ErrorState
+                    title={isEn ? "Could not load opportunities" : "Không thể tải danh sách cơ hội"}
+                    description={loadError}
+                    retry={() => void loadAdminData()}
+                    retryLabel={isEn ? "Retry" : "Thử lại"}
+                  />
                 ) : opportunities.length === 0 ? (
                   <EmptyState
                     icon={BriefcaseBusiness}

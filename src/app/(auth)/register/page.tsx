@@ -3,12 +3,16 @@
 import Link from "next/link";
 import { FormEvent, useState } from "react";
 import {
+  createUserWithEmailAndPassword,
   signInWithCustomToken,
   sendEmailVerification,
   signOut,
+  updateProfile,
 } from "firebase/auth";
+import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
-import { auth } from "@/lib/firebase/client";
+import { auth, db } from "@/lib/firebase/client";
+import { maskStudentId } from "@/lib/firebase/onboarding";
 import { Brand } from "@/components/brand";
 import { useApp } from "@/components/providers/app-provider";
 
@@ -70,18 +74,51 @@ export default function RegisterPage() {
 
     setBusy(true);
     try {
+      const cleanFullName = fullName.trim().replace(/\s+/g, " ").slice(0, 60);
+      const cleanUsername = username.trim().toLowerCase();
+      const cleanEmail = email.trim().toLowerCase();
+      const cleanStudentId = studentId.trim().toUpperCase();
+      if (cleanFullName.length < 2) throw new Error(tr("Họ và tên cần ít nhất 2 ký tự.", "Full name must contain at least 2 characters."));
+      if (!/^[a-z0-9_.]{3,20}$/.test(cleanUsername)) throw new Error(tr("Username cần từ 3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới.", "Username must be 3–20 lowercase letters, numbers, dots or underscores."));
+      if (!cleanEmail.endsWith("@gmail.com")) throw new Error(tr("Chỉ chấp nhận địa chỉ Gmail (@gmail.com).", "Only Gmail addresses (@gmail.com) are accepted."));
+      if (!/^[A-Z0-9-]{5,20}$/.test(cleanStudentId)) throw new Error(tr("Mã sinh viên không hợp lệ (5–20 ký tự chữ/số).", "Invalid student ID (5–20 alphanumeric characters)."));
+      if (password.length < 10) throw new Error(tr("Mật khẩu cần tối thiểu 10 ký tự.", "Password must be at least 10 characters."));
+
       const response = await fetch("/api/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          fullName,
-          username,
-          email,
-          studentId,
+          fullName: cleanFullName,
+          username: cleanUsername,
+          email: cleanEmail,
+          studentId: cleanStudentId,
           password,
           agree,
         }),
       });
+
+      if (response.status === 503) {
+        const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        await updateProfile(credential.user, { displayName: cleanFullName });
+        if (db) {
+          try {
+            await setDoc(doc(db, "pendingRegistrations", credential.user.uid), {
+              fullName: cleanFullName,
+              username: cleanUsername,
+              studentId: cleanStudentId,
+              studentIdMasked: maskStudentId(cleanStudentId),
+              createdAt: serverTimestamp(),
+            });
+          } catch {
+            // Profile fallback will still complete onboarding after email verification.
+          }
+        }
+        await sendEmailVerification(credential.user);
+        await signOut(auth);
+        setDone(true);
+        return;
+      }
+
       const data = (await response.json()) as {
         message?: string;
         customToken?: string;
@@ -95,8 +132,6 @@ export default function RegisterPage() {
         setDone(true);
         return;
       }
-
-
 
       throw new Error(tr("Không thể khởi tạo phiên đăng ký.", "Unable to initialize the registration session." ));
     } catch (caught) {
