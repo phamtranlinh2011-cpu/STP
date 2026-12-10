@@ -31,16 +31,16 @@ const GUEST_OPEN_PATHS = new Set(["/", "/about", "/terms", "/privacy"]);
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, authLoading, userRole, memberId, mustChangePassword, theme, locale, preferences, setTheme, setLocale, t } = useApp();
+  const { user, authLoading, accountReady, userRole, memberId, mustChangePassword, theme, locale, preferences, setTheme, setLocale, t } = useApp();
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [preferenceError, setPreferenceError] = useState("");
 
 
   useEffect(() => {
-    if (!db || !user || !user.emailVerified) { return; }
+    if (!db || !user || !user.emailVerified || !accountReady) { return; }
     const unreadQuery = query(collection(db, "notifications"), where("uid", "==", user.uid), where("isRead", "==", false), limit(100));
     return onSnapshot(unreadQuery, snapshot => setUnreadNotifications(snapshot.size), () => setUnreadNotifications(0));
-  }, [user]);
+  }, [user, accountReady]);
 
   useEffect(() => {
     if (user && mustChangePassword && pathname !== "/settings") router.replace("/settings?forcePasswordChange=1");

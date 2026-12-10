@@ -13,6 +13,7 @@ import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
 import { maskStudentId } from "@/lib/firebase/onboarding";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { Brand } from "@/components/brand";
 import { useApp } from "@/components/providers/app-provider";
 
@@ -84,20 +85,24 @@ export default function RegisterPage() {
       if (!/^[A-Z0-9-]{5,20}$/.test(cleanStudentId)) throw new Error(tr("Mã sinh viên không hợp lệ (5–20 ký tự chữ/số).", "Invalid student ID (5–20 alphanumeric characters)."));
       if (password.length < 10) throw new Error(tr("Mật khẩu cần tối thiểu 10 ký tự.", "Password must be at least 10 characters."));
 
-      const response = await fetch("/api/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fullName: cleanFullName,
-          username: cleanUsername,
-          email: cleanEmail,
-          studentId: cleanStudentId,
-          password,
-          agree,
-        }),
-      });
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        response = await fetch("/api/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fullName: cleanFullName,
+            username: cleanUsername,
+            email: cleanEmail,
+            studentId: cleanStudentId,
+            password,
+            agree,
+          }),
+        });
+      }
 
-      if (response.status === 503) {
+      if (!response || response.status === 503) {
         const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         await updateProfile(credential.user, { displayName: cleanFullName });
         if (db) {

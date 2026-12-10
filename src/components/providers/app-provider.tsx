@@ -6,7 +6,8 @@ import { doc, getDoc, serverTimestamp, updateDoc } from "firebase/firestore";
 import { MotionConfig } from "motion/react";
 import { auth, db, isFirebaseConfigured } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
-import { ensureClientMemberOnboarding, resolveAdminRole } from "@/lib/firebase/onboarding";
+import { ensureClientMemberOnboarding, isCompletePrivateUserRecord, resolveAdminRole } from "@/lib/firebase/onboarding";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { dictionaries, type Locale } from "@/lib/i18n";
 
 type Theme = "light" | "dark" | "system";
@@ -51,6 +52,7 @@ const DEFAULT_PREFERENCES: UserPreferences = {
 type AppContextValue = {
   user: User | null;
   authLoading: boolean;
+  accountReady: boolean;
   userRole: string | null;
   memberId: string | null;
   mustChangePassword: boolean;
@@ -97,6 +99,7 @@ function applyDocumentPreferences(prefs: UserPreferences) {
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(() => Boolean(auth));
+  const [accountReady, setAccountReady] = useState(() => !auth);
   const [userRole, setUserRole] = useState<string | null>(null);
   const [memberId, setMemberId] = useState<string | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState(false);
@@ -110,6 +113,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const preferenceWriteVersion = useRef(0);
   const lastUserId = useRef<string | null>(null);
   const lastSyncedUid = useRef<string | null>(null);
+  const lastEnsuredUid = useRef<string | null>(null);
   const authEventGeneration = useRef(0);
 
   const applyPreferencesState = useCallback((next: UserPreferences) => {
@@ -126,9 +130,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!current) {
         lastUserId.current = null;
         lastSyncedUid.current = null;
+        lastEnsuredUid.current = null;
         setUserRole(null);
         setMemberId(null);
         setMustChangePassword(false);
+        setAccountReady(true);
         const guestPreferences = normalizePreferences({ ...DEFAULT_PREFERENCES, ...readGuestPreferences() });
         persistedPreferencesRef.current = guestPreferences;
         preferenceWriteVersion.current += 1;
@@ -139,7 +145,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (lastUserId.current !== current.uid) {
         lastUserId.current = current.uid;
         lastSyncedUid.current = null;
+        lastEnsuredUid.current = null;
         setMemberId(null);
+        setAccountReady(!current.emailVerified || !db);
         persistedPreferencesRef.current = DEFAULT_PREFERENCES;
         preferenceWriteVersion.current += 1;
         preferenceWriteQueue.current = Promise.resolve();
@@ -160,8 +168,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setMustChangePassword(tokenResult.claims.mustChangePassword === true);
 
         if (db && current.emailVerified) {
-          let serverUnavailable = false;
-          if (lastSyncedUid.current !== current.uid) {
+          let serverUnavailable = !(await isFirebaseAdminAvailable());
+          if (generation !== authEventGeneration.current) return;
+          if (!serverUnavailable && lastSyncedUid.current !== current.uid) {
             const syncUid = current.uid;
             lastSyncedUid.current = syncUid;
             try {
@@ -180,17 +189,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           catch (error) { logFirestoreError(error, OperationType.GET, userPath); return; }
           if (generation !== authEventGeneration.current) return;
           let existingData = snap.exists() ? snap.data() : null;
-          let existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId) ? existingData.memberId : null;
-          if ((!snap.exists() || !existingMemberId) && serverUnavailable) {
+          let existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId) && existingData.memberId !== "000000" ? existingData.memberId : null;
+
+          let needsClientRepair = !snap.exists() || !existingMemberId || existingData?.status === "pending_email";
+          if (!needsClientRepair && serverUnavailable && lastEnsuredUid.current !== current.uid) {
+            const [privateSnap, publicSnap] = await Promise.all([
+              getDoc(doc(db, "privateUsers", current.uid)).catch(() => null),
+              existingMemberId ? getDoc(doc(db, "publicProfiles", existingMemberId)).catch(() => null) : Promise.resolve(null),
+            ]);
+            if (generation !== authEventGeneration.current) return;
+            if (!privateSnap?.exists() || !isCompletePrivateUserRecord(privateSnap.data()) || !publicSnap?.exists()) {
+              needsClientRepair = true;
+            } else {
+              lastEnsuredUid.current = current.uid;
+            }
+          }
+
+          if (needsClientRepair && serverUnavailable) {
             try {
               const onboarded = await ensureClientMemberOnboarding(db, current);
               if (generation !== authEventGeneration.current) return;
+              lastEnsuredUid.current = current.uid;
               existingMemberId = onboarded.memberId;
               existingData = {
+                ...(existingData || {}),
                 memberId: onboarded.memberId,
                 role: onboarded.role,
                 status: onboarded.status,
-                preferences: onboarded.preferences,
+                preferences: existingData?.preferences ?? onboarded.preferences,
               };
             } catch {
               // Keep safe defaults if client onboarding is deferred or blocked.
@@ -220,7 +246,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             } catch { /* Non-admin users may not have an admins document. */ }
           }
         }
-      } catch { /* Keep safe defaults if profile is unavailable. */ }
+      } catch {
+        // Keep safe defaults if profile is unavailable.
+      } finally {
+        if (generation === authEventGeneration.current) {
+          setAccountReady(true);
+        }
+      }
     });
     return () => { authEventGeneration.current += 1; unsubscribe(); };
   }, [applyPreferencesState]);
@@ -283,11 +315,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setLocale = useCallback(async (value: Locale) => updatePreferences({ locale: value }), [updatePreferences]);
 
   const value = useMemo<AppContextValue>(() => ({
-    user, authLoading, userRole, memberId, mustChangePassword,
+    user, authLoading, accountReady, userRole, memberId, mustChangePassword,
     theme: preferences.theme, locale: preferences.locale, preferences,
     t: key => dictionaries[preferences.locale][key] ?? dictionaries.vi[key],
     setTheme, setLocale, updatePreferences,
-  }), [user, authLoading, userRole, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
+  }), [user, authLoading, accountReady, userRole, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
 
   return <AppContext.Provider value={value}>
     <MotionConfig reducedMotion={preferences.reducedMotion ? "always" : "user"}>

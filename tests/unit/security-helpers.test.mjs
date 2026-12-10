@@ -75,3 +75,14 @@ test("Firebase CLI deploy targets the same named Firestore database used by the 
   const configured = Array.isArray(firebaseConfig.firestore) ? firebaseConfig.firestore : [firebaseConfig.firestore];
   assert.ok(configured.some(entry => entry?.database === appletConfig.firestoreDatabaseId), "firebase.json must target the application's Firestore database for Rules and indexes");
 });
+
+test("firestore.rules guards optional JWT claim lookups before reading claim properties", async () => {
+  const fs = await import("node:fs");
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  assert.match(rules, /function hasNoPendingPasswordChange\(\)\s*\{\s*return !\('mustChangePassword' in request\.auth\.token\)\s*\|\|\s*request\.auth\.token\.mustChangePassword != true;\s*\}/);
+  assert.match(rules, /'email_verified' in request\.auth\.token/);
+  assert.match(rules, /'email' in request\.auth\.token/);
+  const mustChangeOccurrences = rules.match(/request\.auth\.token\.mustChangePassword/g) ?? [];
+  assert.equal(mustChangeOccurrences.length, 1, "mustChangePassword must only be accessed inside hasNoPendingPasswordChange()");
+});
+

@@ -11,6 +11,7 @@ import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { setBookmarkCacheEntry } from "@/lib/bookmarks-cache";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 
 type SavedItem = { id: string; uid: string; itemId: string; itemType: string; title: string; path: string; category?: string; createdAt?: string | null };
 
@@ -21,7 +22,7 @@ function toMillis(ts: unknown): number {
 }
 
 export default function BookmarksPage() {
-  const { user, locale } = useApp();
+  const { user, accountReady, locale } = useApp();
   const [items, setItems] = useState<SavedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -32,9 +33,19 @@ export default function BookmarksPage() {
 
   const load = useCallback(async () => {
     await Promise.resolve();
-    if (!user) { setItems([]); setLoading(false); return; }
+    if (!accountReady) return;
+    if (!user || !user.emailVerified) { setItems([]); setLoading(false); return; }
     setLoading(true); setError("");
     try {
+      const useServerApi = await isFirebaseAdminAvailable();
+      if (!useServerApi && db) {
+        const snap = await getDocs(query(collection(db, "bookmarks"), where("uid", "==", user.uid), limit(100)));
+        const rows = snap.docs
+          .map((item) => ({ id: item.id, ...item.data() } as SavedItem))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setItems(rows);
+        return;
+      }
       const token = await user.getIdToken();
       const response = await fetch("/api/bookmarks", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
       if (response.status === 503 && db) {
@@ -51,7 +62,7 @@ export default function BookmarksPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load saved items." : "Không thể tải danh sách đã lưu."));
     } finally { setLoading(false); }
-  }, [user]);
+  }, [user, accountReady]);
 
   useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
 
@@ -59,6 +70,13 @@ export default function BookmarksPage() {
     if (!user || busyId) return;
     setBusyId(item.id); setError("");
     try {
+      const useServerApi = await isFirebaseAdminAvailable();
+      if (!useServerApi && db) {
+        await deleteDoc(doc(db, "bookmarks", item.id));
+        setItems(current => current.filter(entry => entry.id !== item.id));
+        setBookmarkCacheEntry(user.uid, item.id, null);
+        return;
+      }
       const token = await user.getIdToken();
       const response = await fetch(`/api/bookmarks?id=${encodeURIComponent(item.id)}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
       if (response.status === 503 && db) {

@@ -13,6 +13,7 @@ import {
 import { auth, db } from "@/lib/firebase/client";
 import { useApp } from "@/components/providers/app-provider";
 import { PageHeading } from "@/components/ui/page-heading";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 
 const sections = ["account", "appearance", "notifications", "privacy", "experience", "support"] as const;
 
@@ -143,6 +144,10 @@ export default function SettingsPage() {
     if (!window.confirm(isEn ? "Sign out this account from all devices? You will need to sign in again." : "Đăng xuất tài khoản khỏi tất cả thiết bị? Bạn sẽ cần đăng nhập lại.")) return;
     setBusy(true);
     try {
+      if (!(await isFirebaseAdminAvailable())) {
+        notify("error", isEn ? "Revoking sessions on other devices requires server Admin credentials. Signing out of this device works immediately below." : "Thu hồi phiên trên thiết bị khác cần cấu hình máy chủ Admin. Bạn có thể đăng xuất trực tiếp khỏi thiết bị này.");
+        return;
+      }
       const token = await user.getIdToken();
       const response = await fetch("/api/account/sessions/revoke", { method: "POST", headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
       if (response.status === 503) {
@@ -161,9 +166,13 @@ export default function SettingsPage() {
     if (!window.confirm(isEn ? "Submit an account deletion request? This does not immediately delete your account." : "Gửi yêu cầu xóa tài khoản? Thao tác này chưa xóa tài khoản ngay lập tức.")) return;
     setBusy(true);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch("/api/account/deletion-request", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ confirmation: deletionPhrase }), cache: "no-store" });
-      if (response.status === 503 && db) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/account/deletion-request", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ confirmation: deletionPhrase }), cache: "no-store" });
+      }
+      if ((!response || response.status === 503) && db) {
         const existingSnap = await getDoc(doc(db, "accountDeletionRequests", user.uid));
         if (existingSnap.exists()) {
           setDeletionPhrase("");
@@ -180,7 +189,7 @@ export default function SettingsPage() {
         notify("success", isEn ? "Your request was received for administrator review." : "Đã nhận yêu cầu. Quản trị viên sẽ xem xét trước khi xử lý.");
         return;
       }
-      if (!response.ok) throw new Error("request failed");
+      if (!response || !response.ok) throw new Error("request failed");
       setDeletionPhrase("");
       notify("success", isEn ? "Your request was received for administrator review." : "Đã nhận yêu cầu. Quản trị viên sẽ xem xét trước khi xử lý.");
     } catch { notify("error", isEn ? "Could not submit the deletion request." : "Không thể gửi yêu cầu xóa tài khoản."); }

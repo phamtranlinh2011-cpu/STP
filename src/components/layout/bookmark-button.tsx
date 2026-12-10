@@ -15,12 +15,12 @@ import {
 type BookmarkType = "news" | "opportunity" | "tool" | "material" | "forumPost";
 
 export function BookmarkButton({ itemId, itemType, title, path, category }: { itemId: string; itemType: BookmarkType; title: string; path: string; category?: string }) {
-  const { user, locale } = useApp();
+  const { user, accountReady, locale } = useApp();
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [known, setKnown] = useState(false);
 
-  const uid = user?.uid ?? null;
+  const uid = user?.emailVerified ? user.uid : null;
   const bookmarkId = uid ? `${uid}_${itemType}_${itemId}` : "";
 
   useEffect(() => {
@@ -31,6 +31,9 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
         setSaved(false);
         setKnown(true);
       });
+      return () => { active = false; };
+    }
+    if (!accountReady) {
       return () => { active = false; };
     }
 
@@ -58,7 +61,7 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
       active = false;
       unsubscribe();
     };
-  }, [uid, bookmarkId]);
+  }, [uid, bookmarkId, accountReady]);
 
   async function toggle() {
     if (!user || !db || busy || !bookmarkId) return;

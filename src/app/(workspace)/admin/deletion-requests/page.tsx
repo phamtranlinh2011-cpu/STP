@@ -9,6 +9,7 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { auth, db } from "@/lib/firebase/client";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { formatDate } from "@/lib/utils";
 
 type RequestRow = { id: string; uid: string; email: string; status: string; createdAt: string | null; reviewedAt: string | null; reviewerUid: string | null };
@@ -38,9 +39,13 @@ export default function AdminDeletionRequestsPage() {
     if (!auth?.currentUser) { setLoading(false); setError(isEnRef.current ? "Sign in again to continue." : "Vui lòng đăng nhập lại."); return; }
     setLoading(true); setError("");
     try {
-      const token = await auth.currentUser.getIdToken();
-      const response = await fetch(`/api/admin/deletion-requests?status=${filter}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
-      if (response.status === 503 && db) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch(`/api/admin/deletion-requests?status=${filter}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      }
+      if ((!response || response.status === 503) && db) {
         const snap = await getDocs(query(collection(db, "accountDeletionRequests"), where("status", "==", filter), limit(100)));
         const list = snap.docs
           .map((item) => {
@@ -59,6 +64,7 @@ export default function AdminDeletionRequestsPage() {
         setRows(list);
         return;
       }
+      if (!response) throw new Error("Request failed");
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Request failed");
       setRows(Array.isArray(data.requests) ? data.requests : []);
@@ -76,9 +82,13 @@ export default function AdminDeletionRequestsPage() {
     if (!auth?.currentUser) return;
     setBusy(item.id); setError(""); setMessage("");
     try {
-      const token = await auth.currentUser.getIdToken();
-      const response = await fetch("/api/admin/deletion-requests", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, status }) });
-      if (response.status === 503 && db) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/deletion-requests", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, status }) });
+      }
+      if ((!response || response.status === 503) && db) {
         await updateDoc(doc(db, "accountDeletionRequests", item.id), {
           status,
           reviewedAt: serverTimestamp(),
@@ -88,6 +98,7 @@ export default function AdminDeletionRequestsPage() {
         setMessage(isEn ? "Request status updated." : "Đã cập nhật trạng thái yêu cầu.");
         return;
       }
+      if (!response) throw new Error("Request failed");
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Request failed");
       setRows(current => current.filter(row => row.id !== item.id));

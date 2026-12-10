@@ -15,6 +15,7 @@ import {
 import { ArrowLeft, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { auth, db, googleProvider } from "@/lib/firebase/client";
 import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { doc, getDoc } from "firebase/firestore";
 import { Brand } from "@/components/brand";
 import { useApp } from "@/components/providers/app-provider";
@@ -70,13 +71,18 @@ export default function LoginPage() {
         return;
       }
       try {
-        const idToken = await credential.user.getIdToken();
-        const syncResponse = await fetch("/api/account/sync", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${idToken}` },
-          cache: "no-store",
-        });
-        if (syncResponse.status === 503) {
+        const useServerApi = await isFirebaseAdminAvailable();
+        let syncStatus = 503;
+        if (useServerApi) {
+          const idToken = await credential.user.getIdToken();
+          const syncResponse = await fetch("/api/account/sync", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${idToken}` },
+            cache: "no-store",
+          });
+          syncStatus = syncResponse.status;
+        }
+        if (syncStatus === 503) {
           await ensureClientMemberOnboarding(db, credential.user);
         }
         const profileSnap = await getDoc(doc(db, "users", credential.user.uid));
@@ -123,17 +129,22 @@ export default function LoginPage() {
     try {
       const credential = await signInWithPopup(auth, googleProvider);
       const isNewGoogleAccount = getAdditionalUserInfo(credential)?.isNewUser === true;
-      const idToken = await credential.user.getIdToken();
-      const syncResponse = await fetch("/api/account/sync", {
-        method: "POST",
-        headers: { Authorization: "Bearer " + idToken },
-        cache: "no-store",
-      });
+      const useServerApi = await isFirebaseAdminAvailable();
+      let syncStatus = 503;
+      if (useServerApi) {
+        const idToken = await credential.user.getIdToken();
+        const syncResponse = await fetch("/api/account/sync", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + idToken },
+          cache: "no-store",
+        });
+        syncStatus = syncResponse.status;
+      }
       let hasActiveProfile = false;
       let isSuspended = false;
       if (db) {
         try {
-          if (syncResponse.status === 503 && credential.user.emailVerified) {
+          if (syncStatus === 503 && credential.user.emailVerified) {
             await ensureClientMemberOnboarding(db, credential.user);
           }
           const profile = await getDoc(doc(db, "users", credential.user.uid));
@@ -144,7 +155,7 @@ export default function LoginPage() {
         }
       }
       if (!hasActiveProfile) {
-        if (isNewGoogleAccount && !isSuspended && syncResponse.status !== 503) {
+        if (isNewGoogleAccount && !isSuspended && syncStatus !== 503) {
           try { await deleteUser(credential.user); } catch { await signOut(auth); }
         } else {
           await signOut(auth);

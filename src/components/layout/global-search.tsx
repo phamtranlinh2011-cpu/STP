@@ -7,6 +7,7 @@ import { collection, getDocs, limit, query, where } from "firebase/firestore";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 
 type SearchHit = { id: string; title: string; summary: string; category: string; type: string; path: string };
 type SearchPayload = { results?: SearchHit[]; message?: string; indexed?: boolean };
@@ -143,9 +144,13 @@ export function GlobalSearch() {
       const controller = new AbortController(); abortRef.current = controller;
       setLoading(true); setSearched(false); setError("");
       try {
-        const token = await user.getIdToken();
-        const response = await fetch(`/api/search?q=${encodeURIComponent(trimmedTerm)}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: controller.signal });
-        if (response.status === 503 && db) {
+        const useServerApi = await isFirebaseAdminAvailable();
+        let response: Response | null = null;
+        if (useServerApi) {
+          const token = await user.getIdToken();
+          response = await fetch(`/api/search?q=${encodeURIComponent(trimmedTerm)}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: controller.signal });
+        }
+        if ((!response || response.status === 503) && db) {
           const fallbackHits = await clientFallbackSearch(user.uid, trimmedTerm);
           if (active) {
             setHits(fallbackHits);
@@ -154,6 +159,7 @@ export function GlobalSearch() {
           }
           return;
         }
+        if (!response) throw new Error(localizedSearchError(503, en));
         const payload = await response.json() as SearchPayload;
         if (!response.ok) throw new Error(localizedSearchError(response.status, en));
         if (active) { setHits(Array.isArray(payload.results) ? payload.results : []); setActiveIndex(0); setSearched(true); }

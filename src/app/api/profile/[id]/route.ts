@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { DocumentData } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { signStoragePath, storagePathFromValue } from "@/lib/media-server";
 
 export const runtime = "nodejs";
@@ -37,7 +38,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       db.collection("admins").doc(decoded.uid).get(),
       db.collection("publicProfiles").doc(id).get(),
     ]);
-    const viewerIsAdmin = adminViewer.exists && ["admin", "super_admin"].includes(String(adminViewer.get("role")));
+    const viewerIsAdmin =
+      (adminViewer.exists && ["admin", "super_admin"].includes(String(adminViewer.get("role"))))
+      || isBootstrappedSuperAdminIdentity(account.email || decoded.email, decoded.email_verified === true);
     if (!viewer.exists || viewer.get("status") !== "active" || (!viewerIsAdmin && (!privateViewer.exists || privateViewer.get("verificationStatus") !== "verified" || !privateViewer.get("termsAcceptedAt")))) {
       return NextResponse.json({ message: "Hồ sơ người xem chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
     }

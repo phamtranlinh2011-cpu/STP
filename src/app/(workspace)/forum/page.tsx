@@ -19,6 +19,7 @@ import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { db, storage } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { syncSearchIndex } from "@/lib/search-client";
 import { useApp } from "@/components/providers/app-provider";
 import { formatDate } from "@/lib/utils";
@@ -99,6 +100,7 @@ export default function ForumPage() {
     const ids = rows.filter(post => post.imagePath || post.imageUrl).map(post => post.id).slice(0, 30);
     if (!user || ids.length === 0) return rows;
     try {
+      if (!(await isFirebaseAdminAvailable())) return resolveFallback(rows);
       const token = await user.getIdToken();
       const response = await fetch("/api/media/sign", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ postIds: ids }), cache: "no-store" });
       if (!response.ok) return resolveFallback(rows);
@@ -327,10 +329,14 @@ export default function ForumPage() {
       if (!authorName) throw new Error("Member profile has no name");
       let imageUrl: string | undefined;
       if (imageFile) {
-        const token = await user.getIdToken();
-        const form = new FormData(); form.append("purpose", "forum"); form.append("file", imageFile);
-        const uploadResponse = await fetch("/api/media/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, cache: "no-store" });
-        if (uploadResponse.status === 503 && storage) {
+        const useServerApi = await isFirebaseAdminAvailable();
+        let uploadResponse: Response | null = null;
+        if (useServerApi) {
+          const token = await user.getIdToken();
+          const form = new FormData(); form.append("purpose", "forum"); form.append("file", imageFile);
+          uploadResponse = await fetch("/api/media/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, cache: "no-store" });
+        }
+        if ((!uploadResponse || uploadResponse.status === 503) && storage) {
           const ext = imageFile.type === "image/png" ? "png" : imageFile.type === "image/webp" ? "webp" : "jpg";
           const safeFileName = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`;
           const clientPath = `forum-images/${user.uid}/${safeFileName}`;
@@ -339,10 +345,12 @@ export default function ForumPage() {
           imageUrl = await getDownloadURL(fileRef);
           uploadedPath = clientPath;
           uploadedViaClient = true;
-        } else {
+        } else if (uploadResponse) {
           const uploaded = await uploadResponse.json() as { path?: string; signedUrl?: string; message?: string };
           if (!uploadResponse.ok || !uploaded.path || !uploaded.signedUrl) throw new Error(uploaded.message || "Image upload failed");
           uploadedPath = uploaded.path; imageUrl = uploaded.signedUrl;
+        } else {
+          throw new Error("Image upload failed");
         }
       }
       const ref = await addDoc(collection(db, "forumPosts"), {
@@ -382,14 +390,18 @@ export default function ForumPage() {
     if (!clean) return;
     setBusyId(postId);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch("/api/forum/comment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ postId, content: clean }),
-        cache: "no-store",
-      });
-      if (response.status === 503) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/forum/comment", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ postId, content: clean }),
+          cache: "no-store",
+        });
+      }
+      if (!response || response.status === 503) {
         let userSnap = await getDoc(doc(db, "users", user.uid));
         if (!userSnap.exists()) {
           await ensureClientMemberOnboarding(db, user);
@@ -440,14 +452,18 @@ export default function ForumPage() {
     if (busyId === postId) return;
     setBusyId(postId);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch("/api/forum/reaction", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ postId }),
-        cache: "no-store",
-      });
-      if (response.status === 503) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/forum/reaction", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ postId }),
+          cache: "no-store",
+        });
+      }
+      if (!response || response.status === 503) {
         const database = db;
         const postRef = doc(database, "forumPosts", postId);
         const reactionRef = doc(database, "forumReactions", `${postId}_${user.uid}`);

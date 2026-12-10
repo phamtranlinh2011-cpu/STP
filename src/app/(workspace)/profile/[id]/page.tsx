@@ -19,6 +19,8 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db, storage } from "@/lib/firebase/client";
+import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { formatDate, initials } from "@/lib/utils";
 import { optimizeImageFile } from "@/lib/image-optimizer";
 
@@ -39,7 +41,7 @@ const EMPTY_ACTIVITY: Activity = { posts: [], comments: [], materials: [] };
 export default function MemberProfilePage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const { user, memberId: ownMemberId, locale } = useApp();
+  const { user, accountReady, memberId: ownMemberId, locale } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -94,21 +96,30 @@ export default function MemberProfilePage() {
 
   const loadProfile = useCallback(async () => {
     await Promise.resolve();
+    if (!accountReady) return;
     if (!isValidFormat || !user || !user.emailVerified) { setNotFound(!isValidFormat); setLoading(false); return; }
     setLoading(true); setNotFound(false); setLoadError(""); setFeedback(null);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch(`/api/profile/${rawId}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
-      if (response.ok) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch(`/api/profile/${rawId}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      }
+      if (response?.ok) {
         const data = await response.json() as { profile: Profile; stats: Stats; activity: Activity };
         setProfile(data.profile); setStats(data.stats); setActivity(data.activity);
         setEditFullName(data.profile.fullName); setEditBio(data.profile.bio || ""); setEditUsername(data.profile.username || "");
-      } else if (response.status === 404) {
+      } else if (response?.status === 404) {
         setProfile(null); setNotFound(true);
       } else {
         if (!db) throw new Error("Profile service unavailable");
         const database = db;
-        const snap = await getDoc(doc(database, "publicProfiles", rawId));
+        let snap = await getDoc(doc(database, "publicProfiles", rawId));
+        if (!snap.exists() && rawId === ownMemberId) {
+          await ensureClientMemberOnboarding(database, user).catch(() => null);
+          snap = await getDoc(doc(database, "publicProfiles", rawId));
+        }
         if (!snap.exists()) { setProfile(null); setNotFound(true); return; }
         const data = snap.data();
         const targetUid = String(data.uid || "");
@@ -205,7 +216,7 @@ export default function MemberProfilePage() {
       setNotFound(false);
       setLoadError(isEnRef.current ? "Unable to load this profile. Check your connection and try again." : "Không thể tải hồ sơ thành viên. Hãy kiểm tra kết nối và thử lại.");
     } finally { setLoading(false); }
-  }, [isValidFormat, rawId, user, resolveFallbackMediaUrl]);
+  }, [accountReady, isValidFormat, ownMemberId, rawId, user, resolveFallbackMediaUrl]);
 
   useEffect(() => { Promise.resolve().then(() => { void loadProfile(); }); }, [loadProfile]);
 
@@ -231,9 +242,13 @@ export default function MemberProfilePage() {
     if (!user || !profile || isOwnProfile || followBusy) return;
     setFollowBusy(true);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch("/api/social/follow", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ targetUid: profile.uid }), cache: "no-store" });
-      if (response.status === 503 && db) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/social/follow", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ targetUid: profile.uid }), cache: "no-store" });
+      }
+      if ((!response || response.status === 503) && db) {
         const database = db;
         const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
         const existing = await getDoc(followRef);
@@ -264,6 +279,7 @@ export default function MemberProfilePage() {
         }
         return;
       }
+      if (!response) throw new Error("Follow failed");
       const result = await response.json() as { following?: boolean; message?: string };
       if (!response.ok || typeof result.following !== "boolean") throw new Error(result.message || "Follow failed");
       setIsFollowing(result.following);
@@ -281,12 +297,16 @@ export default function MemberProfilePage() {
     if (!window.confirm(prompt)) return;
     setBlockBusy(true);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch("/api/social/block", {
-        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }), cache: "no-store",
-      });
-      if (response.status === 503 && db) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/social/block", {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }), cache: "no-store",
+        });
+      }
+      if ((!response || response.status === 503) && db) {
         const database = db;
         const blockRef = doc(database, "userBlocks", `${user.uid}_${profile.uid}`);
         if (nextBlocked) {
@@ -305,6 +325,7 @@ export default function MemberProfilePage() {
         setFeedback({ type: "success", text: nextBlocked ? (isEn ? "Member blocked." : "Đã chặn thành viên.") : (isEn ? "Member unblocked." : "Đã bỏ chặn thành viên.") });
         return;
       }
+      if (!response) throw new Error("Block update failed");
       const result = await response.json() as { blocked?: boolean; message?: string };
       if (!response.ok || typeof result.blocked !== "boolean") throw new Error(result.message || "Block update failed");
       setBlockedByMe(result.blocked);
@@ -326,14 +347,18 @@ export default function MemberProfilePage() {
     if (!/^[a-z0-9_.]{3,20}$/.test(cleanUsername)) { setFeedback({ type: "error", text: isEn ? "Username must use 3–20 lowercase letters, numbers, dots or underscores." : "Username cần 3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới." }); return; }
     setSaving(true); setFeedback(null);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch("/api/profile/update", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ fullName: cleanName, username: cleanUsername, bio: cleanBio }),
-        cache: "no-store",
-      });
-      if (response.status === 503 && db) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/profile/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ fullName: cleanName, username: cleanUsername, bio: cleanBio }),
+          cache: "no-store",
+        });
+      }
+      if ((!response || response.status === 503) && db) {
         const batch = writeBatch(db);
         batch.update(doc(db, "users", user.uid), { fullName: cleanName, bio: cleanBio, updatedAt: serverTimestamp() });
         batch.update(doc(db, "publicProfiles", profile.memberId), { fullName: cleanName, bio: cleanBio, updatedAt: serverTimestamp() });
@@ -349,6 +374,7 @@ export default function MemberProfilePage() {
         });
         return;
       }
+      if (!response) throw new Error("Profile update failed");
       const result = await response.json() as { message?: string; fullName?: string; username?: string; bio?: string };
       if (!response.ok) throw new Error(result.message || "Profile update failed");
       setProfile(current => current ? { ...current, fullName: cleanName, username: cleanUsername, bio: cleanBio } : current);
@@ -368,17 +394,21 @@ export default function MemberProfilePage() {
     if (file.size > maxSize) { setFeedback({ type: "error", text: kind === "avatar" ? (isEn ? "Avatar must be 3 MB or smaller." : "Ảnh đại diện tối đa 3 MB.") : (isEn ? "Cover must be 4 MB or smaller." : "Ảnh bìa tối đa 4 MB.") }); return; }
     setUploading(kind); setFeedback(null);
     try {
-      const token = await user.getIdToken();
+      const useServerApi = await isFirebaseAdminAvailable();
       const optimizedFile = await optimizeImageFile(file, kind === "avatar" ? 1024 : 1920, 0.84);
-      const form = new FormData();
-      form.append("purpose", kind);
-      form.append("file", optimizedFile);
-      const uploadResponse = await fetch("/api/media/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, cache: "no-store" });
+      const token = useServerApi ? await user.getIdToken() : "";
+      let uploadResponse: Response | null = null;
+      if (useServerApi) {
+        const form = new FormData();
+        form.append("purpose", kind);
+        form.append("file", optimizedFile);
+        uploadResponse = await fetch("/api/media/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, cache: "no-store" });
+      }
       const field = kind === "avatar" ? "avatarUrl" : "coverUrl";
       const pathField = kind === "avatar" ? "avatarPath" : "coverPath";
       const previousPath = profile[pathField] || null;
 
-      if (uploadResponse.status === 503 && storage) {
+      if ((!uploadResponse || uploadResponse.status === 503) && storage) {
         const ext = optimizedFile.type === "image/png" ? "png" : optimizedFile.type === "image/webp" ? "webp" : "jpg";
         const folder = kind === "avatar" ? "avatars" : "profile-covers";
         const clientPath = `${folder}/${user.uid}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`;
@@ -397,6 +427,7 @@ export default function MemberProfilePage() {
         return;
       }
 
+      if (!uploadResponse) throw new Error("Image upload failed");
       const uploadResult = await uploadResponse.json() as { path?: string; signedUrl?: string; message?: string };
       if (!uploadResponse.ok || !uploadResult.path || !uploadResult.signedUrl) throw new Error(uploadResult.message || "Image upload failed");
       const batch = writeBatch(db);

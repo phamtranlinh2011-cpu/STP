@@ -39,6 +39,16 @@ export type ClientOnboardingResult = {
   preferences?: Record<string, unknown>;
 };
 
+export function isCompletePrivateUserRecord(data: Record<string, unknown> | null | undefined): boolean {
+  if (!data) return false;
+  return (
+    data.verificationStatus === "verified"
+    && Boolean(data.termsAcceptedAt)
+    && typeof data.studentId === "string"
+    && data.studentId.trim().length >= 5
+  );
+}
+
 export async function ensureClientMemberOnboarding(
   db: Firestore,
   currentUser: User,
@@ -70,12 +80,31 @@ export async function ensureClientMemberOnboarding(
       throw new Error("Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.");
     }
 
-    const existingMemberId =
+    const existingPrivate = privateSnap.exists() ? privateSnap.data() : null;
+    const privateComplete = isCompletePrivateUserRecord(existingPrivate);
+
+    const rawExistingMemberId =
       typeof existingUser?.memberId === "string" && /^[0-9]{6}$/.test(existingUser.memberId) && existingUser.memberId !== "000000"
         ? existingUser.memberId
         : null;
 
-    if (existingUser && existingMemberId && privateSnap.exists()) {
+    let existingPublicSnap = rawExistingMemberId
+      ? await transaction.get(doc(db, "publicProfiles", rawExistingMemberId))
+      : null;
+
+    // Only reuse existingMemberId if publicProfiles/{id} is absent or belongs to this uid.
+    const existingMemberId =
+      rawExistingMemberId && (!existingPublicSnap?.exists() || existingPublicSnap.data()?.uid === uid)
+        ? rawExistingMemberId
+        : null;
+
+    if (
+      existingUser
+      && existingUser.status === "active"
+      && existingMemberId
+      && existingPublicSnap?.exists()
+      && privateComplete
+    ) {
       const existingRole =
         existingUser.role === "super_admin" || existingUser.role === "admin"
           ? existingUser.role
@@ -108,7 +137,12 @@ export async function ensureClientMemberOnboarding(
         ? rawUsername
         : deriveFallbackUsername(email, uid);
 
+    const existingStudentId =
+      typeof existingPrivate?.studentId === "string" && existingPrivate.studentId.trim().length >= 5 && existingPrivate.studentId.trim().length <= 20
+        ? existingPrivate.studentId.trim().toUpperCase()
+        : undefined;
     const rawStudentId =
+      existingStudentId ||
       extra?.studentId ||
       (typeof pendingData?.studentId === "string" ? pendingData.studentId : undefined);
     const studentId =
@@ -119,7 +153,29 @@ export async function ensureClientMemberOnboarding(
     const currentCount = counterSnap.exists() && typeof counterSnap.data()?.current === "number"
       ? counterSnap.data()!.current
       : 0;
-    const assignedMemberId = existingMemberId || formatMemberId(currentCount + 1);
+
+    let assignedCount = currentCount;
+    let assignedMemberId = existingMemberId;
+
+    if (!assignedMemberId) {
+      let candidateCount = Math.max(1, currentCount + 1);
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        const candidateId = formatMemberId(candidateCount);
+        const candidateSnap = await transaction.get(doc(db, "publicProfiles", candidateId));
+        if (!candidateSnap.exists() || candidateSnap.data()?.uid === uid) {
+          assignedCount = candidateCount;
+          assignedMemberId = candidateId;
+          existingPublicSnap = candidateSnap;
+          break;
+        }
+        candidateCount += 1;
+      }
+      if (!assignedMemberId) {
+        assignedCount = Math.max(1, currentCount + 1);
+        assignedMemberId = formatMemberId(assignedCount);
+      }
+    }
+
     const role: "member" | "admin" | "super_admin" =
       existingUser?.role === "super_admin" || existingUser?.role === "admin"
         ? existingUser.role
@@ -129,25 +185,37 @@ export async function ensureClientMemberOnboarding(
 
     if (!existingMemberId) {
       transaction.set(counterRef, {
-        current: currentCount + 1,
+        current: assignedCount,
         lastMemberId: assignedMemberId,
         updatedAt: serverTimestamp(),
       });
     }
 
-    if (!privateSnap.exists()) {
+    if (!privateSnap.exists() || !privateComplete) {
+      const preservedEmail =
+        typeof existingPrivate?.email === "string" && existingPrivate.email.trim().length >= 3
+          ? existingPrivate.email.trim()
+          : (email || `${uid}@users.stp.local`);
       transaction.set(privateRef, {
-        email: email || `${uid}@users.stp.local`,
+        email: preservedEmail,
         studentId,
-        accountType: currentUser.providerData.some((item) => item.providerId === "password") ? "email_password" : "google",
+        accountType:
+          typeof existingPrivate?.accountType === "string" && existingPrivate.accountType.trim()
+            ? existingPrivate.accountType
+            : currentUser.providerData.some((item) => item.providerId === "password")
+              ? "email_password"
+              : "google",
         verificationStatus: "verified",
-        termsVersion: TERMS_VERSION,
+        termsVersion:
+          typeof existingPrivate?.termsVersion === "string" && existingPrivate.termsVersion.trim()
+            ? existingPrivate.termsVersion
+            : TERMS_VERSION,
         termsAcceptedAt: serverTimestamp(),
         emailVerifiedAt: serverTimestamp(),
       });
     }
 
-    if (!existingUser || !existingMemberId) {
+    if (!existingPublicSnap?.exists()) {
       transaction.set(doc(db, "publicProfiles", assignedMemberId), {
         memberId: assignedMemberId,
         uid,
@@ -178,9 +246,12 @@ export async function ensureClientMemberOnboarding(
         updatedAt: serverTimestamp(),
         emailVerifiedAt: serverTimestamp(),
       });
-    } else if (!existingMemberId) {
+    } else if (!existingMemberId || existingUser.status === "pending_email") {
       transaction.update(userRef, {
-        memberId: assignedMemberId,
+        ...(existingMemberId ? {} : { memberId: assignedMemberId }),
+        ...(existingUser.status === "pending_email"
+          ? { status: "active", emailVerifiedAt: serverTimestamp() }
+          : {}),
         updatedAt: serverTimestamp(),
       });
     }

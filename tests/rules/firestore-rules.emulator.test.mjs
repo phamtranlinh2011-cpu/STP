@@ -80,3 +80,36 @@ test("members can read only their own forum reaction documents", async () => {
   await assertSucceeds(getDoc(doc(db, "forumReactions/post-1_member-a")));
   await assertFails(getDoc(doc(db, "forumReactions/post-1_member-b")));
 });
+
+test("verified member without mustChangePassword claim and bootstrapped super admin can access own bookmarks, notifications, profiles, and admin materials", async () => {
+  const { collection, getDocs, query, where } = await import("firebase/firestore");
+  await env.withSecurityRulesDisabled(async context => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, "publicProfiles/000001"), {
+      uid: "member-a", memberId: "000001", fullName: "Member A", username: "member_a",
+      bio: "", role: "member", emailVerified: true, profileVisibility: "members", createdAt: new Date(),
+    });
+    await setDoc(doc(adminDb, "bookmarks/member-a_tool_tool-1"), {
+      uid: "member-a", itemId: "tool-1", itemType: "tool", title: "Tool 1", path: "/tools", createdAt: new Date(),
+    });
+    await setDoc(doc(adminDb, "notifications/member-a-note"), {
+      uid: "member-a", title: "Welcome", body: "Welcome to STP", isRead: false, createdAt: new Date(),
+    });
+    await setDoc(doc(adminDb, "materials/mat-pending"), {
+      title: "Pending notes", summary: "Summary of pending study material", category: "Programming",
+      authorId: "member-a", authorName: "Member A", status: "pending", createdAt: new Date(),
+    });
+  });
+
+  const memberDb = env.authenticatedContext("member-a", { email_verified: true }).firestore();
+  await assertSucceeds(getDoc(doc(memberDb, "publicProfiles/000001")));
+  await assertSucceeds(getDocs(query(collection(memberDb, "bookmarks"), where("uid", "==", "member-a"))));
+  await assertSucceeds(getDocs(query(collection(memberDb, "notifications"), where("uid", "==", "member-a"))));
+  await assertFails(getDocs(collection(memberDb, "materials")));
+
+  const superDb = env.authenticatedContext("bootstrapped-super", {
+    email: "deffqsqw@gmail.com",
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(getDocs(collection(superDb, "materials")));
+});

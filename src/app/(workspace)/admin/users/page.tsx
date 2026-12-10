@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase/client";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
@@ -25,9 +26,13 @@ export default function AdminUsersPage() {
     if (!auth?.currentUser) { setLoading(false); setError(isEnRef.current ? "Sign in again to continue." : "Vui lòng đăng nhập lại."); return; }
     setLoading(true); setError("");
     try {
-      const token = await auth.currentUser.getIdToken();
-      const response = await fetch("/api/admin/users/list", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
-      if (response.status === 503 && db) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/users/list", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      }
+      if ((!response || response.status === 503) && db) {
         const database = db;
         let snap;
         try {
@@ -57,6 +62,7 @@ export default function AdminUsersPage() {
         setRows(members);
         return;
       }
+      if (!response) throw new Error(isEnRef.current ? "Unable to load users." : "Không thể tải thành viên.");
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Request failed");
       setRows(Array.isArray(data.users) ? data.users : []);
@@ -71,13 +77,18 @@ export default function AdminUsersPage() {
     if (!auth?.currentUser) return;
     setBusy(member.uid); setError("");
     try {
-      const token = await auth.currentUser.getIdToken();
-      const response = await fetch("/api/admin/users/status", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ uid: member.uid, status }) });
-      if (response.status === 503 && db) {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/users/status", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ uid: member.uid, status }) });
+      }
+      if ((!response || response.status === 503) && db) {
         await updateDoc(doc(db, "users", member.uid), { status, updatedAt: serverTimestamp() });
         setRows((current) => current.map((row) => row.uid === member.uid ? { ...row, status } : row));
         return;
       }
+      if (!response) throw new Error(isEn ? "Unable to update account." : "Không thể cập nhật tài khoản.");
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Request failed");
       setRows((current) => current.map((row) => row.uid === member.uid ? { ...row, status } : row));

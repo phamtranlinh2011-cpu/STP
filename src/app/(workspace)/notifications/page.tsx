@@ -91,7 +91,7 @@ function noticeBody(item: Notice, isEn: boolean): string {
 
 export default function NotificationsPage() {
   const router = useRouter();
-  const { user, locale } = useApp();
+  const { user, accountReady, locale } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -107,7 +107,8 @@ export default function NotificationsPage() {
   const loadedOlder = useRef(false);
 
   useEffect(() => {
-    if (!db || !user) {
+    if (!accountReady) return;
+    if (!db || !user || !user.emailVerified) {
       Promise.resolve().then(() => { setItems([]); setLoading(false); });
       return;
     }
@@ -150,7 +151,7 @@ export default function NotificationsPage() {
       setLoading(false);
     });
     return () => { active = false; unsubscribe(); fallbackUnsubscribe?.(); };
-  }, [user, reloadKey]);
+  }, [user, accountReady, reloadKey]);
 
   const unreadCount = useMemo(() => items.filter(item => !item.isRead).length, [items]);
   const filteredItems = useMemo(() => items.filter(item => {

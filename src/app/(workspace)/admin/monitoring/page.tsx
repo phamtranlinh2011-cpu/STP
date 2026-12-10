@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { collection, getCountFromServer } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase/client";
+import { getServerCapabilities } from "@/lib/server-capabilities";
 import { Activity, RefreshCw, Server, Database } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -25,30 +26,31 @@ export default function AdminMonitoringPage() {
     if (!auth?.currentUser) { setLoading(false); setError(isEnRef.current ? "Sign in again to continue." : "Vui lòng đăng nhập lại."); return; }
     setLoading(true); setError("");
     try {
-      const token = await auth.currentUser.getIdToken();
-      const response = await fetch("/api/admin/metrics", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
-      if (response.status === 503 && db) {
+      const caps = await getServerCapabilities();
+      let response: Response | null = null;
+      if (caps.firebaseAdmin) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/metrics", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      }
+      if ((!response || response.status === 503) && db) {
         const database = db;
         const names = ["users", "forumPosts", "news", "opportunities", "tools", "materials", "reports", "notifications", "auditLogs"] as const;
-        const [healthPayload, counts] = await Promise.all([
-          fetch("/api/health", { cache: "no-store" }).then(r => r.json()).catch(() => null),
-          Promise.all(names.map(async (name) => {
-            try {
-              const snap = await getCountFromServer(collection(database, name));
-              return [name, snap.data().count] as const;
-            } catch {
-              return [name, 0] as const;
-            }
-          })),
-        ]);
-        const config = healthPayload?.configuration || { firebaseAdmin: false, gemini: false };
+        const counts = await Promise.all(names.map(async (name) => {
+          try {
+            const snap = await getCountFromServer(collection(database, name));
+            return [name, snap.data().count] as const;
+          } catch {
+            return [name, 0] as const;
+          }
+        }));
         setMetrics({
           generatedAt: new Date().toISOString(),
           collections: Object.fromEntries(counts),
-          configuration: { firebaseAdmin: Boolean(config.firebaseAdmin), gemini: Boolean(config.gemini) },
+          configuration: { firebaseAdmin: caps.firebaseAdmin, gemini: caps.gemini },
         });
         return;
       }
+      if (!response) throw new Error(isEnRef.current ? "Unable to load metrics." : "Không thể tải chỉ số.");
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Request failed");
       setMetrics(data as Metrics);

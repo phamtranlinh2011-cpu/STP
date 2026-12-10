@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -17,7 +18,9 @@ async function getMember(request: Request) {
     db.collection("privateUsers").doc(decoded.uid).get(),
     db.collection("admins").doc(decoded.uid).get(),
   ]);
-  const isAdmin = adminProfile.exists && ["admin", "super_admin"].includes(String(adminProfile.get("role")));
+  const isAdmin =
+    (adminProfile.exists && ["admin", "super_admin"].includes(String(adminProfile.get("role"))))
+    || isBootstrappedSuperAdminIdentity(account.email || decoded.email, decoded.email_verified === true);
   if (!profile.exists || profile.get("status") !== "active" || (!isAdmin && (!privateProfile.exists || privateProfile.get("verificationStatus") !== "verified" || !privateProfile.get("termsAcceptedAt")))) {
     return { error: NextResponse.json({ message: "Hồ sơ thành viên chưa được xác minh hoặc đã bị khóa." }, { status: 403 }) } as const;
   }
