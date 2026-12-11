@@ -1,6 +1,7 @@
 import { isExtractedRealIp } from "./rate-limit-core.mjs";
 import {
   getAllowedTurnstileHostnames,
+  isTurnstileRequiredOnRegisterCore,
   validateTurnstileVerifyResult,
 } from "./turnstile-core.mjs";
 
@@ -19,11 +20,7 @@ export function isTurnstileConfigured(): boolean {
 }
 
 export function isTurnstileRequiredOnRegister(): boolean {
-  return (
-    process.env.NODE_ENV === "production"
-    || process.env.TURNSTILE_ENFORCE === "true"
-    || Boolean(getTurnstileSiteKey() || getTurnstileSecretKey())
-  );
+  return isTurnstileRequiredOnRegisterCore(process.env);
 }
 
 export type TurnstileServerVerification =

@@ -18,3 +18,4 @@ export declare function validateTurnstileVerifyResult(
   result: Record<string, unknown> | null | undefined,
   options?: TurnstileValidationOptions,
 ): TurnstileValidationOutcome;
+export declare function isTurnstileRequiredOnRegisterCore(env?: Record<string, string | undefined>): boolean;

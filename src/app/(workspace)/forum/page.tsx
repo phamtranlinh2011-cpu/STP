@@ -492,7 +492,7 @@ export default function ForumPage() {
     let uploadedPath: string | null = null;
     let phase: "actor" | "upload" | "publish" = "actor";
     try {
-      const { authorName } = await ensureVerifiedMemberActor(db, user, isEn);
+      const { authorName } = await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
       let imageUrl: string | undefined = parsedImageLink || undefined;
       if (imageFile) {
         phase = "upload";
@@ -668,7 +668,7 @@ export default function ForumPage() {
     setReportBusy(true);
     setReportError("");
     try {
-      await ensureVerifiedMemberActor(db, user, isEn);
+      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
       await addDoc(collection(db, "reports"), {
         reporterId: user.uid,
         targetId: reportingPost.id,
@@ -715,7 +715,7 @@ export default function ForumPage() {
     setEditBusy(true);
     setEditError("");
     try {
-      await ensureVerifiedMemberActor(db, user, isEn);
+      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
       await updateDoc(doc(db, "forumPosts", editingPost.id), {
         title: cleanTitle,
         content: cleanContent,

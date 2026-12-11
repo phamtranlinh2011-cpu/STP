@@ -45,15 +45,21 @@ export async function POST(request: Request) {
     );
   }
 
+  let decoded;
   try {
-    const auth = adminAuth();
-    const decoded = await auth.verifyIdToken(token, true);
+    decoded = await adminAuth().verifyIdToken(token, true);
+  } catch {
+    return NextResponse.json({ message: "Phiên đăng nhập không hợp lệ." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
+
+  try {
     if (decoded.email_verified !== true) {
       return NextResponse.json(
         { message: "Email chưa được xác minh." },
         { status: 403, headers: { "Cache-Control": "no-store" } },
       );
     }
+    const auth = adminAuth();
     const account = await auth.getUser(decoded.uid);
     if (account.disabled) {
       return NextResponse.json(
@@ -95,7 +101,7 @@ export async function POST(request: Request) {
       const adminDocRole = adminSnap.exists ? String(adminSnap.get("role") || "") : "";
       const hasAdminDoc = adminDocRole === "admin" || adminDocRole === "super_admin";
       const isBootstrappedAdmin =
-        (hasAdminDoc && privateData?.accountType === "administrator")
+        hasAdminDoc
         || isBootstrappedSuperAdminIdentity(email, decoded.email_verified === true);
 
       if (existingUser) {
@@ -353,10 +359,22 @@ export async function POST(request: Request) {
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
+    const errorCode =
+      typeof error === "object" && error && "code" in error ? String((error as { code?: unknown }).code || "") : "";
+    const isQuotaOrUnavailable =
+      error instanceof Error
+      && (
+        /giới hạn mã thành viên/i.test(error.message)
+        || /permission[- ]denied|insufficient|unavailable|credential|iam/i.test(error.message)
+        || errorCode === "7"
+        || errorCode === "14"
+        || errorCode.includes("permission-denied")
+      );
     const message = error instanceof Error && /giới hạn mã thành viên/i.test(error.message)
       ? error.message
-      : "Phiên đăng nhập không hợp lệ.";
-    const status = error instanceof Error && /giới hạn mã thành viên/i.test(error.message) ? 503 : 401;
-    return NextResponse.json({ message }, { status, headers: { "Cache-Control": "no-store" } });
+      : isQuotaOrUnavailable
+        ? "Dịch vụ đồng bộ tài khoản trên máy chủ tạm thời không khả dụng."
+        : "Không thể đồng bộ tài khoản ngay lúc này.";
+    return NextResponse.json({ message }, { status: isQuotaOrUnavailable ? 503 : 500, headers: { "Cache-Control": "no-store" } });
   }
 }

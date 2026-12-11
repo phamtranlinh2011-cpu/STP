@@ -492,7 +492,7 @@ export default function MemberProfilePage() {
     if (reason.length < 5) return;
     setReportBusy(true);
     try {
-      await ensureVerifiedMemberActor(db, user, isEn);
+      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
       await addDoc(collection(db, "reports"), { reporterId: user.uid, targetId: profile.uid, targetType: "profile", reason, status: "open", createdAt: serverTimestamp() });
       setReportOpen(false); setReportReason("");
       setFeedback({ type: "success", text: isEn ? "Profile report submitted." : "Đã gửi báo cáo hồ sơ." });

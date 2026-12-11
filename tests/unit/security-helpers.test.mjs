@@ -319,8 +319,14 @@ test("counters/memberId is client write-locked in firestore.rules and updated on
 test("Cloudflare Turnstile validator enforces hostname, environment, and action binding", async () => {
   const {
     getAllowedTurnstileHostnames,
+    isTurnstileRequiredOnRegisterCore,
     validateTurnstileVerifyResult,
   } = await import("../../src/lib/security/turnstile-core.mjs");
+
+  assert.equal(isTurnstileRequiredOnRegisterCore({ NODE_ENV: "production" }), false);
+  assert.equal(isTurnstileRequiredOnRegisterCore({ NODE_ENV: "production", TURNSTILE_ENFORCE: "true" }), true);
+  assert.equal(isTurnstileRequiredOnRegisterCore({ NEXT_PUBLIC_TURNSTILE_SITE_KEY: "0x4AAA" }), true);
+  assert.equal(isTurnstileRequiredOnRegisterCore({ TURNSTILE_SECRET_KEY: "0x4BBB" }), true);
 
   const prodHosts = getAllowedTurnstileHostnames({
     NODE_ENV: "production",

@@ -401,12 +401,6 @@ async function runOnboardingRepairTransaction(
         userPatch.status = "active";
         userPatch.emailVerifiedAt = serverTimestamp();
       }
-      if (!hasValidStoredFullName) {
-        userPatch.fullName = canonicalFullName;
-      }
-      if (typeof existingUser.bio !== "string") {
-        userPatch.bio = "";
-      }
       if (!existingUser.preferences || typeof existingUser.preferences !== "object") {
         userPatch.preferences = DEFAULT_USER_PREFERENCES;
       }
@@ -456,7 +450,9 @@ export async function ensureVerifiedMemberActor(
   db: Firestore,
   currentUser: User,
   isEn = false,
+  options?: { requireMemberId?: boolean },
 ): Promise<VerifiedMemberActor> {
+  const requireMemberId = options?.requireMemberId ?? true;
   if (!currentUser.emailVerified) {
     await currentUser.reload().catch(() => undefined);
   }
@@ -531,16 +527,31 @@ export async function ensureVerifiedMemberActor(
   }
 
   let onboarded: ClientOnboardingResult | null = null;
+  const hasAdminPriv = hasAdminDoc || isBootstrapped;
+  const needsMemberId = requireMemberId || !hasAdminPriv;
   if (
     !userSnap.exists()
     || userData?.status !== "active"
-    || !rawMemberId
+    || (needsMemberId && (!rawMemberId || !publicVerifiedOk))
     || !validStoredName
-    || !publicVerifiedOk
-    || (!privateOk && !hasAdminDoc && !isBootstrapped)
+    || (!privateOk && !hasAdminPriv)
   ) {
-    onboarded = await ensureClientMemberOnboarding(db, currentUser);
-    userSnap = await getDoc(userRef);
+    try {
+      onboarded = await ensureClientMemberOnboarding(db, currentUser);
+      userSnap = await getDoc(userRef);
+    } catch (err) {
+      if (
+        !requireMemberId
+        && hasAdminPriv
+        && userSnap.exists()
+        && userData?.status === "active"
+        && validStoredName
+      ) {
+        onboarded = null;
+      } else {
+        throw err;
+      }
+    }
   }
 
   if (!userSnap.exists()) {
@@ -574,7 +585,7 @@ export async function ensureVerifiedMemberActor(
     typeof latestUserData.memberId === "string" && /^[0-9]{6}$/.test(latestUserData.memberId) && latestUserData.memberId !== "000000"
       ? latestUserData.memberId
       : onboarded?.memberId || "";
-  if (!finalMemberId) {
+  if (requireMemberId && !finalMemberId) {
     throw new MemberAccountGateError(
       "incomplete_profile",
       isEn

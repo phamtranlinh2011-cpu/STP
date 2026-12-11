@@ -133,7 +133,7 @@ export default function RegisterPage() {
       }
 
       if (!response) {
-        if (effectiveTurnstileRequired || process.env.NODE_ENV === "production") {
+        if (effectiveTurnstileRequired) {
           throw new Error(tr("Dịch vụ đăng ký máy chủ hiện chưa sẵn sàng. Vui lòng thử lại sau.", "Server registration service is currently unavailable. Please try again later."));
         }
         const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
@@ -276,7 +276,7 @@ export default function RegisterPage() {
                   onTokenChange={setTurnstileToken}
                   onError={(msg) => setError(msg)}
                 />
-              ) : turnstileRequired ? (
+              ) : turnstileRequired && !error ? (
                 <div className="alert" role="alert">
                   {tr(
                     "Máy chủ đang bật xác minh Cloudflare Turnstile nhưng chưa cấu hình NEXT_PUBLIC_TURNSTILE_SITE_KEY.",

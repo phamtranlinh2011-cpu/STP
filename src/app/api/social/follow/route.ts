@@ -75,8 +75,9 @@ export async function POST(request: Request) {
           body: `${actorName} đã bắt đầu theo dõi bạn.`,
           isRead: false, type: "follow", actorUid: decoded.uid,
           actorName,
-          targetType: "profile", targetId: actorMemberId,
-          href: actorMemberId ? `/profile/${actorMemberId}` : "/notifications",
+          targetType: "profile",
+          ...(/^\d{6}$/.test(actorMemberId) ? { targetId: actorMemberId } : {}),
+          href: /^\d{6}$/.test(actorMemberId) ? `/profile/${actorMemberId}` : "/notifications",
           createdAt: FieldValue.serverTimestamp(),
         });
       }

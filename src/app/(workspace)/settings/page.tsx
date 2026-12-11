@@ -155,11 +155,16 @@ export default function SettingsPage() {
     if (!user || !db) return;
     setBusy(true); setFeedback(null);
     try {
-      const actor = await ensureVerifiedMemberActor(db, user, isEn);
+      const actor = await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
       const targetMemberId = memberId || actor.memberId;
       const batch = writeBatch(db);
       batch.update(doc(db, "users", user.uid), { profileVisibility: value, updatedAt: serverTimestamp() });
-      batch.update(doc(db, "publicProfiles", targetMemberId), { profileVisibility: value, updatedAt: serverTimestamp() });
+      if (/^[0-9]{6}$/.test(targetMemberId) && targetMemberId !== "000000") {
+        const publicSnap = await getDoc(doc(db, "publicProfiles", targetMemberId)).catch(() => null);
+        if (publicSnap?.exists() && publicSnap.data()?.uid === user.uid) {
+          batch.update(doc(db, "publicProfiles", targetMemberId), { profileVisibility: value, updatedAt: serverTimestamp() });
+        }
+      }
       await batch.commit();
       setProfileVisibility(value);
       notify("success", isEn ? "Profile visibility updated." : "Đã cập nhật chế độ hiển thị hồ sơ.");

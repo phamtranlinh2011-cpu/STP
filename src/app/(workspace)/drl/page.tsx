@@ -285,7 +285,7 @@ export default function DrlPage() {
 
     setSaving(true);
     try {
-      await ensureVerifiedMemberActor(db, user, isEn);
+      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
       if (editingId) {
         await updateDoc(doc(db, "drlRecords", editingId), {
           ...basePayload,
@@ -338,7 +338,7 @@ export default function DrlPage() {
     setDeletingId(rec.id);
     setMessage("");
     try {
-      await ensureVerifiedMemberActor(db, user, isEn);
+      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
       await deleteDoc(doc(db, "drlRecords", rec.id));
       const remaining = records.filter((r) => r.id !== rec.id);
       setRecords(remaining);

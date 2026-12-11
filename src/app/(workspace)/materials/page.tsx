@@ -293,7 +293,7 @@ export default function MaterialsPage() {
 
     setSubmitting(true);
     try {
-      const { authorName } = await ensureVerifiedMemberActor(db, user, isEn);
+      const { authorName } = await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
 
       const ref = await addDoc(collection(db, "materials"), {
         title: cleanTitle,
@@ -346,7 +346,7 @@ export default function MaterialsPage() {
     setDeletingId(item.id);
     setError("");
     try {
-      await ensureVerifiedMemberActor(db, user, isEn);
+      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
       await deleteDoc(doc(db, "materials", item.id));
       setMyItems((prev) => prev.filter((x) => x.id !== item.id));
     } catch (err) {

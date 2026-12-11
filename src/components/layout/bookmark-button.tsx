@@ -5,6 +5,7 @@ import { Bookmark, BookmarkCheck } from "lucide-react";
 import { deleteDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
+import { ensureVerifiedMemberActor } from "@/lib/firebase/onboarding";
 import {
   loadUserBookmarksMap,
   readCachedBookmarkIds,
@@ -65,18 +66,21 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
 
   async function toggle() {
     if (!user || !db || busy || !bookmarkId) return;
+    const database = db;
+    const currentUser = user;
     setBusy(true);
-    try {
-      const bookmarkRef = doc(db, "bookmarks", bookmarkId);
+
+    const runMutation = async () => {
+      const bookmarkRef = doc(database, "bookmarks", bookmarkId);
       if (saved) {
         await deleteDoc(bookmarkRef);
         setSaved(false);
-        setBookmarkCacheEntry(user.uid, bookmarkId, null);
+        setBookmarkCacheEntry(currentUser.uid, bookmarkId, null);
       } else {
         const cleanTitle = title.trim().slice(0, 160) || "STP";
         const cleanCategory = category ? category.trim().slice(0, 60) || undefined : undefined;
         await setDoc(bookmarkRef, {
-          uid: user.uid,
+          uid: currentUser.uid,
           itemId,
           itemType,
           title: cleanTitle,
@@ -85,7 +89,7 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
           createdAt: serverTimestamp(),
         });
         setSaved(true);
-        setBookmarkCacheEntry(user.uid, bookmarkId, {
+        setBookmarkCacheEntry(currentUser.uid, bookmarkId, {
           id: bookmarkId,
           itemId,
           itemType,
@@ -95,15 +99,32 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
         });
       }
       setKnown(true);
-    } catch {
-      // Keep the current display state when Firestore denies the operation.
+    };
+
+    try {
+      await runMutation();
+    } catch (error) {
+      const code = typeof error === "object" && error && "code" in error ? String((error as { code?: unknown }).code || "") : "";
+      const isPermissionDenied =
+        code === "permission-denied"
+        || code === "firestore/permission-denied"
+        || (error instanceof Error && /permission|insufficient/i.test(error.message));
+      if (isPermissionDenied) {
+        try {
+          await ensureVerifiedMemberActor(database, currentUser, locale === "en", { requireMemberId: false });
+          await runMutation();
+        } catch {
+          // Keep current state if still denied after repair attempt.
+        }
+      }
     } finally {
       setBusy(false);
     }
   }
 
   if (!user) return null;
-  return <button type="button" className={`btn forum-state-btn ${saved ? "is-active is-saved" : "btn-outline"}`} onClick={() => void toggle()} disabled={busy || !known} aria-pressed={saved} aria-label={saved ? (locale === "en" ? "Remove bookmark" : "Bỏ lưu") : (locale === "en" ? "Save item" : "Lưu mục này")} title={saved ? (locale === "en" ? "Saved" : "Đã lưu") : (locale === "en" ? "Save" : "Lưu")} style={{ minHeight: 30, padding: "0 10px", fontSize: 11 }}>
+  const emailUnverified = !user.emailVerified;
+  return <button type="button" className={`btn forum-state-btn ${saved ? "is-active is-saved" : "btn-outline"}`} onClick={() => void toggle()} disabled={busy || !known || emailUnverified} aria-pressed={saved} aria-label={emailUnverified ? (locale === "en" ? "Verify your email to save items" : "Xác minh email để lưu mục này") : saved ? (locale === "en" ? "Remove bookmark" : "Bỏ lưu") : (locale === "en" ? "Save item" : "Lưu mục này")} title={emailUnverified ? (locale === "en" ? "Verify your email to save items" : "Xác minh email để lưu mục này") : saved ? (locale === "en" ? "Saved" : "Đã lưu") : (locale === "en" ? "Save" : "Lưu")} style={{ minHeight: 30, padding: "0 10px", fontSize: 11 }}>
     {saved ? <BookmarkCheck size={14} aria-hidden="true" /> : <Bookmark size={14} aria-hidden="true" />}
     {saved ? (locale === "en" ? "Saved" : "Đã lưu") : (locale === "en" ? "Save" : "Lưu")}
   </button>;

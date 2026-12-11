@@ -142,6 +142,15 @@ service cloud.firestore {
         && isValidPreferences(data.preferences);
     }
 
+    function isValidUserSelfSettingsUpdate(data) {
+      return data.keys().hasAll(['updatedAt'])
+        && (!('preferences' in data) || isValidPreferences(data.preferences))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 2048))
+        && (!('profileVisibility' in data) || data.profileVisibility in ['members', 'private'])
+        && data.updatedAt == request.time;
+    }
+
     function isValidPublicProfileCreate(data, memberId) {
       return data.keys().hasAll(['memberId', 'uid', 'fullName', 'username', 'bio', 'role', 'emailVerified', 'createdAt'])
         && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'role', 'emailVerified', 'studentVerified', 'createdAt', 'updatedAt'])
@@ -176,6 +185,17 @@ service cloud.firestore {
         && (!('studentVerified' in data) || data.studentVerified is bool)
         && data.createdAt is timestamp
         && (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidPublicProfileSelfSettingsUpdate(data, memberId) {
+      return data.keys().hasAll(['uid', 'memberId', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && data.memberId == memberId
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 2048))
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 2048))
+        && (!('profileVisibility' in data) || data.profileVisibility in ['members', 'private'])
+        && (!('emailVerified' in data) || data.emailVerified is bool)
+        && data.updatedAt == request.time;
     }
 
     function isValidForumPostCreate(data) {
@@ -434,6 +454,13 @@ service cloud.firestore {
         && (!('href' in data) || (data.href is string && data.href.size() <= 300 && data.href.matches('^/[A-Za-z0-9_./?=&%#-]*$')));
     }
 
+    function isValidNotificationMarkRead(data) {
+      return data.keys().hasAll(['uid', 'isRead', 'readAt'])
+        && data.uid == request.auth.uid
+        && data.isRead == true
+        && data.readAt == request.time;
+    }
+
     function isValidReportCreate(data) {
       return data.keys().hasAll(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status'])
         && data.keys().hasOnly(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status'])
@@ -549,32 +576,41 @@ service cloud.firestore {
         && isValidMemberId(incoming().memberId)
         && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))
         && existsAfter(/databases/$(database)/documents/privateUsers/$(uid));
-      allow update: if isValidId(uid) && isValidUserUpdate(incoming()) && (
-        isSuperAdmin() ||
+      allow update: if isValidId(uid) && (
         (
-          isSelf(uid)
-          && existing().status != 'suspended'
-          && incoming().role == existing().role
-          && incoming().username == existing().username
-          && incoming().createdAt == existing().createdAt
-          && (
+          isValidUserSelfSettingsUpdate(incoming())
+          && isSelf(uid)
+          && (!('status' in existing()) || existing().status != 'suspended')
+          && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'avatarUrl', 'coverUrl', 'profileVisibility', 'updatedAt'])
+        ) || (
+          isValidUserUpdate(incoming()) && (
+            isSuperAdmin() ||
             (
-              incoming().status == existing().status
-              && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'avatarUrl', 'coverUrl', 'memberId', 'profileVisibility', 'updatedAt'])
-            ) || (
-              existing().status == 'pending_email'
-              && incoming().status == 'active'
-              && existsAfter(/databases/$(database)/documents/privateUsers/$(uid))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailVerifiedAt', 'preferences', 'avatarUrl', 'coverUrl', 'memberId', 'profileVisibility', 'updatedAt'])
-              && (!('emailVerifiedAt' in incoming()) || incoming().emailVerifiedAt == request.time)
+              isSelf(uid)
+              && (!('status' in existing()) || existing().status != 'suspended')
+              && (!('role' in existing()) || incoming().role == existing().role)
+              && (!('username' in existing()) || incoming().username == existing().username)
+              && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+              && (
+                (
+                  (!('status' in existing()) || incoming().status == existing().status)
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'avatarUrl', 'coverUrl', 'memberId', 'profileVisibility', 'updatedAt'])
+                ) || (
+                  ('status' in existing() && existing().status == 'pending_email')
+                  && incoming().status == 'active'
+                  && existsAfter(/databases/$(database)/documents/privateUsers/$(uid))
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailVerifiedAt', 'preferences', 'avatarUrl', 'coverUrl', 'memberId', 'profileVisibility', 'updatedAt'])
+                  && (!('emailVerifiedAt' in incoming()) || incoming().emailVerifiedAt == request.time)
+                )
+              )
+              && (
+                (!('memberId' in existing()) && !('memberId' in incoming())) ||
+                (!('memberId' in existing()) && 'memberId' in incoming() && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))) ||
+                ('memberId' in existing() && 'memberId' in incoming() && incoming().memberId == existing().memberId)
+              )
+              && incoming().updatedAt == request.time
             )
           )
-          && (
-            (!('memberId' in existing()) && !('memberId' in incoming())) ||
-            (!('memberId' in existing()) && 'memberId' in incoming() && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))) ||
-            ('memberId' in existing() && 'memberId' in incoming() && incoming().memberId == existing().memberId)
-          )
-          && incoming().updatedAt == request.time
         )
       );
       allow delete: if isValidId(uid) && isSuperAdmin();
@@ -599,22 +635,18 @@ service cloud.firestore {
         && incoming().uid == request.auth.uid
         && isValidPublicProfileCreate(incoming(), memberId)
         && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
-      allow update: if isValidMemberId(memberId)
-        && isVerifiedUser()
-        && isValidPublicProfileUpdate(incoming(), memberId)
-        && (
-          isSuperAdmin() ||
-          (
-            existing().uid == request.auth.uid
-            && incoming().uid == existing().uid
-            && incoming().memberId == existing().memberId
-            && incoming().username == existing().username
-            && incoming().role == existing().role
-            && incoming().createdAt == existing().createdAt
-            && incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'coverUrl', 'profileVisibility', 'emailVerified', 'updatedAt'])
-            && incoming().updatedAt == request.time
-          )
-        );
+      allow update: if isValidMemberId(memberId) && isVerifiedUser() && (
+        (isSuperAdmin() && isValidPublicProfileUpdate(incoming(), memberId)) ||
+        (
+          isValidPublicProfileSelfSettingsUpdate(incoming(), memberId)
+          && ('uid' in existing() && existing().uid == request.auth.uid)
+          && (!('memberId' in existing()) || incoming().memberId == existing().memberId)
+          && (!('username' in existing()) || incoming().username == existing().username)
+          && (!('role' in existing()) || incoming().role == existing().role)
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'coverUrl', 'profileVisibility', 'emailVerified', 'updatedAt'])
+        )
+      );
       allow delete: if isValidMemberId(memberId) && isAdmin();
     }
 
@@ -631,7 +663,7 @@ service cloud.firestore {
         (
           isSelf(uid)
           && isValidPrivateUserSelfWrite(incoming())
-          && incoming().email == existing().email
+          && (!('email' in existing()) || incoming().email == existing().email)
           && (!('studentId' in existing()) || incoming().studentId == existing().studentId)
         )
       );
@@ -835,23 +867,17 @@ service cloud.firestore {
       allow create: if isValidId(notificationId)
         && isAdmin()
         && isValidNotificationCreate(incoming());
-      allow update: if isValidId(notificationId)
-        && isVerifiedUser()
-        && isValidNotificationUpdate(incoming())
-        && (
-          isAdmin() ||
-          (
-            existing().uid == request.auth.uid
-            && existing().isRead == false
-            && incoming().uid == existing().uid
-            && incoming().title == existing().title
-            && incoming().body == existing().body
-            && incoming().createdAt == existing().createdAt
-            && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt'])
-            && incoming().isRead == true
-            && incoming().readAt == request.time
-          )
-        );
+      allow update: if isValidId(notificationId) && isVerifiedUser() && (
+        (isAdmin() && isValidNotificationUpdate(incoming())) ||
+        (
+          isValidNotificationMarkRead(incoming())
+          && 'uid' in existing()
+          && existing().uid == request.auth.uid
+          && 'isRead' in existing()
+          && existing().isRead == false
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt'])
+        )
+      );
       allow delete: if isValidId(notificationId) && isVerifiedUser() && 'uid' in existing() && existing().uid == request.auth.uid;
     }
 

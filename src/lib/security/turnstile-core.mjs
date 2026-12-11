@@ -96,3 +96,12 @@ export function validateTurnstileVerifyResult(result, options = {}) {
     errorCodes,
   };
 }
+
+export function isTurnstileRequiredOnRegisterCore(env = {}) {
+  if (String(env.TURNSTILE_ENFORCE || "").trim().toLowerCase() === "true") {
+    return true;
+  }
+  const siteKey = String(env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
+  const secretKey = String(env.TURNSTILE_SECRET_KEY || "").trim();
+  return Boolean(siteKey || secretKey);
+}

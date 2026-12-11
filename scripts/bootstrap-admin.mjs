@@ -80,20 +80,33 @@ try {
       role: "super_admin",
       status: user.emailVerified ? "active" : "pending_email",
       bio: "Quản trị viên hệ thống STP.",
+      receivedLikesCount: 0,
+      profileVisibility: "members",
       createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+      ...(user.emailVerified ? { emailVerifiedAt: FieldValue.serverTimestamp() } : {}),
       preferences: {
         theme: "light",
         locale: "vi",
         emailNotifications: true,
         drlReminders: true,
+        notifyLikes: true,
+        notifyComments: true,
+        notifyFollows: true,
+        notifyAnnouncements: true,
         reducedMotion: false,
-        compactMode: false
+        compactMode: false,
+        fontScale: "normal",
       }
     }, { merge: true });
     transaction.set(db.collection("privateUsers").doc(user.uid), {
       email,
+      studentId: "EXT-ADMIN",
       accountType: "administrator",
-      verificationStatus: user.emailVerified ? "email_verified" : "pending_email"
+      verificationStatus: user.emailVerified ? "email_verified" : "pending_email",
+      termsVersion: "2026-12-08",
+      termsAcceptedAt: FieldValue.serverTimestamp(),
+      ...(user.emailVerified ? { emailVerifiedAt: FieldValue.serverTimestamp() } : {}),
     }, { merge: true });
   });
 

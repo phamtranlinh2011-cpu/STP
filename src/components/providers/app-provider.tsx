@@ -28,6 +28,18 @@ export type UserPreferences = {
 };
 
 const GUEST_PREFERENCES_KEY = "stp-guest-preferences";
+const ACCOUNT_ONLY_PREFERENCE_KEYS = new Set<keyof UserPreferences>([
+  "emailNotifications",
+  "drlReminders",
+  "notifyLikes",
+  "notifyComments",
+  "notifyFollows",
+  "notifyAnnouncements",
+]);
+
+function userPreferencesStorageKey(uid: string): string {
+  return `stp-user-preferences:${uid}`;
+}
 
 function readGuestPreferences(): Partial<UserPreferences> {
   if (typeof window === "undefined") return {};
@@ -41,6 +53,65 @@ function readGuestPreferences(): Partial<UserPreferences> {
       locale: value.locale === "en" ? "en" : "vi",
     };
   } catch { return {}; }
+}
+
+function readUserLocalPreferences(uid: string): { prefs: Partial<UserPreferences>; dirtyDisplay: boolean } {
+  if (typeof window === "undefined") return { prefs: {}, dirtyDisplay: false };
+  try {
+    const raw = window.localStorage.getItem(userPreferencesStorageKey(uid));
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object") return { prefs: {}, dirtyDisplay: false };
+    const value = parsed as Record<string, unknown>;
+    const source = value.prefs && typeof value.prefs === "object"
+      ? (value.prefs as Record<string, unknown>)
+      : value;
+    return {
+      prefs: {
+        ...(source.theme === "light" || source.theme === "dark" || source.theme === "system" ? { theme: source.theme } : {}),
+        ...(source.locale === "vi" || source.locale === "en" ? { locale: source.locale } : {}),
+        ...(typeof source.reducedMotion === "boolean" ? { reducedMotion: source.reducedMotion } : {}),
+        ...(typeof source.compactMode === "boolean" ? { compactMode: source.compactMode } : {}),
+        ...(source.fontScale === "small" || source.fontScale === "normal" || source.fontScale === "large" ? { fontScale: source.fontScale } : {}),
+      },
+      dirtyDisplay: value.dirtyDisplay === true,
+    };
+  } catch { return { prefs: {}, dirtyDisplay: false }; }
+}
+
+function writeUserLocalPreferences(uid: string, prefs: UserPreferences, dirtyDisplay: boolean) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      userPreferencesStorageKey(uid),
+      JSON.stringify({
+        prefs: {
+          theme: prefs.theme,
+          locale: prefs.locale,
+          reducedMotion: prefs.reducedMotion,
+          compactMode: prefs.compactMode,
+          fontScale: prefs.fontScale,
+        },
+        dirtyDisplay,
+      }),
+    );
+    window.localStorage.setItem(
+      GUEST_PREFERENCES_KEY,
+      JSON.stringify({ theme: prefs.theme, locale: prefs.locale }),
+    );
+  } catch {
+    // Ignore storage quota/privacy mode errors.
+  }
+}
+
+function mergeDisplayPreferences(base: UserPreferences, source: Partial<UserPreferences>): UserPreferences {
+  return normalizePreferences({
+    ...base,
+    ...(source.theme ? { theme: source.theme } : {}),
+    ...(source.locale ? { locale: source.locale } : {}),
+    ...(typeof source.reducedMotion === "boolean" ? { reducedMotion: source.reducedMotion } : {}),
+    ...(typeof source.compactMode === "boolean" ? { compactMode: source.compactMode } : {}),
+    ...(source.fontScale ? { fontScale: source.fontScale } : {}),
+  });
 }
 
 const DEFAULT_PREFERENCES: UserPreferences = {
@@ -148,10 +219,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastEnsuredUid.current = null;
         setMemberId(null);
         setAccountReady(!current.emailVerified || !db);
-        persistedPreferencesRef.current = DEFAULT_PREFERENCES;
+        const cachedUserPrefs = readUserLocalPreferences(current.uid).prefs;
+        const initialUserPrefs = normalizePreferences({
+          ...DEFAULT_PREFERENCES,
+          ...readGuestPreferences(),
+          ...cachedUserPrefs,
+        });
+        persistedPreferencesRef.current = initialUserPrefs;
         preferenceWriteVersion.current += 1;
         preferenceWriteQueue.current = Promise.resolve();
-        applyPreferencesState(DEFAULT_PREFERENCES);
+        applyPreferencesState(initialUserPrefs);
       } else if (db && current.emailVerified && lastSyncedUid.current !== current.uid && lastEnsuredUid.current !== current.uid) {
         setAccountReady(false);
       }
@@ -240,19 +317,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               // Keep safe defaults if client onboarding is deferred or blocked.
             }
           }
-          if (!existingData || !existingMemberId) {
-            setMemberId(null);
-            persistedPreferencesRef.current = DEFAULT_PREFERENCES;
-            applyPreferencesState(DEFAULT_PREFERENCES);
-          } else {
-            const loadedPreferences = normalizePreferences(existingData?.preferences);
-            setMemberId(existingMemberId);
-            persistedPreferencesRef.current = loadedPreferences;
-            applyPreferencesState(loadedPreferences);
+          const localEntry = readUserLocalPreferences(current.uid);
+          const fallbackLocalPrefs = normalizePreferences({
+            ...DEFAULT_PREFERENCES,
+            ...readGuestPreferences(),
+            ...localEntry.prefs,
+          });
+          setMemberId(existingMemberId);
+          if (existingData) {
+            const remotePrefs = existingData.preferences ? normalizePreferences(existingData.preferences) : fallbackLocalPrefs;
+            const resolvedPrefs = localEntry.dirtyDisplay
+              ? mergeDisplayPreferences(remotePrefs, localEntry.prefs)
+              : existingData.preferences
+                ? remotePrefs
+                : fallbackLocalPrefs;
+            persistedPreferencesRef.current = resolvedPrefs;
+            applyPreferencesState(resolvedPrefs);
+            writeUserLocalPreferences(current.uid, resolvedPrefs, localEntry.dirtyDisplay);
+            if (localEntry.dirtyDisplay) {
+              void updateDoc(doc(db, userPath), {
+                preferences: resolvedPrefs,
+                updatedAt: serverTimestamp(),
+              })
+                .then(() => {
+                  if (generation === authEventGeneration.current) {
+                    writeUserLocalPreferences(current.uid, resolvedPrefs, false);
+                  }
+                })
+                .catch(() => undefined);
+            }
             if (!resolvedRole && canUsePrivilegedRole && (existingData.role === "admin" || existingData.role === "super_admin")) {
               resolvedRole = existingData.role;
               setUserRole(resolvedRole);
             }
+          } else {
+            persistedPreferencesRef.current = fallbackLocalPrefs;
+            applyPreferencesState(fallbackLocalPrefs);
           }
           if (!resolvedRole && canUsePrivilegedRole) {
             try {
@@ -289,9 +389,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!user || !user.emailVerified || !db) throw new Error("Vui lòng đăng nhập và xác minh email trước khi lưu cài đặt.");
     const userPath = `users/${user.uid}`;
     try {
+      const tokenResult = await user.getIdTokenResult();
+      if (tokenResult.claims.email_verified !== true) {
+        await user.getIdTokenResult(true);
+      }
+    } catch {
+      // Proceed with updateDoc attempt.
+    }
+    try {
       await updateDoc(doc(db, userPath), { preferences: nextPrefs, updatedAt: serverTimestamp() });
     } catch (error) {
-      if (error instanceof Error && /permission|insufficient/i.test(error.message)) logFirestoreError(error, OperationType.UPDATE, userPath);
+      const code = typeof error === "object" && error && "code" in error ? String((error as { code?: unknown }).code || "") : "";
+      const isRetryableMissingOrDenied =
+        code === "not-found"
+        || code === "firestore/not-found"
+        || code === "permission-denied"
+        || code === "firestore/permission-denied"
+        || (error instanceof Error && /permission|insufficient|not[- ]found/i.test(error.message));
+      if (isRetryableMissingOrDenied) {
+        try {
+          await ensureClientMemberOnboarding(db, user);
+          await user.getIdTokenResult(true).catch(() => undefined);
+          await updateDoc(doc(db, userPath), { preferences: nextPrefs, updatedAt: serverTimestamp() });
+          return;
+        } catch (retryError) {
+          if (retryError instanceof Error && /permission|insufficient/i.test(retryError.message)) {
+            logFirestoreError(retryError, OperationType.UPDATE, userPath);
+          }
+          throw retryError;
+        }
+      }
       throw error;
     }
   }, [user]);
@@ -309,23 +436,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       catch { throw new Error("Trình duyệt không cho phép lưu tùy chọn ngôn ngữ/giao diện."); }
       return;
     }
-    const nextPrefs: UserPreferences = { ...preferencesRef.current, ...patch };
+
+    const patchKeys = Object.keys(patch) as Array<keyof UserPreferences>;
+    const touchesAccountKeys = patchKeys.some(key => ACCOUNT_ONLY_PREFERENCE_KEYS.has(key));
+    const nextPrefs = normalizePreferences({ ...preferencesRef.current, ...patch });
     const version = ++preferenceWriteVersion.current;
     applyPreferencesState(nextPrefs);
+    writeUserLocalPreferences(targetUid, nextPrefs, true);
+
+    if (!db || !user.emailVerified) {
+      if (touchesAccountKeys) {
+        const reverted = mergeDisplayPreferences(persistedPreferencesRef.current, nextPrefs);
+        persistedPreferencesRef.current = reverted;
+        applyPreferencesState(reverted);
+        throw new Error("Vui lòng đăng nhập và xác minh email trước khi lưu cài đặt.");
+      }
+      persistedPreferencesRef.current = nextPrefs;
+      return;
+    }
+
     const queuedWrite = preferenceWriteQueue.current.then(async () => {
       if (lastUserId.current !== targetUid) throw new Error("Tài khoản đã thay đổi trong lúc lưu cài đặt.");
       const latestPreferences = preferencesRef.current;
       await persist(latestPreferences);
       persistedPreferencesRef.current = latestPreferences;
+      writeUserLocalPreferences(targetUid, latestPreferences, false);
     });
     preferenceWriteQueue.current = queuedWrite.catch(() => undefined);
     try {
       await queuedWrite;
     } catch (error) {
       if (version === preferenceWriteVersion.current && lastUserId.current === targetUid) {
-        applyPreferencesState(persistedPreferencesRef.current);
+        if (touchesAccountKeys) {
+          const revertedAccountOnly = mergeDisplayPreferences(persistedPreferencesRef.current, nextPrefs);
+          persistedPreferencesRef.current = revertedAccountOnly;
+          applyPreferencesState(revertedAccountOnly);
+          throw error;
+        }
+        persistedPreferencesRef.current = mergeDisplayPreferences(persistedPreferencesRef.current, nextPrefs);
+        return;
       }
-      throw error;
+      if (touchesAccountKeys) {
+        throw error;
+      }
     }
   }, [user, applyPreferencesState, persist]);
 
