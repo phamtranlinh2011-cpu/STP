@@ -21,22 +21,27 @@ let cachedRecommendations: { uid: string | null; fetchedAt: number; items: Recom
 const REC_CACHE_TTL_MS = 60_000;
 
 export function PersonalizedRecommendations() {
-  const { user, locale } = useApp();
+  const { user, accountReady, locale } = useApp();
   const isEn = locale === "en";
   const uid = user?.uid ?? null;
+  const canLoadBookmarks = Boolean(uid && user?.emailVerified && accountReady);
+  const cacheUid = canLoadBookmarks ? uid : null;
   const [items, setItems] = useState<Recommendation[]>(() =>
-    cachedRecommendations && cachedRecommendations.uid === uid && Date.now() - cachedRecommendations.fetchedAt < REC_CACHE_TTL_MS
+    cachedRecommendations && cachedRecommendations.uid === cacheUid && Date.now() - cachedRecommendations.fetchedAt < REC_CACHE_TTL_MS
       ? cachedRecommendations.items
       : [],
   );
   const [loading, setLoading] = useState(() =>
-    !(cachedRecommendations && cachedRecommendations.uid === uid && Date.now() - cachedRecommendations.fetchedAt < REC_CACHE_TTL_MS),
+    !(cachedRecommendations && cachedRecommendations.uid === cacheUid && Date.now() - cachedRecommendations.fetchedAt < REC_CACHE_TTL_MS),
   );
 
   useEffect(() => {
     let active = true;
     async function load() {
-      if (cachedRecommendations && cachedRecommendations.uid === uid && Date.now() - cachedRecommendations.fetchedAt < REC_CACHE_TTL_MS) {
+      if (uid && user?.emailVerified && !accountReady) {
+        return;
+      }
+      if (cachedRecommendations && cachedRecommendations.uid === cacheUid && Date.now() - cachedRecommendations.fetchedAt < REC_CACHE_TTL_MS) {
         if (active) {
           setItems(cachedRecommendations.items);
           setLoading(false);
@@ -49,7 +54,7 @@ export function PersonalizedRecommendations() {
       }
       if (active) setLoading(true);
       try {
-        const bookmarkPromise = uid ? loadUserBookmarksMap(uid) : Promise.resolve(null);
+        const bookmarkPromise = canLoadBookmarks && uid ? loadUserBookmarksMap(uid) : Promise.resolve(null);
         const sourcePromise = Promise.all(SOURCES.map(async (source) => {
           let snap;
           try { snap = await getDocs(query(collection(db!, source.collection), where("status", "==", "published"), orderBy(source.dateField, "desc"), limit(12))); }
@@ -73,7 +78,7 @@ export function PersonalizedRecommendations() {
           ...entry,
           score: (categoryScores.get(entry.category.toLocaleLowerCase()) || 0) * 10 + (entry.category ? 1 : 0),
         })).sort((a, b) => b.score - a.score || b.timestamp - a.timestamp).slice(0, 6);
-        cachedRecommendations = { uid, fetchedAt: Date.now(), items: ranked };
+        cachedRecommendations = { uid: cacheUid, fetchedAt: Date.now(), items: ranked };
         if (active) setItems(ranked);
       } catch {
         if (active) setItems([]);
@@ -81,7 +86,7 @@ export function PersonalizedRecommendations() {
     }
     void load();
     return () => { active = false; };
-  }, [uid]);
+  }, [uid, cacheUid, canLoadBookmarks, accountReady, user?.emailVerified]);
 
   if (!loading && items.length === 0) return null;
   return <section className="card card-pad" style={{ marginTop: 19 }}>

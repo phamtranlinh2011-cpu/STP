@@ -3,6 +3,7 @@ import type { Content } from "@google/genai";
 import { getGeminiClient } from "@/lib/gemini/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -173,15 +174,23 @@ export async function POST(request: Request) {
         return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
       }
       const db = adminDb();
-      const [profile, privateProfile] = await Promise.all([
+      const [profile, privateProfile, adminSnap] = await Promise.all([
         db.collection("users").doc(decoded.uid).get(),
         db.collection("privateUsers").doc(decoded.uid).get(),
+        db.collection("admins").doc(decoded.uid).get(),
       ]);
-      if (
-        !profile.exists || profile.get("status") !== "active" ||
-        !privateProfile.exists || privateProfile.get("verificationStatus") !== "verified" ||
-        !privateProfile.get("termsAcceptedAt") || typeof privateProfile.get("studentId") !== "string"
-      ) {
+      const isBootstrappedSuper = decoded.mustChangePassword !== true
+        && isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
+      const isAdmin = (decoded.mustChangePassword !== true && adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role"))))
+        || isBootstrappedSuper;
+      const accountAllowed = isAdmin
+        ? (isBootstrappedSuper ? (!profile.exists || profile.get("status") !== "suspended") : (profile.exists && profile.get("status") === "active"))
+        : (
+          profile.exists && profile.get("status") === "active" &&
+          privateProfile.exists && privateProfile.get("verificationStatus") === "verified" &&
+          Boolean(privateProfile.get("termsAcceptedAt")) && typeof privateProfile.get("studentId") === "string"
+        );
+      if (!accountAllowed) {
         return NextResponse.json({ message: "Tài khoản chưa hoàn tất xác minh thành viên hoặc đang bị khóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
       }
       const quotaRef = db.collection("aiChatUsage").doc(decoded.uid + "_" + dateKey);

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
@@ -32,7 +33,8 @@ export async function POST(request: Request) {
     const [actor, privateProfile, adminProfile] = await Promise.all([
       db.collection("users").doc(decoded.uid).get(), db.collection("privateUsers").doc(decoded.uid).get(), db.collection("admins").doc(decoded.uid).get(),
     ]);
-    const isAdmin = adminProfile.exists && ["admin", "super_admin"].includes(String(adminProfile.get("role")));
+    const isAdmin = (adminProfile.exists && ["admin", "super_admin"].includes(String(adminProfile.get("role"))))
+      || isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
     if (!actor.exists || actor.get("status") !== "active" || (!isAdmin && (!privateProfile.exists || privateProfile.get("verificationStatus") !== "verified" || !privateProfile.get("termsAcceptedAt")))) return NextResponse.json({ message: "Hồ sơ thành viên chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
 
     const postRef = db.collection("forumPosts").doc(postId);

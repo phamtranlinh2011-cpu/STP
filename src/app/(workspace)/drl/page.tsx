@@ -5,6 +5,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDocs,
   limit,
@@ -32,6 +33,11 @@ import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
+import {
+  ClientClaimConflictError,
+  MemberAccountGateError,
+  ensureVerifiedMemberActor,
+} from "@/lib/firebase/onboarding";
 import { formatDate } from "@/lib/utils";
 
 type DrlRecord = {
@@ -124,7 +130,7 @@ function clampNumber(raw: string, max: number): number {
 }
 
 export default function DrlPage() {
-  const { user, locale } = useApp();
+  const { user, accountReady, locale } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -151,6 +157,7 @@ export default function DrlPage() {
 
   const loadRecords = useCallback(async () => {
     await Promise.resolve();
+    if (!accountReady) return;
     if (!db || !user || !user.emailVerified) {
       setRecords([]);
       setLoadError("");
@@ -176,7 +183,7 @@ export default function DrlPage() {
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, accountReady]);
 
   useEffect(() => {
     let active = true;
@@ -263,7 +270,7 @@ export default function DrlPage() {
     const s6 = clampNumber(bonusScore, 20);
     const total = Math.min(100, Math.round((s1 + s2 + s3 + s4 + s5 + s6) * 10) / 10);
 
-    const payload = {
+    const basePayload = {
       uid: user.uid,
       semester: cleanSemester,
       score: total,
@@ -273,16 +280,20 @@ export default function DrlPage() {
       citizenScore: s4,
       leadershipScore: s5,
       bonusScore: s6,
-      ...(cleanNote ? { note: cleanNote } : {}),
       syncedAt: serverTimestamp(),
     };
 
     setSaving(true);
     try {
+      await ensureVerifiedMemberActor(db, user, isEn);
       if (editingId) {
-        await updateDoc(doc(db, "drlRecords", editingId), payload);
+        await updateDoc(doc(db, "drlRecords", editingId), {
+          ...basePayload,
+          note: cleanNote ? cleanNote : deleteField(),
+        });
         const updated: DrlRecord = {
-          ...payload,
+          ...basePayload,
+          ...(cleanNote ? { note: cleanNote } : {}),
           id: editingId,
           syncedAt: new Date(),
         };
@@ -290,9 +301,13 @@ export default function DrlPage() {
         setSelectedId(editingId);
         setMessage(isEn ? `Updated training points for ${cleanSemester}.` : `Đã cập nhật điểm DRL cho ${cleanSemester}.`);
       } else {
-        const ref = await addDoc(collection(db, "drlRecords"), payload);
+        const createPayload = {
+          ...basePayload,
+          ...(cleanNote ? { note: cleanNote } : {}),
+        };
+        const ref = await addDoc(collection(db, "drlRecords"), createPayload);
         const created: DrlRecord = {
-          ...payload,
+          ...createPayload,
           id: ref.id,
           syncedAt: new Date(),
         };
@@ -304,7 +319,11 @@ export default function DrlPage() {
       setOpenForm(false);
       setEditingId(null);
     } catch (err) {
-      setMessage(isEn ? "Could not save training points. Please try again." : "Không thể lưu điểm rèn luyện. Vui lòng thử lại.");
+      setMessage(
+        err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError
+          ? err.message
+          : (isEn ? "Could not save training points. Please try again." : "Không thể lưu điểm rèn luyện. Vui lòng thử lại."),
+      );
       setMessageType("error");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         logFirestoreError(err, editingId ? OperationType.UPDATE : OperationType.CREATE, "drlRecords");
@@ -319,6 +338,7 @@ export default function DrlPage() {
     setDeletingId(rec.id);
     setMessage("");
     try {
+      await ensureVerifiedMemberActor(db, user, isEn);
       await deleteDoc(doc(db, "drlRecords", rec.id));
       const remaining = records.filter((r) => r.id !== rec.id);
       setRecords(remaining);
@@ -328,7 +348,11 @@ export default function DrlPage() {
       setMessage(isEn ? `Deleted the record for ${rec.semester}.` : `Đã xóa bản ghi ${rec.semester}.`);
       setMessageType("success");
     } catch (err) {
-      setMessage(isEn ? "Could not delete this record." : "Không thể xóa bản ghi này.");
+      setMessage(
+        err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError
+          ? err.message
+          : (isEn ? "Could not delete this record." : "Không thể xóa bản ghi này."),
+      );
       setMessageType("error");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         logFirestoreError(err, OperationType.DELETE, `drlRecords/${rec.id}`);

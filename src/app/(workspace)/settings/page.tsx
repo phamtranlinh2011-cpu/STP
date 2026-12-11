@@ -11,6 +11,11 @@ import {
   Sun, Trash2, UserRound, Users, Zap,
 } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
+import {
+  ClientClaimConflictError,
+  MemberAccountGateError,
+  ensureVerifiedMemberActor,
+} from "@/lib/firebase/onboarding";
 import { useApp } from "@/components/providers/app-provider";
 import { PageHeading } from "@/components/ui/page-heading";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
@@ -30,7 +35,7 @@ type ProfileVisibility = "members" | "private";
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { user, memberId, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
+  const { user, accountReady, memberId, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -51,7 +56,8 @@ export default function SettingsPage() {
     let active = true;
     async function loadAccountSettings() {
       await Promise.resolve();
-      if (!user || !db) {
+      if (!accountReady) return;
+      if (!user || !user.emailVerified || !db) {
         if (active) setPrivacyLoaded(true);
         return;
       }
@@ -64,7 +70,7 @@ export default function SettingsPage() {
     }
     void loadAccountSettings();
     return () => { active = false; };
-  }, [user]);
+  }, [user, accountReady]);
 
   useEffect(() => {
     let active = true;
@@ -121,17 +127,24 @@ export default function SettingsPage() {
   }
 
   async function saveVisibility(value: ProfileVisibility) {
-    if (!user || !db || !memberId) return;
+    if (!user || !db) return;
     setBusy(true); setFeedback(null);
     try {
+      const actor = await ensureVerifiedMemberActor(db, user, isEn);
+      const targetMemberId = memberId || actor.memberId;
       const batch = writeBatch(db);
       batch.update(doc(db, "users", user.uid), { profileVisibility: value, updatedAt: serverTimestamp() });
-      batch.update(doc(db, "publicProfiles", memberId), { profileVisibility: value, updatedAt: serverTimestamp() });
+      batch.update(doc(db, "publicProfiles", targetMemberId), { profileVisibility: value, updatedAt: serverTimestamp() });
       await batch.commit();
       setProfileVisibility(value);
       notify("success", isEn ? "Profile visibility updated." : "Đã cập nhật chế độ hiển thị hồ sơ.");
-    } catch {
-      notify("error", isEn ? "Unable to update profile visibility." : "Không thể cập nhật chế độ hiển thị hồ sơ.");
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError
+          ? err.message
+          : (isEn ? "Unable to update profile visibility." : "Không thể cập nhật chế độ hiển thị hồ sơ."),
+      );
     } finally { setBusy(false); }
   }
 
@@ -254,7 +267,7 @@ export default function SettingsPage() {
         </div>}
 
         {section === "privacy" && <div className="settings-group-stack">
-          <div className="settings-subsection"><h3><Eye size={17} aria-hidden="true"/>{isEn ? "Profile visibility" : "Hiển thị hồ sơ"}</h3><p>{isEn ? "Profiles are available to active, verified STP members by default. Private profiles hide their details and activity from other members. Profile and Forum images are served through short-lived signed links after server-side access checks." : "Mặc định hồ sơ chỉ hiển thị với thành viên STP đang hoạt động và đã xác minh. Hồ sơ riêng tư ẩn thông tin và hoạt động với thành viên khác. Ảnh hồ sơ và Forum được phân phối bằng liên kết ký số có thời hạn sau khi máy chủ kiểm tra quyền truy cập."}</p><div className="settings-choice-grid"><button type="button" aria-pressed={profileVisibility === "members"} className={`settings-choice ${profileVisibility === "members" ? "selected" : ""}`} disabled={!privacyLoaded || busy} onClick={() => void saveVisibility("members")}><Users size={18} aria-hidden="true"/><span>{isEn ? "STP members" : "Thành viên STP"}</span>{profileVisibility === "members" && <Check size={15} aria-hidden="true"/>}</button><button type="button" aria-pressed={profileVisibility === "private"} className={`settings-choice ${profileVisibility === "private" ? "selected" : ""}`} disabled={!privacyLoaded || busy} onClick={() => void saveVisibility("private")}><EyeOff size={18} aria-hidden="true"/><span>{isEn ? "Only me" : "Chỉ mình tôi"}</span>{profileVisibility === "private" && <Check size={15} aria-hidden="true"/>}</button></div></div>
+          <div className="settings-subsection"><h3><Eye size={17} aria-hidden="true"/>{isEn ? "Profile visibility" : "Hiển thị hồ sơ"}</h3><p>{isEn ? "Profiles are available to active, verified STP members by default. Private profiles hide their details and activity from other members. Profile and Forum images are served through short-lived signed links after server-side access checks." : "Mặc định hồ sơ chỉ hiển thị với thành viên STP đang hoạt động và đã xác minh. Hồ sơ riêng tư ẩn thông tin và hoạt động với thành viên khác. Ảnh hồ sơ và Forum được phân phối bằng liên kết ký số có thời hạn sau khi máy chủ kiểm tra quyền truy cập."}</p><div className="settings-choice-grid"><button type="button" aria-pressed={profileVisibility === "members"} className={`settings-choice ${profileVisibility === "members" ? "selected" : ""}`} disabled={!privacyLoaded || !accountReady || busy} onClick={() => void saveVisibility("members")}><Users size={18} aria-hidden="true"/><span>{isEn ? "STP members" : "Thành viên STP"}</span>{profileVisibility === "members" && <Check size={15} aria-hidden="true"/>}</button><button type="button" aria-pressed={profileVisibility === "private"} className={`settings-choice ${profileVisibility === "private" ? "selected" : ""}`} disabled={!privacyLoaded || !accountReady || busy} onClick={() => void saveVisibility("private")}><EyeOff size={18} aria-hidden="true"/><span>{isEn ? "Only me" : "Chỉ mình tôi"}</span>{profileVisibility === "private" && <Check size={15} aria-hidden="true"/>}</button></div></div>
           <div className="settings-note"><ShieldCheck size={18} aria-hidden="true"/><span>{isEn ? "Your student ID, verification documents and private account records are never displayed on your public profile." : "Mã sinh viên, giấy tờ xác minh và dữ liệu riêng tư không được hiển thị trên hồ sơ công khai."}</span></div>
         </div>}
 

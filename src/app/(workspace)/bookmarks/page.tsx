@@ -15,6 +15,18 @@ import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 
 type SavedItem = { id: string; uid: string; itemId: string; itemType: string; title: string; path: string; category?: string; createdAt?: string | null };
 
+const ALLOWED_BOOKMARK_PATHS = new Set(["/news", "/opportunities", "/tools", "/materials", "/forum"]);
+
+function bookmarkTargetHref(item: SavedItem): string {
+  const basePath = ALLOWED_BOOKMARK_PATHS.has(item.path) ? item.path : "/";
+  const safeId = typeof item.itemId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(item.itemId) ? item.itemId : "";
+  if (!safeId) return basePath;
+  if (item.itemType === "forumPost" || basePath === "/forum") {
+    return `/forum?post=${encodeURIComponent(safeId)}`;
+  }
+  return basePath !== "/" ? `${basePath}#${encodeURIComponent(safeId)}` : "/";
+}
+
 function toMillis(ts: unknown): number {
   if (ts && typeof ts === "object" && "toMillis" in ts && typeof (ts as { toMillis?: unknown }).toMillis === "function") return (ts as { toMillis: () => number }).toMillis();
   if (typeof ts === "string") return Date.parse(ts) || 0;
@@ -97,6 +109,6 @@ export default function BookmarksPage() {
   return <>
     <PageHeading eyebrow="PERSONAL LIBRARY" title={isEn ? "Saved items" : "Mục đã lưu"} description={isEn ? "Keep useful news, opportunities, tools and study materials in one place." : "Lưu tin tức, cơ hội, công cụ và tài liệu hữu ích để xem lại sau."} action={<button type="button" className="btn btn-outline" onClick={() => void load()} disabled={loading}>{isEn ? "Refresh" : "Tải lại danh sách"}</button>} />
     {!loading && error && items.length > 0 && <div className="alert" role="status">{error}</div>}
-    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading saved items" : "Đang tải mục đã lưu"}/> : error ? <ErrorState title={isEn ? "Saved items could not be loaded" : "Không thể tải danh sách đã lưu"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : items.length === 0 ? <section className="card"><EmptyState icon={Bookmark} title={isEn ? "Nothing saved yet" : "Chưa có mục nào được lưu"} description={isEn ? "Use the Save button on supported items to keep them here." : "Dùng nút Lưu ở các nội dung được hỗ trợ để thêm vào đây."} /></section> : <div className="grid bookmarks-grid">{items.map((item) => <article className="card item-card bookmark-card" key={item.id}><div className="item-meta"><span className="badge badge-blue">{item.itemType}</span>{item.category && <span>· {item.category}</span>}</div><h3>{item.title}</h3><div className="toolbar"><Link className="btn btn-primary" href={item.path || "/"}>{isEn ? "Open" : "Mở mục này"} <ExternalLink size={13} /></Link><button className="btn btn-outline" type="button" disabled={busyId === item.id} onClick={() => void remove(item)}><Trash2 size={13} />{isEn ? "Remove" : "Bỏ lưu"}</button></div></article>)}</div>}
+    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading saved items" : "Đang tải mục đã lưu"}/> : error ? <ErrorState title={isEn ? "Saved items could not be loaded" : "Không thể tải danh sách đã lưu"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : items.length === 0 ? <section className="card"><EmptyState icon={Bookmark} title={isEn ? "Nothing saved yet" : "Chưa có mục nào được lưu"} description={isEn ? "Use the Save button on supported items to keep them here." : "Dùng nút Lưu ở các nội dung được hỗ trợ để thêm vào đây."} /></section> : <div className="grid bookmarks-grid">{items.map((item) => <article className="card item-card bookmark-card" key={item.id}><div className="item-meta"><span className="badge badge-blue">{item.itemType}</span>{item.category && <span>· {item.category}</span>}</div><h3>{item.title}</h3><div className="toolbar"><Link className="btn btn-primary" href={bookmarkTargetHref(item)}>{isEn ? "Open" : "Mở mục này"} <ExternalLink size={13} /></Link><button className="btn btn-outline" type="button" disabled={busyId === item.id} onClick={() => void remove(item)}><Trash2 size={13} />{isEn ? "Remove" : "Bỏ lưu"}</button></div></article>)}</div>}
   </>;
 }

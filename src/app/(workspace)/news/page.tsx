@@ -37,6 +37,7 @@ export default function NewsPage() {
   const [error, setError] = useState("");
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
+  const syncedHashRef = useRef("");
 
   useEffect(() => {
     const initialQuery = new URLSearchParams(window.location.search).get("q");
@@ -114,6 +115,21 @@ export default function NewsPage() {
     () => filtered.slice((currentPage - 1) * NEWS_PAGE_SIZE, currentPage * NEWS_PAGE_SIZE),
     [filtered, currentPage],
   );
+
+  useEffect(() => {
+    if (loading || typeof window === "undefined") return;
+    const hash = window.location.hash;
+    if (!hash) {
+      syncedHashRef.current = "";
+      return;
+    }
+    if (syncedHashRef.current === hash) return;
+    const targetPage = getHashTargetPage(filtered, NEWS_PAGE_SIZE);
+    if (targetPage) {
+      syncedHashRef.current = hash;
+      Promise.resolve().then(() => setPage(targetPage));
+    }
+  }, [loading, filtered]);
 
   useEffect(() => {
     const onHashChange = () => {

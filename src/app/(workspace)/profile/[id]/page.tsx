@@ -6,7 +6,8 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   addDoc, collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs,
-  limit, query, serverTimestamp, setDoc, where, writeBatch,
+  limit, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
+  type DocumentData, type Query,
 } from "firebase/firestore";
 import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
 import {
@@ -20,10 +21,21 @@ import { ErrorState } from "@/components/ui/error-state";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { useApp } from "@/components/providers/app-provider";
 import { db, storage } from "@/lib/firebase/client";
-import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
+import {
+  ClientClaimConflictError,
+  MemberAccountGateError,
+  ensureClientMemberOnboarding,
+  ensureVerifiedMemberActor,
+} from "@/lib/firebase/onboarding";
+import { isPermissionDeniedError } from "@/lib/firebase/onboarding-helpers.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { formatDate, initials } from "@/lib/utils";
-import { optimizeImageFile } from "@/lib/image-optimizer";
+import {
+  encodeInlineProfileImage,
+  isSafeInlineImageDataUrl,
+  optimizeImageFile,
+} from "@/lib/image-optimizer";
 
 type Profile = {
   memberId: string; uid: string; fullName: string; username: string; bio: string; role: string;
@@ -74,19 +86,32 @@ export default function MemberProfilePage() {
   const [reportBusy, setReportBusy] = useState(false);
   const [copyDone, setCopyDone] = useState(false);
 
-  const resolveFallbackMediaUrl = useCallback(async (raw: unknown): Promise<{ url: string | null; path: string | null }> => {
-    if (typeof raw !== "string" || !raw.trim()) return { url: null, path: null };
-    const trimmed = raw.trim();
-    if (trimmed.startsWith("https://")) return { url: trimmed, path: null };
-    if (storage) {
+  const isSignedGcsUrl = (url: string) =>
+    url.includes("storage.googleapis.com") && /[?&](X-Goog-Signature|GoogleAccessId)=/.test(url);
+
+  const resolveFallbackMediaUrl = useCallback(async (raw: unknown, fallbackPath?: unknown): Promise<{ url: string | null; path: string | null }> => {
+    const rawStr = typeof raw === "string" ? raw.trim() : "";
+    if (isSafeInlineImageDataUrl(rawStr)) {
+      return { url: rawStr, path: null };
+    }
+    const pathStr = typeof fallbackPath === "string" && fallbackPath.trim()
+      ? fallbackPath.trim()
+      : rawStr && !rawStr.startsWith("https://")
+        ? rawStr
+        : "";
+    if (rawStr.startsWith("https://") && !isSignedGcsUrl(rawStr)) {
+      return { url: rawStr, path: pathStr || null };
+    }
+    if (pathStr && storage) {
       try {
-        const url = await getDownloadURL(storageRef(storage, trimmed));
-        return { url, path: trimmed };
+        const url = await getDownloadURL(storageRef(storage, pathStr));
+        return { url, path: pathStr };
       } catch {
-        return { url: null, path: trimmed };
+        return { url: rawStr.startsWith("https://") ? rawStr : null, path: pathStr };
       }
     }
-    return { url: null, path: trimmed };
+    if (rawStr.startsWith("https://")) return { url: rawStr, path: null };
+    return { url: null, path: null };
   }, []);
 
   const toIso = (val: unknown): string | null => {
@@ -128,28 +153,49 @@ export default function MemberProfilePage() {
         if (data.profileVisibility === "private" && targetUid !== user.uid) { setProfile(null); setNotFound(true); return; }
 
         const isOwn = targetUid === user.uid;
+        const getOrderedDocs = async (orderedQuery: Query<DocumentData>, fallbackQuery: Query<DocumentData>) => {
+          try {
+            return await getDocs(orderedQuery);
+          } catch {
+            return await getDocs(fallbackQuery).catch(() => null);
+          }
+        };
+
         const [avatarResolved, coverResolved, ownUserSnap, postsSnap, materialsSnap, followersCount, followingCount, commentsSnap] = await Promise.all([
           resolveFallbackMediaUrl(data.avatarUrl),
           resolveFallbackMediaUrl(data.coverUrl),
           isOwn ? getDoc(doc(database, "users", user.uid)).catch(() => null) : Promise.resolve(null),
-          getDocs(query(collection(database, "forumPosts"), where("authorId", "==", targetUid), where("status", "==", "published"), limit(30))).catch(() => null),
-          getDocs(query(collection(database, "materials"), where("authorId", "==", targetUid), where("status", "==", "published"), limit(30))).catch(() => null),
+          getOrderedDocs(
+            query(collection(database, "forumPosts"), where("authorId", "==", targetUid), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(30)),
+            query(collection(database, "forumPosts"), where("authorId", "==", targetUid), where("status", "==", "published"), limit(30)),
+          ),
+          getOrderedDocs(
+            query(collection(database, "materials"), where("authorId", "==", targetUid), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(30)),
+            query(collection(database, "materials"), where("authorId", "==", targetUid), where("status", "==", "published"), limit(30)),
+          ),
           isOwn ? getCountFromServer(query(collection(database, "follows"), where("followingUid", "==", targetUid))).then(s => s.data().count).catch(() => 0) : Promise.resolve(0),
           isOwn ? getCountFromServer(query(collection(database, "follows"), where("followerUid", "==", targetUid))).then(s => s.data().count).catch(() => 0) : Promise.resolve(0),
-          getDocs(query(collection(database, "forumComments"), where("authorId", "==", targetUid), limit(30))).catch(() => null),
+          getOrderedDocs(
+            query(collection(database, "forumComments"), where("authorId", "==", targetUid), orderBy("createdAt", "desc"), limit(30)),
+            query(collection(database, "forumComments"), where("authorId", "==", targetUid), limit(30)),
+          ),
         ]);
 
-        const postsList: Array<PostActivity & { reactionCount: number }> = (postsSnap?.docs || [])
-          .map(d => ({
-            id: d.id,
-            title: String(d.data().title || ""),
-            content: String(d.data().content || ""),
-            category: String(d.data().category || ""),
-            imageUrl: typeof d.data().imageUrl === "string" ? d.data().imageUrl : null,
-            createdAt: toIso(d.data().createdAt),
-            reactionCount: Math.max(0, Number(d.data().reactionCount) || 0),
-          }))
-          .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+        const postsList: Array<PostActivity & { reactionCount: number }> = (await Promise.all(
+          (postsSnap?.docs || []).map(async (d) => {
+            const pdata = d.data();
+            const media = await resolveFallbackMediaUrl(pdata.imageUrl, pdata.imagePath);
+            return {
+              id: d.id,
+              title: String(pdata.title || ""),
+              content: String(pdata.content || ""),
+              category: String(pdata.category || ""),
+              imageUrl: media.url,
+              createdAt: toIso(pdata.createdAt),
+              reactionCount: Math.max(0, Number(pdata.reactionCount) || 0),
+            };
+          }),
+        )).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
 
         const commentsList: CommentActivity[] = (commentsSnap?.docs || [])
           .map(d => ({
@@ -265,11 +311,8 @@ export default function MemberProfilePage() {
       }
       if ((!response || response.status === 503) && db) {
         const database = db;
+        const { memberId: actorMemberIdResolved, authorName: actorName } = await ensureVerifiedMemberActor(database, user, isEn);
         const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
-        const ownUserSnap = await getDoc(doc(database, "users", user.uid)).catch(() => null);
-        if (!ownUserSnap?.exists()) {
-          await ensureClientMemberOnboarding(database, user).catch(() => null);
-        }
         const blockSnap = await getDoc(doc(database, "userBlocks", `${user.uid}_${profile.uid}`)).catch(() => null);
         if (blockSnap?.exists()) {
           setBlockedByMe(true);
@@ -289,21 +332,19 @@ export default function MemberProfilePage() {
           await setDoc(followRef, { followerUid: user.uid, followingUid: profile.uid, createdAt: serverTimestamp() });
           setIsFollowing(true);
           setStats(current => ({ ...current, followers: current.followers + 1 }));
-          void getDoc(doc(database, "users", user.uid)).then(userSnap => {
-            const actorName = String(userSnap.data()?.fullName || user.displayName || "STP Member").trim().slice(0, 60);
-            return addDoc(collection(database, "notifications"), {
-              uid: profile.uid,
-              title: "New follower",
-              body: `${actorName} started following you.`,
-              isRead: false,
-              type: "follow",
-              actorUid: user.uid,
-              ...(userSnap.exists() && userSnap.data()?.fullName ? { actorName } : {}),
-              targetType: "profile",
-              targetId: user.uid,
-              href: ownMemberId ? `/profile/${ownMemberId}` : `/profile/${profile.memberId}`,
-              createdAt: serverTimestamp(),
-            });
+          const actorMemberId = ownMemberId || actorMemberIdResolved;
+          void addDoc(collection(database, "notifications"), {
+            uid: profile.uid,
+            title: "New follower",
+            body: `${actorName} started following you.`.slice(0, 500),
+            isRead: false,
+            type: "follow",
+            actorUid: user.uid,
+            actorName,
+            targetType: "profile",
+            targetId: actorMemberId || user.uid,
+            href: actorMemberId ? `/profile/${actorMemberId}` : "/notifications",
+            createdAt: serverTimestamp(),
           }).catch(() => {});
         }
         return;
@@ -343,6 +384,7 @@ export default function MemberProfilePage() {
       }
       if ((!response || response.status === 503) && db) {
         const database = db;
+        await ensureVerifiedMemberActor(database, user, isEn);
         const blockRef = doc(database, "userBlocks", `${user.uid}_${profile.uid}`);
         if (nextBlocked) {
           const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
@@ -397,6 +439,7 @@ export default function MemberProfilePage() {
         });
       }
       if ((!response || response.status === 503) && db) {
+        await ensureVerifiedMemberActor(db, user, isEn);
         const batch = writeBatch(db);
         batch.update(doc(db, "users", user.uid), { fullName: cleanName, bio: cleanBio, updatedAt: serverTimestamp() });
         batch.update(doc(db, "publicProfiles", profile.memberId), { fullName: cleanName, bio: cleanBio, updatedAt: serverTimestamp() });
@@ -427,11 +470,26 @@ export default function MemberProfilePage() {
     const file = event.target.files?.[0] || null;
     event.target.value = "";
     if (!file || !user || !db || !profile || !isOwnProfile) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) { setFeedback({ type: "error", text: isEn ? "Use JPG, PNG or WebP." : "Chỉ hỗ trợ JPG, PNG hoặc WebP." }); return; }
+    const normalizedType = file.type.toLowerCase();
+    if (!["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(normalizedType)) {
+      setFeedback({ type: "error", text: isEn ? "Use JPG, PNG or WebP." : "Chỉ hỗ trợ JPG, PNG hoặc WebP." });
+      return;
+    }
     const maxSize = kind === "avatar" ? 3 * 1024 * 1024 : 4 * 1024 * 1024;
-    if (file.size > maxSize) { setFeedback({ type: "error", text: kind === "avatar" ? (isEn ? "Avatar must be 3 MB or smaller." : "Ảnh đại diện tối đa 3 MB.") : (isEn ? "Cover must be 4 MB or smaller." : "Ảnh bìa tối đa 4 MB.") }); return; }
-    setUploading(kind); setFeedback(null);
+    if (file.size > maxSize) {
+      setFeedback({
+        type: "error",
+        text: kind === "avatar"
+          ? (isEn ? "Avatar must be 3 MB or smaller." : "Ảnh đại diện tối đa 3 MB.")
+          : (isEn ? "Cover must be 4 MB or smaller." : "Ảnh bìa tối đa 4 MB."),
+      });
+      return;
+    }
+    setUploading(kind);
+    setFeedback(null);
     try {
+      const actor = await ensureVerifiedMemberActor(db, user, isEn);
+      const targetMemberId = actor.memberId || profile.memberId;
       const useServerApi = await isFirebaseAdminAvailable();
       const optimizedFile = await optimizeImageFile(file, kind === "avatar" ? 1024 : 1920, 0.84);
       const token = useServerApi ? await user.getIdToken() : "";
@@ -440,46 +498,106 @@ export default function MemberProfilePage() {
         const form = new FormData();
         form.append("purpose", kind);
         form.append("file", optimizedFile);
-        uploadResponse = await fetch("/api/media/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, cache: "no-store" });
+        uploadResponse = await fetch("/api/media/upload", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: form,
+          cache: "no-store",
+        });
       }
       const field = kind === "avatar" ? "avatarUrl" : "coverUrl";
       const pathField = kind === "avatar" ? "avatarPath" : "coverPath";
       const previousPath = profile[pathField] || null;
 
-      if ((!uploadResponse || uploadResponse.status === 503) && storage) {
-        const ext = optimizedFile.type === "image/png" ? "png" : optimizedFile.type === "image/webp" ? "webp" : "jpg";
-        const folder = kind === "avatar" ? "avatars" : "profile-covers";
-        const clientPath = `${folder}/${user.uid}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`;
-        const fileRef = storageRef(storage, clientPath);
-        await uploadBytes(fileRef, optimizedFile, { contentType: optimizedFile.type });
-        const downloadUrl = await getDownloadURL(fileRef);
+      if (!uploadResponse || uploadResponse.status === 503) {
+        let finalUrl = "";
+        let nextPath: string | null = null;
+        if (storage) {
+          try {
+            const ext = optimizedFile.type === "image/png" ? "png" : optimizedFile.type === "image/webp" ? "webp" : "jpg";
+            const folder = kind === "avatar" ? "avatars" : "profile-covers";
+            const clientPath = `${folder}/${user.uid}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`;
+            const fileRef = storageRef(storage, clientPath);
+            await uploadBytes(fileRef, optimizedFile, { contentType: optimizedFile.type });
+            const downloadUrl = await getDownloadURL(fileRef);
+            if (downloadUrl.length <= 2048) {
+              finalUrl = downloadUrl;
+              nextPath = clientPath;
+            }
+          } catch {
+            // Cloud Storage may be unprovisioned or denied; fall back to compact inline profile image.
+          }
+        }
+        if (!finalUrl) {
+          finalUrl = await encodeInlineProfileImage(file, kind);
+          nextPath = null;
+        }
+
         const batch = writeBatch(db);
-        batch.update(doc(db, "users", user.uid), { [field]: downloadUrl, updatedAt: serverTimestamp() });
-        batch.update(doc(db, "publicProfiles", profile.memberId), { [field]: downloadUrl, updatedAt: serverTimestamp() });
+        batch.update(doc(db, "users", user.uid), { [field]: finalUrl, updatedAt: serverTimestamp() });
+        batch.update(doc(db, "publicProfiles", targetMemberId), { [field]: finalUrl, updatedAt: serverTimestamp() });
         await batch.commit();
-        if (previousPath && previousPath !== clientPath) {
+
+        if (previousPath && previousPath !== nextPath && !isSafeInlineImageDataUrl(previousPath) && storage) {
           try { await deleteObject(storageRef(storage, previousPath)); } catch { /* best effort cleanup */ }
         }
-        setProfile(current => current ? { ...current, [field]: downloadUrl, [pathField]: clientPath } : current);
-        setFeedback({ type: "success", text: kind === "avatar" ? (isEn ? "Avatar updated." : "Đã cập nhật ảnh đại diện.") : (isEn ? "Cover image updated." : "Đã cập nhật ảnh bìa.") });
+        setProfile(current => current ? { ...current, [field]: finalUrl, [pathField]: nextPath } : current);
+        setFeedback({
+          type: "success",
+          text: kind === "avatar"
+            ? (isEn ? "Avatar updated." : "Đã cập nhật ảnh đại diện.")
+            : (isEn ? "Cover image updated." : "Đã cập nhật ảnh bìa."),
+        });
         return;
       }
 
-      if (!uploadResponse) throw new Error("Image upload failed");
       const uploadResult = await uploadResponse.json() as { path?: string; signedUrl?: string; message?: string };
-      if (!uploadResponse.ok || !uploadResult.path || !uploadResult.signedUrl) throw new Error(uploadResult.message || "Image upload failed");
+      if (!uploadResponse.ok || !uploadResult.path || !uploadResult.signedUrl) {
+        throw new Error(uploadResult.message || (isEn ? "Image upload failed." : "Không thể tải ảnh lên."));
+      }
       const batch = writeBatch(db);
       batch.update(doc(db, "users", user.uid), { [field]: uploadResult.path, updatedAt: serverTimestamp() });
-      batch.update(doc(db, "publicProfiles", profile.memberId), { [field]: uploadResult.path, updatedAt: serverTimestamp() });
+      batch.update(doc(db, "publicProfiles", targetMemberId), { [field]: uploadResult.path, updatedAt: serverTimestamp() });
       await batch.commit();
-      if (previousPath && previousPath !== uploadResult.path) {
-        try { await fetch("/api/media/upload", { method: "DELETE", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ path: previousPath }), cache: "no-store" }); } catch { /* old media cleanup is best effort */ }
+      if (previousPath && previousPath !== uploadResult.path && !isSafeInlineImageDataUrl(previousPath)) {
+        try {
+          await fetch("/api/media/upload", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ path: previousPath }),
+            cache: "no-store",
+          });
+        } catch { /* old media cleanup is best effort */ }
       }
       setProfile(current => current ? { ...current, [field]: uploadResult.signedUrl!, [pathField]: uploadResult.path! } : current);
-      setFeedback({ type: "success", text: kind === "avatar" ? (isEn ? "Avatar updated." : "Đã cập nhật ảnh đại diện.") : (isEn ? "Cover image updated." : "Đã cập nhật ảnh bìa.") });
-    } catch {
-      setFeedback({ type: "error", text: isEn ? "Could not upload image. Check Firebase Storage rules." : "Không thể tải ảnh lên. Hãy kiểm tra Firebase Storage Rules." });
-    } finally { setUploading(null); }
+      setFeedback({
+        type: "success",
+        text: kind === "avatar"
+          ? (isEn ? "Avatar updated." : "Đã cập nhật ảnh đại diện.")
+          : (isEn ? "Cover image updated." : "Đã cập nhật ảnh bìa."),
+      });
+    } catch (err) {
+      if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
+        setFeedback({ type: "error", text: err.message });
+      } else if (isPermissionDeniedError(err)) {
+        logFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+        setFeedback({
+          type: "error",
+          text: isEn
+            ? "Permission denied saving profile image. Ensure your email is verified and profile activation succeeded."
+            : "Firestore từ chối quyền lưu ảnh hồ sơ. Hãy đảm bảo tài khoản đã xác minh email và kích hoạt thành công.",
+        });
+      } else {
+        setFeedback({
+          type: "error",
+          text: err instanceof Error && err.message
+            ? err.message
+            : (isEn ? "Could not update profile image. Please try another image." : "Không thể cập nhật ảnh hồ sơ. Vui lòng thử lại với ảnh khác."),
+        });
+      }
+    } finally {
+      setUploading(null);
+    }
   }
 
   async function reportProfile(event: FormEvent<HTMLFormElement>) {
@@ -489,10 +607,18 @@ export default function MemberProfilePage() {
     if (reason.length < 5) return;
     setReportBusy(true);
     try {
+      await ensureVerifiedMemberActor(db, user, isEn);
       await addDoc(collection(db, "reports"), { reporterId: user.uid, targetId: profile.uid, targetType: "profile", reason, status: "open", createdAt: serverTimestamp() });
       setReportOpen(false); setReportReason("");
       setFeedback({ type: "success", text: isEn ? "Profile report submitted." : "Đã gửi báo cáo hồ sơ." });
-    } catch { setFeedback({ type: "error", text: isEn ? "Unable to submit report." : "Không thể gửi báo cáo." }); }
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError
+          ? err.message
+          : (isEn ? "Unable to submit report." : "Không thể gửi báo cáo."),
+      });
+    }
     finally { setReportBusy(false); }
   }
 

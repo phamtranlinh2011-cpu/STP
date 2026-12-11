@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference, type DocumentSnapshot } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { hashClientUsernameClaim } from "@/lib/firebase/onboarding-helpers.mjs";
+import { hashClientUsernameClaim, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
@@ -58,7 +58,8 @@ export async function POST(request: Request) {
       const [userSnap, privateSnap, adminSnap] = await Promise.all([
         transaction.get(userRef), transaction.get(privateRef), transaction.get(adminRef),
       ]);
-      const isAdmin = adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role")));
+      const isAdmin = (adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role"))))
+        || isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
       if (!userSnap.exists || userSnap.get("status") !== "active" || (!isAdmin && (!privateSnap.exists || privateSnap.get("verificationStatus") !== "verified" || !privateSnap.get("termsAcceptedAt")))) throw new Error("PROFILE_NOT_ACTIVE");
 
       const memberId = String(userSnap.get("memberId") || "");

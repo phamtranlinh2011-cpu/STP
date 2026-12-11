@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -23,19 +24,26 @@ export async function POST(request: Request) {
     const adminRef = db.collection("admins").doc(decoded.uid);
     const actorRef = db.collection("users").doc(decoded.uid);
     const targetRef = db.collection("users").doc(targetUid);
-    const [adminSnap, actorSnap, targetSnap, targetPrivate, targetAdmin] = await Promise.all([
+    const auth = adminAuth();
+    const [adminSnap, actorSnap, targetSnap, targetPrivate, targetAdmin, actorAuth, targetAuth] = await Promise.all([
       adminRef.get(), actorRef.get(), targetRef.get(),
       db.collection("privateUsers").doc(targetUid).get(),
       db.collection("admins").doc(targetUid).get(),
+      auth.getUser(decoded.uid),
+      auth.getUser(targetUid),
     ]);
-    if (!adminSnap.exists || adminSnap.get("role") !== "super_admin" || actorSnap.get("status") !== "active") return NextResponse.json({ message: "Only an active super administrator can manage accounts." }, { status: 403 });
-    if (!targetSnap.exists || targetAdmin.exists) return NextResponse.json({ message: "Target account does not exist or is privileged." }, { status: 404 });
+    const isBootstrappedActor = isBootstrappedSuperAdminIdentity(decoded.email || actorAuth.email, decoded.email_verified === true);
+    const hasSuperDoc = adminSnap.exists && adminSnap.get("role") === "super_admin";
+    const actorAllowed = !actorAuth.disabled && (isBootstrappedActor
+      ? (!actorSnap.exists || actorSnap.get("status") !== "suspended")
+      : (hasSuperDoc && actorSnap.exists && actorSnap.get("status") === "active"));
+    if (!actorAllowed) return NextResponse.json({ message: "Only an active super administrator can manage accounts." }, { status: 403 });
+    const targetIsBootstrappedSuper = isBootstrappedSuperAdminIdentity(targetAuth.email, targetAuth.emailVerified);
+    if (!targetSnap.exists || targetAdmin.exists || targetIsBootstrappedSuper) return NextResponse.json({ message: "Target account does not exist or is privileged." }, { status: 404 });
     if (nextStatus === "active" && (!targetPrivate.exists || targetPrivate.get("verificationStatus") !== "verified" || !targetPrivate.get("termsAcceptedAt") || typeof targetPrivate.get("studentId") !== "string")) {
       return NextResponse.json({ message: "This account has not completed member verification." }, { status: 409 });
     }
 
-    const auth = adminAuth();
-    const targetAuth = await auth.getUser(targetUid);
     await auth.updateUser(targetUid, { disabled: nextStatus === "suspended" });
     try {
       await db.runTransaction(async (transaction) => {

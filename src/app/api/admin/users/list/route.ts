@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -9,14 +10,22 @@ export async function GET(request: Request) {
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   if (!token) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   try {
-    const decoded = await adminAuth().verifyIdToken(token, true);
+    const auth = adminAuth();
+    const decoded = await auth.verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+    const account = await auth.getUser(decoded.uid);
+    if (account.disabled) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     const db = adminDb();
     const [adminSnap, actorSnap] = await Promise.all([
       db.collection("admins").doc(decoded.uid).get(),
       db.collection("users").doc(decoded.uid).get(),
     ]);
-    if (!adminSnap.exists || adminSnap.get("role") !== "super_admin" || actorSnap.get("status") !== "active") {
+    const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
+    const hasSuperDoc = adminSnap.exists && adminSnap.get("role") === "super_admin";
+    const actorAllowed = isBootstrappedSuper
+      ? (!actorSnap.exists || actorSnap.get("status") !== "suspended")
+      : (hasSuperDoc && actorSnap.exists && actorSnap.get("status") === "active");
+    if (!actorAllowed) {
       return NextResponse.json({ message: "Only an active super administrator can list members." }, { status: 403 });
     }
     const usersSnap = await db.collection("users").orderBy("createdAt", "desc").limit(200).get();

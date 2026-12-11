@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { collection, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
-import { Check, Eye, Flag, RefreshCw } from "lucide-react";
+import { Check, Eye, Flag, RefreshCw, ShieldAlert } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
@@ -15,10 +15,11 @@ import { logAdminAction } from "@/lib/audit-client";
 type Report = { id: string; reporterId: string; targetId: string; targetType: string; reason: string; status: string; createdAt?: unknown };
 
 export default function AdminReportsPage() {
-  const { locale } = useApp();
+  const { authLoading, accountReady, userRole, locale } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
+  const isAdmin = userRole === "admin" || userRole === "super_admin";
   const [rows, setRows] = useState<Report[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -27,7 +28,7 @@ export default function AdminReportsPage() {
 
   const load = useCallback(async () => {
     await Promise.resolve();
-    if (!db) { setLoading(false); return; }
+    if (!db || !isAdmin) { setLoading(false); return; }
     setLoading(true); setError("");
     try {
       let snap;
@@ -36,8 +37,12 @@ export default function AdminReportsPage() {
       setRows(snap.docs.map((item) => ({ id: item.id, ...item.data() } as Report)));
     } catch { setError(isEnRef.current ? "Unable to load reports." : "Không thể tải báo cáo."); }
     finally { setLoading(false); }
-  }, [statusFilter]);
-  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
+  }, [statusFilter, isAdmin]);
+  useEffect(() => {
+    if (authLoading || !accountReady) return;
+    if (isAdmin) Promise.resolve().then(() => { void load(); });
+    else Promise.resolve().then(() => setLoading(false));
+  }, [authLoading, accountReady, isAdmin, load]);
 
   async function updateStatus(item: Report, status: "reviewing" | "resolved") {
     if (!db) return;
@@ -54,6 +59,8 @@ export default function AdminReportsPage() {
   const statusLabel = (status: string) => status === "open" ? (isEn ? "New" : "Mới") : status === "reviewing" ? (isEn ? "Reviewing" : "Đang xử lý") : (isEn ? "Resolved" : "Đã xử lý");
   const targetLabel = (type: string) => type === "forumPost" ? (isEn ? "Forum post" : "Bài viết Forum") : type === "profile" ? (isEn ? "Member profile" : "Hồ sơ thành viên") : type;
 
+  if (authLoading || !accountReady) return <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"}/>;
+  if (!isAdmin) return <section className="card card-pad"><EmptyState icon={ShieldAlert} title={isEn ? "Administrator only" : "Chỉ dành cho quản trị viên"} description={isEn ? "This area is restricted to verified STP administrators." : "Khu vực này chỉ dành cho quản trị viên STP đã xác minh."}/></section>;
   return <>
     <PageHeading eyebrow="ADMIN MODERATION" title={isEn ? "Reports" : "Báo cáo vi phạm"} description={isEn ? "Review community reports in one moderation table." : "Theo dõi và xử lý báo cáo của cộng đồng trong một bảng quản lý."} action={<button className="btn btn-outline" onClick={() => void load()} disabled={loading}><RefreshCw size={14}/>{isEn ? "Refresh" : "Tải lại"}</button>} />
     <div className="toolbar report-filters" style={{ marginBottom: 16 }} role="group" aria-label={isEn ? "Report status filters" : "Lọc trạng thái báo cáo"}>{(["open", "reviewing", "resolved"] as const).map(status => <button type="button" key={status} aria-pressed={statusFilter === status} className={`btn ${statusFilter === status ? "btn-primary" : "btn-outline"}`} onClick={() => setStatusFilter(status)}>{statusLabel(status)}</button>)}</div>

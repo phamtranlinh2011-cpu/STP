@@ -37,6 +37,10 @@ export const db = firebaseApp
   : null;
 
 export const storage = firebaseApp ? getStorage(firebaseApp) : null;
+if (storage) {
+  storage.maxUploadRetryTime = 5000;
+  storage.maxOperationRetryTime = 5000;
+}
 
 
 async function testConnection() {

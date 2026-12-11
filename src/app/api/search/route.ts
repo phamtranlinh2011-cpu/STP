@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { normalizeSearchText, querySearchTerms } from "@/lib/search-index.mjs";
 
 export const runtime = "nodejs";
@@ -42,8 +43,12 @@ export async function GET(request: Request) {
       db.collection("privateUsers").doc(decoded.uid).get(),
       db.collection("admins").doc(decoded.uid).get(),
     ]);
-    const isAdmin = admin.exists && ["admin", "super_admin"].includes(String(admin.get("role")));
-    if (!user.exists || user.get("status") !== "active" || (!isAdmin && (!privateUser.exists || privateUser.get("verificationStatus") !== "verified" || !privateUser.get("termsAcceptedAt")))) {
+    const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
+    const isAdmin = (admin.exists && ["admin", "super_admin"].includes(String(admin.get("role")))) || isBootstrappedSuper;
+    const actorAllowed = isBootstrappedSuper
+      ? (!user.exists || user.get("status") !== "suspended")
+      : (user.exists && user.get("status") === "active" && (isAdmin || (privateUser.exists && privateUser.get("verificationStatus") === "verified" && Boolean(privateUser.get("termsAcceptedAt")))));
+    if (!actorAllowed) {
       return NextResponse.json({ message: "Member profile is not active." }, { status: 403 });
     }
 

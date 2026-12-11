@@ -7,7 +7,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -40,7 +39,12 @@ import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
-import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
+import {
+  ClientClaimConflictError,
+  MemberAccountGateError,
+  ensureVerifiedMemberActor,
+} from "@/lib/firebase/onboarding";
+import { isPermissionDeniedError } from "@/lib/firebase/onboarding-helpers.mjs";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { getHashTargetPage, includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
@@ -91,7 +95,7 @@ const MATERIALS_BATCH_SIZE = 40;
 const MY_MATERIALS_PAGE_SIZE = 5;
 
 export default function MaterialsPage() {
-  const { user, userRole, locale } = useApp();
+  const { user, accountReady, userRole, locale } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -119,6 +123,7 @@ export default function MaterialsPage() {
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
   const myListTopRef = useRef<HTMLElement | null>(null);
+  const syncedHashRef = useRef("");
 
   const isAdmin = userRole === "admin" || userRole === "super_admin";
 
@@ -223,6 +228,7 @@ export default function MaterialsPage() {
     let active = true;
     async function loadMySubmissions() {
       await Promise.resolve();
+      if (!accountReady) return;
       if (!db || !user || !user.emailVerified) {
         if (active) setMyItems([]);
         return;
@@ -249,7 +255,7 @@ export default function MaterialsPage() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, accountReady]);
 
   async function submitMaterial(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -287,26 +293,7 @@ export default function MaterialsPage() {
 
     setSubmitting(true);
     try {
-      let authorName = (user.displayName || "STP Member").trim().slice(0, 60);
-      try {
-        let userSnap = await getDoc(doc(db, "users", user.uid));
-        if (!userSnap.exists()) {
-          await ensureClientMemberOnboarding(db, user);
-          userSnap = await getDoc(doc(db, "users", user.uid));
-        }
-        if (!userSnap.exists()) {
-          setError(isEn ? "Your member profile is still being created. Please try again in a few seconds." : "Hồ sơ thành viên đang được khởi tạo, vui lòng thử lại sau vài giây.");
-          return;
-        }
-        const profileName = userSnap.data()?.fullName;
-        if (typeof profileName === "string" && profileName.trim().length > 0) {
-          authorName = profileName.trim().slice(0, 60);
-        }
-      } catch (err) {
-        if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-          logFirestoreError(err, OperationType.GET, `users/${user.uid}`);
-        }
-      }
+      const { authorName } = await ensureVerifiedMemberActor(db, user, isEn);
 
       const ref = await addDoc(collection(db, "materials"), {
         title: cleanTitle,
@@ -341,9 +328,13 @@ export default function MaterialsPage() {
       setOpenForm(false);
       setNotice(isEn ? "Material submitted. It will appear publicly after administrator approval." : "Đã gửi tài liệu! Tài liệu đang ở trạng thái chờ quản trị viên duyệt trước khi hiển thị công khai.");
     } catch (err) {
-      setError(isEn ? "Unable to submit the material. Please try again." : "Không thể gửi tài liệu. Vui lòng thử lại.");
-      if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+      if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
+        setError(err.message);
+      } else if (isPermissionDeniedError(err)) {
         logFirestoreError(err, OperationType.CREATE, "materials");
+        setError(isEn ? "Permission denied when submitting material. Verify your email and account status." : "Không có quyền gửi tài liệu. Hãy đảm bảo tài khoản đã xác minh email và đang hoạt động.");
+      } else {
+        setError(isEn ? "Unable to submit the material. Please try again." : "Không thể gửi tài liệu. Vui lòng thử lại.");
       }
     } finally {
       setSubmitting(false);
@@ -355,12 +346,17 @@ export default function MaterialsPage() {
     setDeletingId(item.id);
     setError("");
     try {
+      await ensureVerifiedMemberActor(db, user, isEn);
       await deleteDoc(doc(db, "materials", item.id));
       setMyItems((prev) => prev.filter((x) => x.id !== item.id));
     } catch (err) {
-      setError(isEn ? "Unable to remove this material." : "Không thể xóa tài liệu này.");
-      if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
-        logFirestoreError(err, OperationType.DELETE, `materials/${item.id}`);
+      if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
+        setError(err.message);
+      } else {
+        setError(isEn ? "Unable to remove this material." : "Không thể xóa tài liệu này.");
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.DELETE, `materials/${item.id}`);
+        }
       }
     } finally {
       setDeletingId(null);
@@ -389,6 +385,21 @@ export default function MaterialsPage() {
     () => myItems.slice((currentMyPage - 1) * MY_MATERIALS_PAGE_SIZE, currentMyPage * MY_MATERIALS_PAGE_SIZE),
     [myItems, currentMyPage],
   );
+
+  useEffect(() => {
+    if (loading || typeof window === "undefined") return;
+    const hash = window.location.hash;
+    if (!hash) {
+      syncedHashRef.current = "";
+      return;
+    }
+    if (syncedHashRef.current === hash) return;
+    const targetPage = getHashTargetPage(filtered, MATERIALS_PAGE_SIZE);
+    if (targetPage) {
+      syncedHashRef.current = hash;
+      Promise.resolve().then(() => setPage(targetPage));
+    }
+  }, [loading, filtered]);
 
   useEffect(() => {
     const onHashChange = () => {

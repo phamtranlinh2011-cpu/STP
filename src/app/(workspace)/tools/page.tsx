@@ -38,6 +38,7 @@ export default function ToolsPage() {
   const [error, setError] = useState("");
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
+  const syncedHashRef = useRef("");
   const isAdmin = userRole === "admin" || userRole === "super_admin";
 
   useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
@@ -112,6 +113,21 @@ export default function ToolsPage() {
     () => filtered.slice((currentPage - 1) * TOOLS_PAGE_SIZE, currentPage * TOOLS_PAGE_SIZE),
     [filtered, currentPage],
   );
+
+  useEffect(() => {
+    if (loading || typeof window === "undefined") return;
+    const hash = window.location.hash;
+    if (!hash) {
+      syncedHashRef.current = "";
+      return;
+    }
+    if (syncedHashRef.current === hash) return;
+    const targetPage = getHashTargetPage(filtered, TOOLS_PAGE_SIZE);
+    if (targetPage) {
+      syncedHashRef.current = hash;
+      Promise.resolve().then(() => setPage(targetPage));
+    }
+  }, [loading, filtered]);
 
   useEffect(() => {
     const onHashChange = () => {

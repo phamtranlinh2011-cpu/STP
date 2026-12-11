@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,11 +11,19 @@ export async function GET(request: Request) {
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   if (!token) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   try {
-    const decoded = await adminAuth().verifyIdToken(token, true);
+    const auth = adminAuth();
+    const decoded = await auth.verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+    const account = await auth.getUser(decoded.uid);
+    if (account.disabled) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     const db = adminDb();
     const [adminSnap, accountSnap] = await Promise.all([db.collection("admins").doc(decoded.uid).get(), db.collection("users").doc(decoded.uid).get()]);
-    if (!adminSnap.exists || !["admin", "super_admin"].includes(String(adminSnap.get("role"))) || accountSnap.get("status") !== "active") return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+    const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
+    const hasAdminDoc = adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role")));
+    const actorAllowed = isBootstrappedSuper
+      ? (!accountSnap.exists || accountSnap.get("status") !== "suspended")
+      : (hasAdminDoc && accountSnap.exists && accountSnap.get("status") === "active");
+    if (!actorAllowed) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     const names = ["users", "forumPosts", "news", "opportunities", "tools", "materials", "reports", "notifications", "auditLogs"];
     const counts = await Promise.all(names.map(async (name) => {
       const snapshot = await db.collection(name).count().get();

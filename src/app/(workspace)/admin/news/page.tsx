@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc } from "firebase/firestore";
-import { Newspaper, Plus, Trash2 } from "lucide-react";
+import { Newspaper, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
@@ -15,10 +15,11 @@ import { syncSearchIndex } from "@/lib/search-client";
 
 type NewsItem = { id: string; title: string; summary: string; category: string; status: "draft" | "published" | "archived"; publishedAt?: unknown; authorName?: string };
 export default function AdminNewsPage() {
-  const { user, locale } = useApp();
+  const { user, authLoading, accountReady, userRole, locale } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
+  const isAdmin = userRole === "admin" || userRole === "super_admin";
   const [rows, setRows] = useState<NewsItem[]>([]);
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
@@ -30,15 +31,19 @@ export default function AdminNewsPage() {
   const [pendingDelete, setPendingDelete] = useState<NewsItem | null>(null);
   const load = useCallback(async () => {
     await Promise.resolve();
-    if (!db) { setLoading(false); return; }
+    if (!db || !isAdmin) { setLoading(false); return; }
     setLoading(true);
     try {
       const snap = await getDocs(query(collection(db, "news"), orderBy("publishedAt", "desc"), limit(100)));
       setRows(snap.docs.map((item) => ({ id: item.id, ...item.data() } as NewsItem)));
     } catch { setError(isEnRef.current ? "Unable to load news." : "Không thể tải tin tức."); }
     finally { setLoading(false); }
-  }, []);
-  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
+  }, [isAdmin]);
+  useEffect(() => {
+    if (authLoading || !accountReady) return;
+    if (isAdmin) Promise.resolve().then(() => { void load(); });
+    else Promise.resolve().then(() => setLoading(false));
+  }, [authLoading, accountReady, isAdmin, load]);
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!db || !user) return;
@@ -46,8 +51,9 @@ export default function AdminNewsPage() {
     if (cleanTitle.length < 3 || cleanSummary.length < 10 || !cleanCategory) { setError(isEn ? "Complete all fields; summary needs at least 10 characters." : "Vui lòng nhập đủ thông tin; mô tả cần ít nhất 10 ký tự."); return; }
     setBusy("new"); setError(""); setNotice("");
     try {
-      const ref = await addDoc(collection(db, "news"), { title: cleanTitle, summary: cleanSummary, category: cleanCategory, status: "draft", authorName: user.displayName || "STP Admin", publishedAt: serverTimestamp() });
-      setRows((current) => [{ id: ref.id, title: cleanTitle, summary: cleanSummary, category: cleanCategory, status: "draft", authorName: user.displayName || "STP Admin" }, ...current]);
+      const cleanAuthor = (user.displayName || "").trim().replace(/\s+/g, " ").slice(0, 60) || "STP Admin";
+      const ref = await addDoc(collection(db, "news"), { title: cleanTitle, summary: cleanSummary, category: cleanCategory, status: "draft", authorName: cleanAuthor, publishedAt: serverTimestamp() });
+      setRows((current) => [{ id: ref.id, title: cleanTitle, summary: cleanSummary, category: cleanCategory, status: "draft", authorName: cleanAuthor }, ...current]);
       setTitle(""); setSummary(""); setNotice(isEn ? "News draft created." : "Đã tạo bản nháp tin tức.");
       await logAdminAction("news.create", "news", ref.id, `Created news draft: ${cleanTitle}`);
     } catch { setError(isEn ? "Unable to create news draft." : "Không thể tạo bản nháp tin tức."); }
@@ -80,6 +86,8 @@ export default function AdminNewsPage() {
     } catch { setError(isEn ? "Unable to delete this news item." : "Không thể xóa tin tức này."); }
     finally { setBusy(null); }
   }
+  if (authLoading || !accountReady) return <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"}/>;
+  if (!isAdmin) return <section className="card card-pad"><EmptyState icon={ShieldAlert} title={isEn ? "Administrator only" : "Chỉ dành cho quản trị viên"} description={isEn ? "This area is restricted to verified STP administrators." : "Khu vực này chỉ dành cho quản trị viên STP đã xác minh."}/></section>;
   return <>
     <PageHeading eyebrow="CONTENT MANAGEMENT" title={isEn ? "News management" : "Quản lý tin tức"} description={isEn ? "Create news drafts, publish or archive announcements." : "Tạo tin tức dạng nháp, xuất bản hoặc lưu trữ thông báo."}/>
     {error && !(!loading && rows.length === 0) && <div className="alert" role="status">{error}</div>}{notice && <div className="alert success" role="status">{notice}</div>}

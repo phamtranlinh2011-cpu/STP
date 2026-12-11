@@ -140,6 +140,14 @@ export function GlobalSearch() {
         }
         return;
       }
+      if (!user.emailVerified) {
+        if (active) {
+          setError(en ? "Verify your email to search STP." : "Vui lòng xác minh email để tìm kiếm STP.");
+          setLoading(false);
+          setSearched(true);
+        }
+        return;
+      }
       abortRef.current?.abort();
       const controller = new AbortController(); abortRef.current = controller;
       setLoading(true); setSearched(false); setError("");

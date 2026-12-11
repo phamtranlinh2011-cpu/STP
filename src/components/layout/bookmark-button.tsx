@@ -73,8 +73,8 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
         setSaved(false);
         setBookmarkCacheEntry(user.uid, bookmarkId, null);
       } else {
-        const cleanTitle = title.slice(0, 160);
-        const cleanCategory = category ? category.slice(0, 60) : undefined;
+        const cleanTitle = title.trim().slice(0, 160) || "STP";
+        const cleanCategory = category ? category.trim().slice(0, 60) || undefined : undefined;
         await setDoc(bookmarkRef, {
           uid: user.uid,
           itemId,

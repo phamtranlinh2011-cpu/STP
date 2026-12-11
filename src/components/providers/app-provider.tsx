@@ -152,6 +152,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         preferenceWriteVersion.current += 1;
         preferenceWriteQueue.current = Promise.resolve();
         applyPreferencesState(DEFAULT_PREFERENCES);
+      } else if (db && current.emailVerified && lastSyncedUid.current !== current.uid && lastEnsuredUid.current !== current.uid) {
+        setAccountReady(false);
       }
       try {
         let tokenResult = await current.getIdTokenResult();
@@ -195,14 +197,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           let existingData = snap.exists() ? snap.data() : null;
           let existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId) && existingData.memberId !== "000000" ? existingData.memberId : null;
 
-          let needsClientRepair = !snap.exists() || !existingMemberId || existingData?.status === "pending_email";
-          if (!needsClientRepair && serverUnavailable && lastEnsuredUid.current !== current.uid) {
+          const existingFullName = typeof existingData?.fullName === "string" ? existingData.fullName : "";
+          const validExistingFullName =
+            existingFullName.length >= 1
+            && existingFullName.length <= 60
+            && existingFullName.trim() === existingFullName;
+          let needsClientRepair =
+            existingData?.status !== "suspended"
+            && (!snap.exists() || !existingMemberId || existingData?.status === "pending_email" || !validExistingFullName);
+          if (!needsClientRepair && existingData?.status !== "suspended" && serverUnavailable && lastEnsuredUid.current !== current.uid) {
             const [privateSnap, publicSnap] = await Promise.all([
               getDoc(doc(db, "privateUsers", current.uid)).catch(() => null),
               existingMemberId ? getDoc(doc(db, "publicProfiles", existingMemberId)).catch(() => null) : Promise.resolve(null),
             ]);
             if (generation !== authEventGeneration.current) return;
-            if (!privateSnap?.exists() || !isCompletePrivateUserRecord(privateSnap.data()) || !publicSnap?.exists()) {
+            if (
+              !privateSnap?.exists()
+              || !isCompletePrivateUserRecord(privateSnap.data())
+              || !publicSnap?.exists()
+              || publicSnap.data()?.emailVerified !== true
+            ) {
               needsClientRepair = true;
             } else {
               lastEnsuredUid.current = current.uid;

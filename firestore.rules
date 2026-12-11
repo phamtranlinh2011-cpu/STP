@@ -705,8 +705,8 @@ service cloud.firestore {
     }
 
     match /forumPosts/{postId} {
-      allow get: if isValidId(postId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(postId) && (('status' in existing() && existing().status == 'published') || isAdmin());
+      allow list: if ('status' in existing() && existing().status == 'published') || isAdmin();
       allow create: if isValidId(postId)
         && isVerifiedUser()
         && isValidForumPostCreate(incoming())
@@ -719,7 +719,9 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            existing().authorId == request.auth.uid
+            'authorId' in existing()
+            && existing().authorId == request.auth.uid
+            && 'status' in existing()
             && existing().status != 'archived'
             && incoming().authorId == existing().authorId
             && incoming().authorName == existing().authorName
@@ -730,7 +732,8 @@ service cloud.firestore {
             && incoming().updatedAt == request.time
           ) ||
           (
-            existing().status == 'published'
+            'status' in existing()
+            && existing().status == 'published'
             && incoming().authorId == existing().authorId
             && incoming().authorName == existing().authorName
             && incoming().title == existing().title
@@ -753,7 +756,7 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isValidId(postId) && isVerifiedUser() && (existing().authorId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(postId) && isVerifiedUser() && (('authorId' in existing() && existing().authorId == request.auth.uid) || isAdmin());
     }
 
     match /forumComments/{commentId} {

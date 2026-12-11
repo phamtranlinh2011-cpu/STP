@@ -11,9 +11,16 @@ import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { ShieldAlert, Users, RefreshCw } from "lucide-react";
 
+function toIso(val: unknown): string | null {
+  if (val && typeof val === "object" && "toDate" in val && typeof (val as { toDate?: unknown }).toDate === "function") {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return typeof val === "string" ? val : null;
+}
+
 type Member = { uid: string; email: string; fullName: string; username: string; memberId: string; status: string; createdAt: string | null };
 export default function AdminUsersPage() {
-  const { locale, userRole } = useApp();
+  const { authLoading, accountReady, locale, userRole } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -55,7 +62,7 @@ export default function AdminUsersPage() {
               username: String(data.username || ""),
               memberId: String(data.memberId || ""),
               status: String(data.status || "active"),
-              createdAt: null,
+              createdAt: toIso(data.createdAt),
             } satisfies Member;
           }),
         );
@@ -70,9 +77,10 @@ export default function AdminUsersPage() {
     finally { setLoading(false); }
   }, []);
   useEffect(() => {
+    if (authLoading || !accountReady) return;
     if (userRole === "super_admin") Promise.resolve().then(() => { void load(); });
     else Promise.resolve().then(() => setLoading(false));
-  }, [userRole, load]);
+  }, [authLoading, accountReady, userRole, load]);
   async function setStatus(member: Member, status: "active" | "suspended") {
     if (!auth?.currentUser) return;
     setBusy(member.uid); setError("");
@@ -95,6 +103,7 @@ export default function AdminUsersPage() {
     } catch (err) { setError(err instanceof Error ? err.message : (isEn ? "Unable to update account." : "Không thể cập nhật tài khoản.")); }
     finally { setBusy(null); }
   }
+  if (authLoading || !accountReady) return <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"}/>;
   if (userRole !== "super_admin") return <section className="card card-pad"><EmptyState icon={ShieldAlert} title={isEn ? "Super admin only" : "Chỉ Super Admin"} description={isEn ? "Only a super administrator can manage member accounts." : "Chỉ Super Admin mới được xem và quản lý trạng thái thành viên."}/></section>;
   return <>
     <PageHeading eyebrow="ADMIN ACCESS" title={isEn ? "Member management" : "Quản lý thành viên"} description={isEn ? "Review member accounts and suspend or reactivate eligible users." : "Xem danh sách thành viên và khóa/mở khóa tài khoản đủ điều kiện."} action={<button className="btn btn-outline" onClick={() => void load()}><RefreshCw size={14}/>{isEn ? "Refresh" : "Tải lại"}</button>} />

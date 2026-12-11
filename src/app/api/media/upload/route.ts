@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, adminStorageBucket, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { validateImageBuffer } from "../../../../../scripts/lib/media-validation.mjs";
 import { storagePathFromValue } from "@/lib/media-server";
 
@@ -27,7 +28,8 @@ async function requireActiveMember(request: Request) {
     db.collection("privateUsers").doc(decoded.uid).get(),
     db.collection("admins").doc(decoded.uid).get(),
   ]);
-  const isAdmin = admin.exists && ["admin", "super_admin"].includes(String(admin.get("role")));
+  const isAdmin = (admin.exists && ["admin", "super_admin"].includes(String(admin.get("role"))))
+    || isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
   if (!user.exists || user.get("status") !== "active") throw new Error("FORBIDDEN");
   if (!isAdmin && (!privateUser.exists || privateUser.get("verificationStatus") !== "verified" || !privateUser.get("termsAcceptedAt"))) throw new Error("FORBIDDEN");
   return { uid: decoded.uid, db };

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -10,15 +11,23 @@ export async function POST(request: Request) {
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   if (!token) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   try {
-    const decoded = await adminAuth().verifyIdToken(token, true);
+    const auth = adminAuth();
+    const decoded = await auth.verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+    const account = await auth.getUser(decoded.uid);
+    if (account.disabled) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     const db = adminDb();
     const [adminSnap, userSnap] = await Promise.all([
       db.collection("admins").doc(decoded.uid).get(),
       db.collection("users").doc(decoded.uid).get(),
     ]);
-    const role = adminSnap.get("role");
-    if (!adminSnap.exists || !["admin", "super_admin"].includes(String(role)) || userSnap.get("status") !== "active") {
+    const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
+    const adminRole = adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role"))) ? String(adminSnap.get("role")) : null;
+    const role = adminRole || (isBootstrappedSuper ? "super_admin" : "");
+    const actorAllowed = isBootstrappedSuper
+      ? (!userSnap.exists || userSnap.get("status") !== "suspended")
+      : (Boolean(adminRole) && userSnap.exists && userSnap.get("status") === "active");
+    if (!role || !actorAllowed) {
       return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     }
     const rawBody = await request.text();

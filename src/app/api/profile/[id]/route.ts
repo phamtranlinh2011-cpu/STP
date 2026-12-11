@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { DocumentData } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isSafeInlineImageDataUrl } from "@/lib/image-optimizer";
 import { signStoragePath, storagePathFromValue } from "@/lib/media-server";
 
 export const runtime = "nodejs";
@@ -82,11 +83,19 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       visibleComments.push({ id: comment.id, postId, content: String(comment.get("content") || "").slice(0, 500), createdAt: toIso(comment.get("createdAt")) });
     }
 
-    const avatarPath = storagePathFromValue(profile.avatarUrl);
-    const coverPath = storagePathFromValue(profile.coverUrl);
+    const rawAvatar = typeof profile.avatarUrl === "string" ? profile.avatarUrl.trim() : "";
+    const rawCover = typeof profile.coverUrl === "string" ? profile.coverUrl.trim() : "";
+    const avatarPath = storagePathFromValue(rawAvatar);
+    const coverPath = storagePathFromValue(rawCover);
+    const fallbackAvatar = isSafeInlineImageDataUrl(rawAvatar) || (rawAvatar.startsWith("https://") && !rawAvatar.includes("storage.googleapis.com"))
+      ? rawAvatar
+      : null;
+    const fallbackCover = isSafeInlineImageDataUrl(rawCover) || (rawCover.startsWith("https://") && !rawCover.includes("storage.googleapis.com"))
+      ? rawCover
+      : null;
     const [avatarUrl, coverUrl, signedPosts] = await Promise.all([
-      avatarPath && avatarPath.startsWith(`avatars/${memberUid}/`) ? signStoragePath(avatarPath) : Promise.resolve(null),
-      coverPath && coverPath.startsWith(`profile-covers/${memberUid}/`) ? signStoragePath(coverPath) : Promise.resolve(null),
+      avatarPath && avatarPath.startsWith(`avatars/${memberUid}/`) ? signStoragePath(avatarPath) : Promise.resolve(fallbackAvatar),
+      coverPath && coverPath.startsWith(`profile-covers/${memberUid}/`) ? signStoragePath(coverPath) : Promise.resolve(fallbackCover),
       Promise.all(recentPosts.docs.map(document => publicPost(document.data(), document.id))),
     ]);
 

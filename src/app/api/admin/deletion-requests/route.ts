@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -8,15 +9,24 @@ async function requireAdmin(request: Request) {
   const authorization = request.headers.get("authorization") || "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   if (!token || !hasAdminCredentials) throw new Error("UNAUTHORIZED");
-  const decoded = await adminAuth().verifyIdToken(token, true);
+  const auth = adminAuth();
+  const decoded = await auth.verifyIdToken(token, true);
   if (decoded.email_verified !== true || decoded.mustChangePassword === true) throw new Error("FORBIDDEN");
+  const account = await auth.getUser(decoded.uid);
+  if (account.disabled) throw new Error("FORBIDDEN");
   const db = adminDb();
   const [admin, user] = await Promise.all([
     db.collection("admins").doc(decoded.uid).get(),
     db.collection("users").doc(decoded.uid).get(),
   ]);
-  if (!admin.exists || !["admin", "super_admin"].includes(String(admin.get("role"))) || !user.exists || user.get("status") !== "active") throw new Error("FORBIDDEN");
-  return { uid: decoded.uid, role: String(admin.get("role")), db };
+  const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
+  const adminRole = admin.exists && ["admin", "super_admin"].includes(String(admin.get("role"))) ? String(admin.get("role")) : null;
+  const role = adminRole || (isBootstrappedSuper ? "super_admin" : "");
+  const actorAllowed = isBootstrappedSuper
+    ? (!user.exists || user.get("status") !== "suspended")
+    : (Boolean(adminRole) && user.exists && user.get("status") === "active");
+  if (!role || !actorAllowed) throw new Error("FORBIDDEN");
+  return { uid: decoded.uid, role, db };
 }
 
 export async function GET(request: Request) {

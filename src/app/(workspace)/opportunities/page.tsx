@@ -44,6 +44,7 @@ export default function OpportunitiesPage() {
   const [error, setError] = useState("");
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
+  const syncedHashRef = useRef("");
 
   useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
 
@@ -118,6 +119,21 @@ export default function OpportunitiesPage() {
     () => filtered.slice((currentPage - 1) * OPPORTUNITIES_PAGE_SIZE, currentPage * OPPORTUNITIES_PAGE_SIZE),
     [filtered, currentPage],
   );
+
+  useEffect(() => {
+    if (loading || typeof window === "undefined") return;
+    const hash = window.location.hash;
+    if (!hash) {
+      syncedHashRef.current = "";
+      return;
+    }
+    if (syncedHashRef.current === hash) return;
+    const targetPage = getHashTargetPage(filtered, OPPORTUNITIES_PAGE_SIZE);
+    if (targetPage) {
+      syncedHashRef.current = hash;
+      Promise.resolve().then(() => setPage(targetPage));
+    }
+  }, [loading, filtered]);
 
   useEffect(() => {
     const onHashChange = () => {

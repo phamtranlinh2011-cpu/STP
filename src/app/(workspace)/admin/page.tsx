@@ -117,7 +117,7 @@ function materialStatusInfo(status: MaterialStatus, isEn: boolean) {
 function AdminPageInner() {
   const searchParams = useSearchParams();
   const initialTab = searchParams.get("tab");
-  const { user, authLoading, userRole, locale } = useApp();
+  const { user, authLoading, accountReady, userRole, locale } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -158,7 +158,7 @@ function AdminPageInner() {
     let active = true;
 
     async function check() {
-      if (authLoading) return;
+      if (authLoading || !accountReady) return;
       await Promise.resolve();
       if (!active) return;
       setCheckingRole(true);
@@ -203,7 +203,7 @@ function AdminPageInner() {
     return () => {
       active = false;
     };
-  }, [authLoading, user]);
+  }, [authLoading, accountReady, user]);
 
   const effectiveRole = role || userRole || undefined;
   const hasAdminAccess = effectiveRole === "admin" || effectiveRole === "super_admin";

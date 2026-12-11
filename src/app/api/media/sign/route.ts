@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { signStoragePath, storagePathFromValue } from "@/lib/media-server";
 
 export const runtime = "nodejs";
@@ -21,7 +22,8 @@ export async function POST(request: Request) {
       db.collection("privateUsers").doc(decoded.uid).get(),
       db.collection("admins").doc(decoded.uid).get(),
     ]);
-    const isAdmin = admin.exists && ["admin", "super_admin"].includes(String(admin.get("role")));
+    const isAdmin = (admin.exists && ["admin", "super_admin"].includes(String(admin.get("role"))))
+      || isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
     if (!viewer.exists || viewer.get("status") !== "active" || (!isAdmin && (!privateViewer.exists || privateViewer.get("verificationStatus") !== "verified" || !privateViewer.get("termsAcceptedAt")))) {
       return NextResponse.json({ message: "Account is not active." }, { status: 403 });
     }

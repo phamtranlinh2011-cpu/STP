@@ -24,7 +24,7 @@ function toIso(val: unknown): string | null {
 }
 
 export default function AdminDeletionRequestsPage() {
-  const { locale, userRole } = useApp();
+  const { authLoading, accountReady, locale, userRole } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -74,9 +74,10 @@ export default function AdminDeletionRequestsPage() {
     finally { setLoading(false); }
   }, [filter]);
   useEffect(() => {
+    if (authLoading || !accountReady) return;
     if (userRole === "admin" || userRole === "super_admin") Promise.resolve().then(() => { void load(); });
     else Promise.resolve().then(() => setLoading(false));
-  }, [load, userRole]);
+  }, [authLoading, accountReady, load, userRole]);
 
   async function updateStatus(item: RequestRow, status: "reviewing" | "rejected" | "approved") {
     if (status === "approved") {
@@ -122,6 +123,7 @@ export default function AdminDeletionRequestsPage() {
     finally { setBusy(null); }
   }
 
+  if (authLoading || !accountReady) return <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"}/>;
   if (userRole !== "admin" && userRole !== "super_admin") return <section className="card card-pad"><EmptyState icon={ShieldAlert} title={isEn ? "Administrator only" : "Chỉ dành cho quản trị viên"} description={isEn ? "You do not have permission to review account requests." : "Bạn không có quyền xem yêu cầu tài khoản."}/></section>;
   const labels: Record<Filter, string> = { pending: isEn ? "Pending" : "Chờ xử lý", reviewing: isEn ? "Reviewing" : "Đang xem xét", approved: isEn ? "Approved" : "Đã duyệt", failed: isEn ? "Failed" : "Thực thi lỗi", processing: isEn ? "Processing" : "Đang xóa", rejected: isEn ? "Rejected" : "Từ chối" };
   return <>

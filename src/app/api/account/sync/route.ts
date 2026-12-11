@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference, type DocumentSnapshot } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -37,9 +38,10 @@ export async function POST(request: Request) {
 
       const status = userSnap.get("status");
       const privateData = privateSnap.data();
-      const isBootstrappedAdmin = adminSnap.exists
+      const isBootstrappedAdmin = (adminSnap.exists
         && ["admin", "super_admin"].includes(String(adminSnap.get("role")))
-        && privateData?.accountType === "administrator";
+        && privateData?.accountType === "administrator")
+        || isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
       if (!["pending_email", "active"].includes(String(status))) return false;
       if (isBootstrappedAdmin) {
         if (privateData?.verificationStatus !== "pending_email" && privateData?.verificationStatus !== "verified") return false;
