@@ -78,15 +78,18 @@ export default function LoginPage() {
         setError(tr("Email chưa được xác minh. STP đã gửi lại email xác minh cho bạn.", "Your email is not verified. STP has sent another verification email." ));
         return;
       }
-      await credential.user.getIdToken(true);
+      const initialToken = await credential.user.getIdTokenResult();
+      if (initialToken.claims.email_verified !== true) {
+        await credential.user.getIdToken(true);
+      }
       if (!db) {
         await signOut(auth);
         setError(tr("Không thể kiểm tra hồ sơ thành viên. Vui lòng thử lại sau.", "Unable to check your member profile. Please try again." ));
         return;
       }
+      let syncStatus = 503;
       try {
         const useServerApi = await isFirebaseAdminAvailable();
-        let syncStatus = 503;
         if (useServerApi) {
           const idToken = await credential.user.getIdToken();
           const syncResponse = await fetch("/api/account/sync", {
@@ -114,7 +117,7 @@ export default function LoginPage() {
           : tr("Không thể xác minh trạng thái tài khoản. Hãy kiểm tra kết nối và thử lại.", "Unable to verify account status. Check your connection and try again." ));
         return;
       }
-      const tokenResult = await credential.user.getIdTokenResult(true);
+      const tokenResult = await credential.user.getIdTokenResult(syncStatus !== 503);
       router.push(tokenResult.claims.mustChangePassword === true ? "/settings?forcePasswordChange=1" : "/");
     } catch (caught) {
       const code =
@@ -160,7 +163,10 @@ export default function LoginPage() {
       if (db) {
         try {
           if (syncStatus === 503 && credential.user.emailVerified) {
-            await credential.user.getIdToken(true);
+            const preGoogleToken = await credential.user.getIdTokenResult();
+            if (preGoogleToken.claims.email_verified !== true) {
+              await credential.user.getIdToken(true);
+            }
             await ensureClientMemberOnboarding(db, credential.user);
           }
           const profile = await getDoc(doc(db, "users", credential.user.uid));
@@ -184,7 +190,7 @@ export default function LoginPage() {
           : onboardingErrorMessage || tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
         return;
       }
-      const tokenResult = await credential.user.getIdTokenResult(true);
+      const tokenResult = await credential.user.getIdTokenResult(syncStatus !== 503);
       router.push(tokenResult.claims.mustChangePassword === true ? "/settings?forcePasswordChange=1" : "/");
     } catch (caught) {
       const code =

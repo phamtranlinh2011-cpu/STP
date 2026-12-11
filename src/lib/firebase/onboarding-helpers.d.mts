@@ -36,3 +36,6 @@ export declare function deriveFallbackStudentId(uid: string): string;
 export declare function normalizeDisplayName(raw?: string | null, email?: string | null): string;
 export declare function hashClientUsernameClaim(username: string): Promise<string>;
 export declare function hashClientStudentIdClaim(studentId: string): Promise<string>;
+export declare function getFirebaseErrorCode(error: unknown): string;
+export declare function isPermissionDeniedError(error: unknown): boolean;
+

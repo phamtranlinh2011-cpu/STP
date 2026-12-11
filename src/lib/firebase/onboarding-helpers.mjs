@@ -82,3 +82,23 @@ export async function hashClientStudentIdClaim(studentId) {
   const normalized = String(studentId || "").trim().toUpperCase();
   return sha256Hex(`stp-client-student-id:${normalized}`);
 }
+
+export function getFirebaseErrorCode(error) {
+  if (!error || typeof error !== "object") return "";
+  if ("code" in error && typeof error.code === "string") {
+    return error.code.trim().toLowerCase();
+  }
+  return "";
+}
+
+export function isPermissionDeniedError(error) {
+  const code = getFirebaseErrorCode(error);
+  if (code === "permission-denied" || code === "firestore/permission-denied") {
+    return true;
+  }
+  if (error instanceof Error) {
+    return /permission[-_\s]?denied|missing or insufficient permissions/i.test(error.message);
+  }
+  return false;
+}
+

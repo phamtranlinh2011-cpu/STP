@@ -108,3 +108,14 @@ test("firestore.rules validates TDTU 6-category DRL scores (max 20 each, total c
   assert.match(rules, /rawSum > 100 && score == 100/);
 });
 
+test("onboarding permission error classification only flags permission-denied errors", async () => {
+  const { getFirebaseErrorCode, isPermissionDeniedError } = await import("../../src/lib/firebase/onboarding-helpers.mjs");
+  assert.equal(getFirebaseErrorCode({ code: "permission-denied" }), "permission-denied");
+  assert.equal(isPermissionDeniedError({ code: "permission-denied" }), true);
+  assert.equal(isPermissionDeniedError({ code: "firestore/permission-denied" }), true);
+  assert.equal(isPermissionDeniedError(new Error("Missing or insufficient permissions.")), true);
+  assert.equal(isPermissionDeniedError({ code: "unavailable" }), false);
+  assert.equal(isPermissionDeniedError(new Error("Failed to get document because the client is offline.")), false);
+});
+
+

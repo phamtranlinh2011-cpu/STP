@@ -4,6 +4,7 @@ import {
   getDoc,
   runTransaction,
   serverTimestamp,
+  type DocumentSnapshot,
   type Firestore,
 } from "firebase/firestore";
 import {
@@ -13,9 +14,11 @@ import {
   deriveFallbackStudentId,
   deriveFallbackUsername,
   formatMemberId,
+  getFirebaseErrorCode,
   hashClientStudentIdClaim,
   hashClientUsernameClaim,
   isBootstrappedSuperAdminIdentity,
+  isPermissionDeniedError,
   maskStudentId,
   normalizeDisplayName,
   resolveAdminRole,
@@ -66,6 +69,48 @@ export class ClientClaimConflictError extends Error {
   }
 }
 
+const ZERO_SHA256_CLAIM_ID = "0".repeat(64);
+const clientClaimSupportCache = new WeakMap<Firestore, boolean>();
+const clientClaimProbeInFlight = new WeakMap<Firestore, Promise<boolean>>();
+const warnedMissingClaimRules = new WeakSet<Firestore>();
+
+async function supportsClientClaimCollections(db: Firestore): Promise<boolean> {
+  const cached = clientClaimSupportCache.get(db);
+  if (typeof cached === "boolean") {
+    return cached;
+  }
+  const inFlight = clientClaimProbeInFlight.get(db);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const probe = (async (): Promise<boolean> => {
+    try {
+      await getDoc(doc(db, "clientUsernameClaims", ZERO_SHA256_CLAIM_ID));
+      await getDoc(doc(db, "clientStudentIdClaims", ZERO_SHA256_CLAIM_ID));
+      clientClaimSupportCache.set(db, true);
+      return true;
+    } catch (caught) {
+      if (isPermissionDeniedError(caught)) {
+        clientClaimSupportCache.set(db, false);
+        if (!warnedMissingClaimRules.has(db)) {
+          warnedMissingClaimRules.add(db);
+          console.warn(
+            "[STP] Firestore claim-lock rules (clientUsernameClaims/clientStudentIdClaims) are not active on the database yet; skipping client claim enforcement until firestore.rules is deployed.",
+          );
+        }
+        return false;
+      }
+      return false;
+    } finally {
+      clientClaimProbeInFlight.delete(db);
+    }
+  })();
+
+  clientClaimProbeInFlight.set(db, probe);
+  return probe;
+}
+
 async function isClaimAvailableForUid(
   db: Firestore,
   collectionName: "clientUsernameClaims" | "clientStudentIdClaims",
@@ -75,8 +120,11 @@ async function isClaimAvailableForUid(
   try {
     const snap = await getDoc(doc(db, collectionName, claimId));
     return !snap.exists() || snap.data()?.uid === uid;
-  } catch {
-    return false;
+  } catch (caught) {
+    if (isPermissionDeniedError(caught)) {
+      return false;
+    }
+    throw caught;
   }
 }
 
@@ -84,7 +132,11 @@ async function resolveAvailableClientUsername(
   db: Firestore,
   baseUsername: string,
   uid: string,
+  supportsClaims: boolean,
 ): Promise<string> {
+  if (!supportsClaims) {
+    return baseUsername;
+  }
   const cleanUid = uid.toLowerCase().replace(/[^a-z0-9]/g, "");
   const candidates = [baseUsername];
   for (let i = 0; i < 5; i += 1) {
@@ -107,52 +159,78 @@ export async function reserveClientRegistrationClaims(
   uid: string,
   params: { fullName: string; username: string; studentId: string; isEn?: boolean },
 ): Promise<void> {
+  const supportsClaims = await supportsClientClaimCollections(db);
   const usernameClaimId = await hashClientUsernameClaim(params.username);
   const studentIdClaimId = await hashClientStudentIdClaim(params.studentId);
   const usernameClaimRef = doc(db, "clientUsernameClaims", usernameClaimId);
   const studentIdClaimRef = doc(db, "clientStudentIdClaims", studentIdClaimId);
   const pendingRef = doc(db, "pendingRegistrations", uid);
 
-  const usernameAvailable = await isClaimAvailableForUid(db, "clientUsernameClaims", usernameClaimId, uid);
-  if (!usernameAvailable) {
-    throw new ClientClaimConflictError(
-      "username",
-      params.isEn ? "This username is already taken." : "Username này đã được sử dụng.",
-    );
-  }
-
-  const studentIdAvailable = await isClaimAvailableForUid(db, "clientStudentIdClaims", studentIdClaimId, uid);
-  if (!studentIdAvailable) {
-    throw new ClientClaimConflictError(
-      "studentId",
-      params.isEn ? "This student ID is already registered." : "Mã sinh viên này đã được sử dụng.",
-    );
-  }
-
-  await runTransaction(db, async (transaction) => {
-    const [usernameSnap, studentIdSnap, pendingSnap] = await Promise.all([
-      transaction.get(usernameClaimRef).catch(() => null),
-      transaction.get(studentIdClaimRef).catch(() => null),
-      transaction.get(pendingRef),
-    ]);
-
-    if (!usernameSnap || (usernameSnap.exists() && usernameSnap.data()?.uid !== uid)) {
+  if (supportsClaims) {
+    const usernameAvailable = await isClaimAvailableForUid(db, "clientUsernameClaims", usernameClaimId, uid);
+    if (!usernameAvailable) {
       throw new ClientClaimConflictError(
         "username",
         params.isEn ? "This username is already taken." : "Username này đã được sử dụng.",
       );
     }
-    if (!studentIdSnap || (studentIdSnap.exists() && studentIdSnap.data()?.uid !== uid)) {
+
+    const studentIdAvailable = await isClaimAvailableForUid(db, "clientStudentIdClaims", studentIdClaimId, uid);
+    if (!studentIdAvailable) {
       throw new ClientClaimConflictError(
         "studentId",
         params.isEn ? "This student ID is already registered." : "Mã sinh viên này đã được sử dụng.",
       );
     }
+  }
 
-    if (!usernameSnap.exists()) {
+  await runTransaction(db, async (transaction) => {
+    const pendingSnap = await transaction.get(pendingRef);
+    let usernameSnap: DocumentSnapshot | null = null;
+    let studentIdSnap: DocumentSnapshot | null = null;
+
+    if (supportsClaims) {
+      try {
+        usernameSnap = await transaction.get(usernameClaimRef);
+      } catch (caught) {
+        if (isPermissionDeniedError(caught)) {
+          throw new ClientClaimConflictError(
+            "username",
+            params.isEn ? "This username is already taken." : "Username này đã được sử dụng.",
+          );
+        }
+        throw caught;
+      }
+      if (usernameSnap.exists() && usernameSnap.data()?.uid !== uid) {
+        throw new ClientClaimConflictError(
+          "username",
+          params.isEn ? "This username is already taken." : "Username này đã được sử dụng.",
+        );
+      }
+
+      try {
+        studentIdSnap = await transaction.get(studentIdClaimRef);
+      } catch (caught) {
+        if (isPermissionDeniedError(caught)) {
+          throw new ClientClaimConflictError(
+            "studentId",
+            params.isEn ? "This student ID is already registered." : "Mã sinh viên này đã được sử dụng.",
+          );
+        }
+        throw caught;
+      }
+      if (studentIdSnap.exists() && studentIdSnap.data()?.uid !== uid) {
+        throw new ClientClaimConflictError(
+          "studentId",
+          params.isEn ? "This student ID is already registered." : "Mã sinh viên này đã được sử dụng.",
+        );
+      }
+    }
+
+    if (supportsClaims && usernameSnap && !usernameSnap.exists()) {
       transaction.set(usernameClaimRef, { uid, createdAt: serverTimestamp() });
     }
-    if (!studentIdSnap.exists()) {
+    if (supportsClaims && studentIdSnap && !studentIdSnap.exists()) {
       transaction.set(studentIdClaimRef, { uid, createdAt: serverTimestamp() });
     }
     if (!pendingSnap.exists()) {
@@ -239,6 +317,7 @@ async function runOnboardingTransaction(
   const privateRef = doc(db, "privateUsers", uid);
   const pendingRef = doc(db, "pendingRegistrations", uid);
   const counterRef = doc(db, "counters", "memberId");
+  const supportsClaims = await supportsClientClaimCollections(db);
 
   try {
     return await runTransaction(db, async (transaction) => {
@@ -314,7 +393,7 @@ async function runOnboardingTransaction(
       ? baseUsername
       : hasExplicitUsername
         ? baseUsername
-        : await resolveAvailableClientUsername(db, baseUsername, uid);
+        : await resolveAvailableClientUsername(db, baseUsername, uid, supportsClaims);
 
     const existingStudentId =
       typeof existingPrivate?.studentId === "string" && existingPrivate.studentId.trim().length >= 5 && existingPrivate.studentId.trim().length <= 20
@@ -329,25 +408,42 @@ async function runOnboardingTransaction(
       ? rawStudentId!.trim().toUpperCase()
       : deriveFallbackStudentId(uid);
 
-    const [usernameClaimId, studentIdClaimId] = await Promise.all([
-      hashClientUsernameClaim(username),
-      hashClientStudentIdClaim(studentId),
-    ]);
-    const usernameClaimRef = doc(db, "clientUsernameClaims", usernameClaimId);
-    const studentIdClaimRef = doc(db, "clientStudentIdClaims", studentIdClaimId);
+    const [usernameClaimId, studentIdClaimId] = supportsClaims
+      ? await Promise.all([
+          hashClientUsernameClaim(username),
+          hashClientStudentIdClaim(studentId),
+        ])
+      : ["", ""];
+    const usernameClaimRef = supportsClaims ? doc(db, "clientUsernameClaims", usernameClaimId) : null;
+    const studentIdClaimRef = supportsClaims ? doc(db, "clientStudentIdClaims", studentIdClaimId) : null;
 
-    const [usernameClaimSnap, studentIdClaimSnap] = await Promise.all([
-      !existingUser ? transaction.get(usernameClaimRef).catch(() => null) : Promise.resolve(null),
-      !privateSnap.exists() ? transaction.get(studentIdClaimRef).catch(() => null) : Promise.resolve(null),
-    ]);
+    let usernameClaimSnap: DocumentSnapshot | null = null;
+    let studentIdClaimSnap: DocumentSnapshot | null = null;
 
-    if (!existingUser) {
-      if (!usernameClaimSnap || (usernameClaimSnap.exists() && usernameClaimSnap.data()?.uid !== uid)) {
+    if (supportsClaims && usernameClaimRef && !existingUser) {
+      try {
+        usernameClaimSnap = await transaction.get(usernameClaimRef);
+      } catch (caught) {
+        if (isPermissionDeniedError(caught)) {
+          throw new ClientClaimConflictError("username", "Username này đã được sử dụng cho một tài khoản khác.");
+        }
+        throw caught;
+      }
+      if (usernameClaimSnap.exists() && usernameClaimSnap.data()?.uid !== uid) {
         throw new ClientClaimConflictError("username", "Username này đã được sử dụng cho một tài khoản khác.");
       }
     }
-    if (!privateSnap.exists()) {
-      if (!studentIdClaimSnap || (studentIdClaimSnap.exists() && studentIdClaimSnap.data()?.uid !== uid)) {
+
+    if (supportsClaims && studentIdClaimRef && !privateSnap.exists()) {
+      try {
+        studentIdClaimSnap = await transaction.get(studentIdClaimRef);
+      } catch (caught) {
+        if (isPermissionDeniedError(caught)) {
+          throw new ClientClaimConflictError("studentId", "Mã sinh viên này đã được sử dụng cho một tài khoản khác.");
+        }
+        throw caught;
+      }
+      if (studentIdClaimSnap.exists() && studentIdClaimSnap.data()?.uid !== uid) {
         throw new ClientClaimConflictError("studentId", "Mã sinh viên này đã được sử dụng cho một tài khoản khác.");
       }
     }
@@ -393,14 +489,14 @@ async function runOnboardingTransaction(
       });
     }
 
-    if (!existingUser && usernameClaimSnap && !usernameClaimSnap.exists()) {
+    if (supportsClaims && usernameClaimRef && !existingUser && usernameClaimSnap && !usernameClaimSnap.exists()) {
       transaction.set(usernameClaimRef, {
         uid,
         createdAt: serverTimestamp(),
       });
     }
 
-    if (!privateSnap.exists() && studentIdClaimSnap && !studentIdClaimSnap.exists()) {
+    if (supportsClaims && studentIdClaimRef && !privateSnap.exists() && studentIdClaimSnap && !studentIdClaimSnap.exists()) {
       transaction.set(studentIdClaimRef, {
         uid,
         createdAt: serverTimestamp(),
@@ -485,11 +581,11 @@ async function runOnboardingTransaction(
       };
     });
   } catch (caught) {
-    const code =
-      typeof caught === "object" && caught && "code" in caught
-        ? String((caught as { code?: unknown }).code)
-        : "";
-    if (allowPermissionRetry && (code === "permission-denied" || (caught instanceof Error && /permission/i.test(caught.message)))) {
+    if (caught instanceof ClientClaimConflictError) {
+      throw caught;
+    }
+    const code = getFirebaseErrorCode(caught);
+    if (allowPermissionRetry && (code === "permission-denied" || isPermissionDeniedError(caught))) {
       const counterSnap = await getDoc(counterRef).catch(() => null);
       const currentCount = counterSnap?.exists() && typeof counterSnap.data()?.current === "number"
         ? counterSnap.data()!.current
