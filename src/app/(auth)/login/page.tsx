@@ -9,12 +9,12 @@ import {
   signInWithPopup,
   getAdditionalUserInfo,
   deleteUser,
-  sendEmailVerification,
   signOut,
 } from "firebase/auth";
 import { ArrowLeft, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { auth, db, googleProvider } from "@/lib/firebase/client";
 import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
+import { sendLocalizedVerificationEmail } from "@/lib/firebase/verification-email";
 import { getServerCapabilities, isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { doc, getDoc } from "firebase/firestore";
 import { Brand } from "@/components/brand";
@@ -29,17 +29,24 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  const [verifiedNotice, setVerifiedNotice] = useState(false);
   const [busy, setBusy] = useState(false);
   const [usernameLoginAvailable, setUsernameLoginAvailable] = useState<boolean | null>(null);
 
   useEffect(() => {
     let active = true;
+    const isVerifiedRedirect =
+      typeof window !== "undefined" && new URLSearchParams(window.location.search).get("verified") === "1";
     void getServerCapabilities()
       .then((caps) => {
-        if (active) setUsernameLoginAvailable(caps.serverAuthReady);
+        if (!active) return;
+        if (isVerifiedRedirect) setVerifiedNotice(true);
+        setUsernameLoginAvailable(caps.serverAuthReady);
       })
       .catch(() => {
-        if (active) setUsernameLoginAvailable(false);
+        if (!active) return;
+        if (isVerifiedRedirect) setVerifiedNotice(true);
+        setUsernameLoginAvailable(false);
       });
     return () => { active = false; };
   }, []);
@@ -73,7 +80,7 @@ export default function LoginPage() {
           })();
       await credential.user.reload();
       if (!credential.user.emailVerified) {
-        await sendEmailVerification(credential.user);
+        await sendLocalizedVerificationEmail(auth, credential.user, locale);
         await signOut(auth);
         setError(tr("Email chưa được xác minh. STP đã gửi lại email xác minh cho bạn.", "Your email is not verified. STP has sent another verification email." ));
         return;
@@ -258,14 +265,6 @@ export default function LoginPage() {
               onChange={(e) => setEmail(e.target.value)}
               placeholder={usernameLoginAvailable === false ? "name@gmail.com" : tr("name@gmail.com hoặc tên người dùng", "name@gmail.com or username")}
             />
-            {usernameLoginAvailable === false && (
-              <small>
-                {tr(
-                  "Đăng nhập bằng Username cần cấu hình Service Account trên máy chủ. Hãy dùng Gmail đã đăng ký hoặc Google.",
-                  "Username sign-in requires server Admin configuration. Please sign in with your registered Gmail or Google.",
-                )}
-              </small>
-            )}
           </div>
           <div className="field">
             <label htmlFor="login-password">{tr("Mật khẩu", "Password")}</label>
@@ -297,6 +296,11 @@ export default function LoginPage() {
               {tr("Quên mật khẩu?", "Forgot password?")}
             </Link>
           </div>
+          {verifiedNotice && !error && (
+            <div className="alert success" role="status">
+              {tr("Gmail đã được xác minh thành công! Bạn có thể đăng nhập để bắt đầu sử dụng STP.", "Your Gmail is verified! Sign in to continue to STP.")}
+            </div>
+          )}
           {error && <div className="alert">{error}</div>}
           <button className="btn btn-primary" type="submit" style={{ width: "100%" }} disabled={busy}>
             <LockKeyhole size={15} />

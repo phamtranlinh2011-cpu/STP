@@ -5,13 +5,13 @@ import { FormEvent, useEffect, useState } from "react";
 import {
   createUserWithEmailAndPassword,
   signInWithCustomToken,
-  sendEmailVerification,
   signOut,
   updateProfile,
 } from "firebase/auth";
 import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
 import { savePendingRegistrationDraft } from "@/lib/firebase/onboarding";
+import { sendLocalizedVerificationEmail } from "@/lib/firebase/verification-email";
 import { getServerCapabilities } from "@/lib/server-capabilities";
 import { Brand } from "@/components/brand";
 import { TurnstileWidget } from "@/components/auth/turnstile-widget";
@@ -156,7 +156,7 @@ export default function RegisterPage() {
             });
           }
           await updateProfile(credential.user, { displayName: cleanFullName });
-          await sendEmailVerification(credential.user);
+          await sendLocalizedVerificationEmail(auth, credential.user, locale);
         } finally {
           await signOut(auth).catch(() => undefined);
         }
@@ -173,7 +173,7 @@ export default function RegisterPage() {
       if (typeof data.customToken === "string" && data.customToken.length > 0) {
         const credential = await signInWithCustomToken(auth, data.customToken);
         try {
-          await sendEmailVerification(credential.user);
+          await sendLocalizedVerificationEmail(auth, credential.user, locale);
         } finally {
           await signOut(auth).catch(() => undefined);
         }

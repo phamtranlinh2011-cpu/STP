@@ -28,6 +28,7 @@ export default function ForgotPasswordPage() {
 
     setBusy(true);
     try {
+      auth.languageCode = isEn ? "en" : "vi";
       await sendPasswordResetEmail(auth, email.trim().toLowerCase());
       setMessage(tr("Nếu Gmail tồn tại trong hệ thống, hướng dẫn khôi phục sẽ được gửi tới hộp thư của bạn.", "If this email exists, password recovery instructions will be sent to its inbox." ));
     } catch {

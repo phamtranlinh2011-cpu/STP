@@ -82,7 +82,7 @@ export async function POST(request: Request) {
     const hashSecret = process.env.IDENTIFIER_HASH_SECRET;
     if (!hasAdminCredentials || !hashSecret || hashSecret.length < 32) {
       return NextResponse.json(
-        { message: "Đăng nhập bằng Username cần cấu hình Service Account trên máy chủ. Vui lòng nhập Gmail hoặc dùng Google." },
+        { message: "Hiện tại chỉ hỗ trợ đăng nhập bằng Gmail hoặc Google." },
         { status: 503, headers: { "Cache-Control": "no-store" } }
       );
     }
