@@ -4,10 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import Image from "next/image";
 import {
   addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy,
-  query, runTransaction, serverTimestamp, startAfter, updateDoc, where,
+  query, serverTimestamp, startAfter, updateDoc, where,
   type DocumentData, type QueryDocumentSnapshot,
 } from "firebase/firestore";
-import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
 import {
   Flag, ImagePlus, MessageCircle, MessagesSquare, PencilLine, Plus, Search,
   Send, ThumbsUp, Trash2, X,
@@ -20,7 +19,7 @@ import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
-import { db, storage } from "@/lib/firebase/client";
+import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import {
   ClientClaimConflictError,
@@ -128,47 +127,28 @@ export default function ForumPage() {
   const imagePreviewRef = useRef("");
 
   const signPostMedia = useCallback(async (rows: Post[]) => {
-    const resolveFallback = async (list: Post[]) => {
-      return Promise.all(list.map(async (post) => {
+    const keepHttpsOnly = (list: Post[]) =>
+      list.map((post) => {
         if (post.imageUrl && post.imageUrl.startsWith("https://") && !isSignedGcsUrl(post.imageUrl)) return post;
-        if (post.imagePath && storage) {
-          try {
-            const url = await getDownloadURL(storageRef(storage, post.imagePath));
-            return { ...post, imageUrl: url };
-          } catch {
-            return { ...post, imageUrl: undefined };
-          }
-        }
-        if (post.imageUrl && post.imageUrl.startsWith("https://")) return post;
         return { ...post, imageUrl: undefined };
-      }));
-    };
+      });
     const ids = rows.filter(post => post.imagePath || post.imageUrl).map(post => post.id).slice(0, 30);
-    if (!user || ids.length === 0) return rows;
+    if (!user || ids.length === 0) return keepHttpsOnly(rows);
     try {
-      if (!(await isFirebaseAdminAvailable())) return resolveFallback(rows);
+      if (!(await isFirebaseAdminAvailable())) return keepHttpsOnly(rows);
       const token = await user.getIdToken();
       const response = await fetch("/api/media/sign", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ postIds: ids }), cache: "no-store" });
-      if (!response.ok) return resolveFallback(rows);
+      if (!response.ok) return keepHttpsOnly(rows);
       const payload = await response.json() as { signed?: Array<{ postId: string; signedUrl: string }> };
       const signed = new Map((payload.signed || []).map(item => [item.postId, item.signedUrl]));
-      return Promise.all(rows.map(async (post) => {
+      return rows.map((post) => {
         const signedUrl = signed.get(post.id);
         if (signedUrl) return { ...post, imageUrl: signedUrl };
         if (post.imageUrl && post.imageUrl.startsWith("https://") && !isSignedGcsUrl(post.imageUrl)) return post;
-        if (post.imagePath && storage) {
-          try {
-            const url = await getDownloadURL(storageRef(storage, post.imagePath));
-            return { ...post, imageUrl: url };
-          } catch {
-            return { ...post, imageUrl: undefined };
-          }
-        }
-        if (post.imageUrl && post.imageUrl.startsWith("https://")) return post;
         return { ...post, imageUrl: undefined };
-      }));
+      });
     } catch {
-      return resolveFallback(rows);
+      return keepHttpsOnly(rows);
     }
   }, [user]);
 
@@ -510,7 +490,6 @@ export default function ForumPage() {
     }
     setPublishing(true); setError("");
     let uploadedPath: string | null = null;
-    let uploadedViaClient = false;
     let phase: "actor" | "upload" | "publish" = "actor";
     try {
       const { authorName } = await ensureVerifiedMemberActor(db, user, isEn);
@@ -525,34 +504,22 @@ export default function ForumPage() {
           uploadResponse = await fetch("/api/media/upload", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form, cache: "no-store" });
         }
         if (!uploadResponse || uploadResponse.status === 503) {
-          if (!storage) {
-            throw new Error(isEn ? "Firebase Storage is not configured for image uploads." : "Chưa cấu hình Firebase Storage để tải ảnh lên.");
-          }
-          const ext = imageFile.type === "image/png"
-            ? "png"
-            : imageFile.type === "image/webp"
-              ? "webp"
-              : imageFile.type === "image/gif"
-                ? "gif"
-                : "jpg";
-          const safeFileName = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`;
-          const clientPath = `forum-images/${user.uid}/${safeFileName}`;
-          const fileRef = storageRef(storage, clientPath);
-          await uploadBytes(fileRef, imageFile, { contentType: imageFile.type });
-          imageUrl = await getDownloadURL(fileRef);
-          uploadedPath = clientPath;
-          uploadedViaClient = true;
-        } else {
-          const uploaded = await uploadResponse.json() as { path?: string; signedUrl?: string; message?: string };
-          if (!uploadResponse.ok || !uploaded.path || !uploaded.signedUrl) throw new Error(uploaded.message || "Image upload failed");
-          uploadedPath = uploaded.path; imageUrl = uploaded.signedUrl;
+          throw new Error(
+            isEn
+              ? "Safe server image upload is not configured yet. Remove the selected file to paste an https:// image link below or publish without an image."
+              : "Dịch vụ tải ảnh an toàn trên máy chủ chưa được kích hoạt. Bạn hãy bỏ tệp vừa chọn để dán liên kết ảnh https:// bên dưới hoặc đăng bài không kèm ảnh.",
+          );
         }
+        const uploaded = await uploadResponse.json() as { path?: string; signedUrl?: string; message?: string };
+        if (!uploadResponse.ok || !uploaded.path || !uploaded.signedUrl) throw new Error(uploaded.message || "Image upload failed");
+        uploadedPath = uploaded.path;
+        imageUrl = uploaded.signedUrl;
       }
       phase = "publish";
       const safeImagePath = uploadedPath && /^forum-images\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9._-]{1,160}$/.test(uploadedPath)
         ? uploadedPath
         : undefined;
-      const safeImageUrl = (uploadedViaClient || Boolean(parsedImageLink)) && imageUrl && imageUrl.startsWith("https://") && imageUrl.length <= 2048
+      const safeImageUrl = parsedImageLink && imageUrl && imageUrl.startsWith("https://") && imageUrl.length <= 2048
         ? imageUrl
         : undefined;
       const ref = await addDoc(collection(db, "forumPosts"), {
@@ -568,23 +535,16 @@ export default function ForumPage() {
       resetComposer();
     } catch (err) {
       if (uploadedPath && user) {
-        if (uploadedViaClient && storage) {
-          try { await deleteObject(storageRef(storage, uploadedPath)); } catch { /* best-effort cleanup */ }
-        } else {
-          try { const token = await user.getIdToken(); await fetch("/api/media/upload", { method: "DELETE", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ path: uploadedPath }), cache: "no-store" }); } catch { /* best-effort cleanup */ }
-        }
+        try {
+          const token = await user.getIdToken();
+          await fetch("/api/media/upload", { method: "DELETE", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ path: uploadedPath }), cache: "no-store" });
+        } catch { /* best-effort cleanup */ }
       }
       const errCode = getFirebaseErrorCode(err);
       if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
         setError(err.message);
       } else if (phase === "upload" || errCode.startsWith("storage/")) {
-        if (errCode === "storage/unauthorized") {
-          setError(isEn ? "Permission denied when uploading image to Firebase Storage. Verify your session or Storage Rules." : "Không có quyền tải ảnh lên Firebase Storage. Hãy kiểm tra phiên đăng nhập hoặc Storage Rules.");
-        } else if (errCode === "storage/unknown" || errCode === "storage/bucket-not-found" || errCode === "storage/retry-limit-exceeded") {
-          setError(isEn ? "Firebase Storage is not activated on this project yet, so file uploads cannot run. Remove the selected file to paste an https:// image link below or publish without an image." : "Firebase Storage chưa được kích hoạt trên dự án này nên chưa thể tải tệp ảnh lên. Bạn hãy bỏ tệp vừa chọn để dán liên kết ảnh https:// bên dưới hoặc đăng bài không kèm ảnh.");
-        } else {
-          setError(err instanceof Error && err.message ? err.message : (isEn ? "Image upload failed. Please try again." : "Không tải được ảnh. Vui lòng thử lại."));
-        }
+        setError(err instanceof Error && err.message ? err.message : (isEn ? "Image upload failed. Please try again." : "Không tải được ảnh. Vui lòng thử lại."));
       } else if (isPermissionDeniedError(err)) {
         logFirestoreError(err, OperationType.CREATE, "forumPosts");
         setError(isEn ? "Unable to publish: Firestore denied permission. Ensure your email is verified and profile activation succeeded." : "Không thể đăng bài: Firestore từ chối quyền truy cập. Hãy đảm bảo tài khoản đã xác minh email và kích hoạt hồ sơ thành công.");
@@ -608,51 +568,18 @@ export default function ForumPage() {
     setBusyId(postId);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      let response: Response | null = null;
-      if (useServerApi) {
-        const token = await user.getIdToken();
-        response = await fetch("/api/forum/comment", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ postId, content: clean }),
-          cache: "no-store",
-        });
+      if (!useServerApi) {
+        throw new Error(isEn ? "Comment service requires server Admin configuration." : "Chức năng bình luận yêu cầu dịch vụ máy chủ hoạt động.");
       }
-      if (!response || response.status === 503) {
-        const { authorName } = await ensureVerifiedMemberActor(db, user, isEn);
-        const commentRef = await addDoc(collection(db, "forumComments"), {
-          postId,
-          authorId: user.uid,
-          authorName,
-          content: clean,
-          createdAt: serverTimestamp(),
-        });
-        const targetPost = posts.find(post => post.id === postId);
-        if (targetPost && targetPost.authorId && targetPost.authorId !== user.uid) {
-          void addDoc(collection(db, "notifications"), {
-            uid: targetPost.authorId,
-            title: "New comment",
-            body: `${authorName}: ${clean}`.slice(0, 500),
-            isRead: false,
-            type: "comment",
-            actorUid: user.uid,
-            actorName: authorName,
-            targetType: "forumPost",
-            targetId: postId,
-            href: `/forum?post=${postId}`,
-            createdAt: serverTimestamp(),
-          }).catch(() => {});
-        }
-        const nowMs = Date.now();
-        fetchedCommentPostsRef.current.add(postId);
-        setLatestCommentAt((current) => ({ ...current, [postId]: Math.max(current[postId] ?? 0, nowMs) }));
-        setComments((current) => ({ ...current, [postId]: [...(current[postId] || []), { id: commentRef.id, postId, authorId: user.uid, authorName, content: clean, createdAt: new Date() }] }));
-        setCommentDrafts((current) => ({ ...current, [postId]: "" }));
-        setError("");
-        return;
-      }
+      const token = await user.getIdToken();
+      const response = await fetch("/api/forum/comment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ postId, content: clean }),
+        cache: "no-store",
+      });
       const result = await response.json() as Comment & { message?: string };
-      if (!response.ok || !result.id) throw new Error(result.message || "Unable to submit comment");
+      if (!response.ok || !result.id) throw new Error(result.message || (isEn ? "Unable to submit comment." : "Không thể gửi bình luận."));
       const nowMs = Date.now();
       fetchedCommentPostsRef.current.add(postId);
       setLatestCommentAt((current) => ({ ...current, [postId]: Math.max(current[postId] ?? 0, nowMs) }));
@@ -676,85 +603,20 @@ export default function ForumPage() {
     setBusyId(postId);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      let response: Response | null = null;
-      if (useServerApi) {
-        const token = await user.getIdToken();
-        response = await fetch("/api/forum/reaction", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ postId }),
-          cache: "no-store",
-        });
+      if (!useServerApi) {
+        throw new Error(isEn ? "Reaction service requires server Admin configuration." : "Chức năng thả tim yêu cầu dịch vụ máy chủ hoạt động.");
       }
-      if (!response || response.status === 503) {
-        const database = db;
-        const { authorName } = await ensureVerifiedMemberActor(database, user, isEn);
-        const postRef = doc(database, "forumPosts", postId);
-        const reactionRef = doc(database, "forumReactions", `${postId}_${user.uid}`);
-
-        let isCurrentlyLiked = Boolean(liked[postId]);
-        try {
-          const exactSnap = await getDocs(
-            query(collection(database, "forumReactions"), where("uid", "==", user.uid), where("postId", "==", postId), limit(1)),
-          );
-          isCurrentlyLiked = !exactSnap.empty;
-        } catch {
-          try {
-            const allSnap = await getDocs(
-              query(collection(database, "forumReactions"), where("uid", "==", user.uid), limit(500)),
-            );
-            isCurrentlyLiked = allSnap.docs.some((entry) => entry.data()?.postId === postId);
-          } catch {
-            // Keep existing local reaction state if list query fails transiently.
-          }
-        }
-
-        const outcome = await runTransaction(database, async (tx) => {
-          const postSnap = await tx.get(postRef);
-          if (!postSnap.exists() || postSnap.data()?.status !== "published") {
-            throw new Error(isEn ? "Post not found." : "Không tìm thấy bài viết.");
-          }
-          const currentCount = Math.max(0, Number(postSnap.data()?.reactionCount) || 0);
-          if (isCurrentlyLiked) {
-            tx.delete(reactionRef);
-            if (currentCount > 0) {
-              const nextCount = currentCount - 1;
-              tx.update(postRef, { reactionCount: nextCount });
-              return { liked: false, count: nextCount };
-            }
-            return { liked: false, count: 0 };
-          }
-          const nextCount = currentCount + 1;
-          tx.set(reactionRef, { postId, uid: user.uid, createdAt: serverTimestamp() });
-          tx.update(postRef, { reactionCount: nextCount });
-          return { liked: true, count: nextCount };
-        });
-        if (outcome.liked) {
-          const targetPost = posts.find(post => post.id === postId);
-          if (targetPost && targetPost.authorId && targetPost.authorId !== user.uid) {
-            void addDoc(collection(database, "notifications"), {
-              uid: targetPost.authorId,
-              title: "New like",
-              body: `${authorName} liked your post.`.slice(0, 500),
-              isRead: false,
-              type: "like",
-              actorUid: user.uid,
-              actorName: authorName,
-              targetType: "forumPost",
-              targetId: postId,
-              href: `/forum?post=${postId}`,
-              createdAt: serverTimestamp(),
-            }).catch(() => {});
-          }
-        }
-        setLiked(current => ({ ...current, [postId]: outcome.liked }));
-        setLikeCounts(current => ({ ...current, [postId]: outcome.count }));
-        setPosts(current => current.map(post => post.id === postId ? { ...post, reactionCount: outcome.count } : post));
-        setError("");
-        return;
-      }
+      const token = await user.getIdToken();
+      const response = await fetch("/api/forum/reaction", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ postId }),
+        cache: "no-store",
+      });
       const payload = await response.json() as { liked?: boolean; count?: number; message?: string };
-      if (!response.ok || typeof payload.count !== "number" || typeof payload.liked !== "boolean") throw new Error(payload.message || "Unable to update reaction");
+      if (!response.ok || typeof payload.count !== "number" || typeof payload.liked !== "boolean") {
+        throw new Error(payload.message || (isEn ? "Unable to update reaction." : "Không thể cập nhật lượt thích."));
+      }
       setLiked(current => ({ ...current, [postId]: payload.liked! }));
       setLikeCounts(current => ({ ...current, [postId]: payload.count! }));
       setPosts(current => current.map(post => post.id === postId ? { ...post, reactionCount: payload.count } : post));
@@ -898,7 +760,6 @@ export default function ForumPage() {
     try {
       await deleteDoc(doc(database, "forumPosts", target.id));
       if (user) {
-        void deleteDoc(doc(database, "forumReactions", `${target.id}_${user.uid}`)).catch(() => undefined);
         const commentsQuery = isAdmin
           ? query(collection(database, "forumComments"), where("postId", "==", target.id), limit(50))
           : query(collection(database, "forumComments"), where("postId", "==", target.id), where("authorId", "==", user.uid), limit(50));
@@ -906,8 +767,17 @@ export default function ForumPage() {
           .then((snap) => Promise.allSettled(snap.docs.map((entry) => deleteDoc(entry.ref))))
           .catch(() => undefined);
       }
-      if (target.imagePath && storage) {
-        void deleteObject(storageRef(storage, target.imagePath)).catch(() => undefined);
+      if (target.imagePath && user) {
+        void isFirebaseAdminAvailable().then(async (available) => {
+          if (!available) return;
+          const token = await user.getIdToken();
+          await fetch("/api/media/upload", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ path: target.imagePath }),
+            cache: "no-store",
+          });
+        }).catch(() => undefined);
       }
       setPosts((current) => current.filter((row) => row.id !== target.id));
       setLikeCounts((current) => {

@@ -2,9 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, adminStorageBucket, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
-import { validateImageBuffer } from "../../../../../scripts/lib/media-validation.mjs";
+import {
+  isActivePrivateUserData,
+  isBootstrappedSuperAdminIdentity,
+} from "@/lib/firebase/onboarding-helpers.mjs";
+import { reencodeValidatedImage } from "@/lib/media-reencode.mjs";
 import { storagePathFromValue } from "@/lib/media-server";
+import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -31,29 +35,37 @@ async function requireActiveMember(request: Request) {
   const isAdmin = (admin.exists && ["admin", "super_admin"].includes(String(admin.get("role"))))
     || isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
   if (!user.exists || user.get("status") !== "active") throw new Error("FORBIDDEN");
-  if (!isAdmin && (!privateUser.exists || privateUser.get("verificationStatus") !== "verified" || !privateUser.get("termsAcceptedAt"))) throw new Error("FORBIDDEN");
+  if (!isAdmin && (!privateUser.exists || !isActivePrivateUserData(privateUser.data()))) throw new Error("FORBIDDEN");
   return { uid: decoded.uid, db };
 }
 
-function jsonError(message: string, status: number) {
-  return NextResponse.json({ message }, { status, headers: { "Cache-Control": "no-store" } });
+function jsonError(message: string, status: number, extraHeaders?: Record<string, string>) {
+  return NextResponse.json({ message }, { status, headers: { ...extraHeaders, "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: Request) {
   if (!hasAdminCredentials) return jsonError("Máy chủ chưa cấu hình dịch vụ lưu trữ an toàn.", 503);
   try {
     const { uid, db } = await requireActiveMember(request);
+    const burst = await enforceSharedUserRateLimit(db, uid, "media-upload", { limit: 15, windowMs: 60_000 });
+    if (!burst.allowed) return jsonError("Bạn tải ảnh lên quá nhanh. Vui lòng thử lại sau ít giây.", 429, rateLimitHeaders(burst));
     const contentLength = Number(request.headers.get("content-length") || 0);
     if (contentLength > MAX_REQUEST_BYTES) return jsonError("Yêu cầu tải ảnh vượt quá giới hạn 4 MB.", 413);
     const form = await request.formData();
     const purpose = String(form.get("purpose") || "");
     const file = form.get("file");
-    if (!Object.prototype.hasOwnProperty.call(MAX_BYTES, purpose) || !(file instanceof File)) return jsonError("Loại ảnh hoặc tệp tải lên không hợp lệ.", 400);
+    if ((purpose !== "avatar" && purpose !== "cover" && purpose !== "forum") || !(file instanceof File)) {
+      return jsonError("Loại ảnh hoặc tệp tải lên không hợp lệ.", 400);
+    }
     if (file.size <= 0 || file.size > MAX_BYTES[purpose]) return jsonError(`Ảnh vượt quá giới hạn ${Math.floor(MAX_BYTES[purpose] / (1024 * 1024))} MB.`, 413);
 
-    const bytes = Buffer.from(await file.arrayBuffer());
-    const validation = validateImageBuffer(bytes, file.type);
-    if (!validation.valid || !validation.extension) return jsonError("Nội dung tệp không khớp định dạng JPG, PNG hoặc WebP được khai báo.", 415);
+    const rawBytes = Buffer.from(await file.arrayBuffer());
+    let reencoded: Awaited<ReturnType<typeof reencodeValidatedImage>>;
+    try {
+      reencoded = await reencodeValidatedImage(rawBytes, file.type, purpose);
+    } catch {
+      return jsonError("Nội dung tệp không phải ảnh JPG, PNG hoặc WebP hợp lệ.", 415);
+    }
 
     const day = new Date().toISOString().slice(0, 10);
     const quotaRef = db.collection("mediaUploadUsage").doc(`${uid}_${day}`);
@@ -61,23 +73,23 @@ export async function POST(request: Request) {
       const snapshot = await transaction.get(quotaRef);
       const count = Math.max(0, Number(snapshot.get("count") || 0));
       const totalBytes = Math.max(0, Number(snapshot.get("bytes") || 0));
-      if (count >= 30 || totalBytes + bytes.length > 50 * 1024 * 1024) return false;
-      transaction.set(quotaRef, { uid, date: day, count: count + 1, bytes: totalBytes + bytes.length, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      if (count >= 30 || totalBytes + reencoded.buffer.length > 50 * 1024 * 1024) return false;
+      transaction.set(quotaRef, { uid, date: day, count: count + 1, bytes: totalBytes + reencoded.buffer.length, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       return true;
     });
     if (!allowed) return jsonError("Bạn đã đạt giới hạn tải ảnh trong ngày. Vui lòng thử lại ngày mai.", 429);
 
     const folder = purpose === "avatar" ? "avatars" : purpose === "cover" ? "profile-covers" : "forum-images";
-    const objectPath = `${folder}/${uid}/${randomUUID()}.${validation.extension}`;
-    const checksum = createHash("sha256").update(bytes).digest("hex");
+    const objectPath = `${folder}/${uid}/${randomUUID()}.${reencoded.extension}`;
+    const checksum = createHash("sha256").update(reencoded.buffer).digest("hex");
     const fileRef = adminStorageBucket().file(objectPath);
-    await fileRef.save(bytes, {
+    await fileRef.save(reencoded.buffer, {
       resumable: false,
       validation: "crc32c",
       metadata: {
-        contentType: file.type,
+        contentType: reencoded.contentType,
         cacheControl: "private, max-age=0, no-transform",
-        metadata: { ownerUid: uid, purpose, sha256: checksum, verifiedSignature: "true" },
+        metadata: { ownerUid: uid, purpose, sha256: checksum, verifiedSignature: "true", reencoded: "true" },
       },
     });
     const [signedUrl] = await fileRef.getSignedUrl({ action: "read", expires: Date.now() + 10 * 60 * 1000, version: "v4" });

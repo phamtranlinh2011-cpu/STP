@@ -76,7 +76,7 @@ test("Firebase CLI deploy targets the same named Firestore database used by the 
   assert.ok(configured.some(entry => entry?.database === appletConfig.firestoreDatabaseId), "firebase.json must target the application's Firestore database for Rules and indexes");
 });
 
-test("firestore.rules guards optional JWT claim lookups before reading claim properties", async () => {
+test("firestore.rules guards optional JWT claim lookups and locks client claim collections", async () => {
   const fs = await import("node:fs");
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
   assert.match(rules, /function hasNoPendingPasswordChange\(\)\s*\{\s*return !\('mustChangePassword' in request\.auth\.token\)\s*\|\|\s*request\.auth\.token\.mustChangePassword != true;\s*\}/);
@@ -84,18 +84,17 @@ test("firestore.rules guards optional JWT claim lookups before reading claim pro
   assert.match(rules, /'email' in request\.auth\.token/);
   const mustChangeOccurrences = rules.match(/request\.auth\.token\.mustChangePassword/g) ?? [];
   assert.equal(mustChangeOccurrences.length, 1, "mustChangePassword must only be accessed inside hasNoPendingPasswordChange()");
-  assert.match(rules, /match \/clientUsernameClaims\/\{claimId\}/);
-  assert.match(rules, /match \/clientStudentIdClaims\/\{claimId\}/);
-  assert.match(rules, /isValidSha256ClaimId\(claimId\)/);
+  assert.match(rules, /match \/clientUsernameClaims\/\{claimId\}\s*\{\s*allow read, write: if false;\s*\}/);
+  assert.match(rules, /match \/clientStudentIdClaims\/\{claimId\}\s*\{\s*allow read, write: if false;\s*\}/);
 });
 
-test("storage.rules guards optional JWT claims and path traversal file names", async () => {
+test("storage.rules denies all direct client reads and writes (server-mediated upload only)", async () => {
   const fs = await import("node:fs");
   const storageRules = fs.readFileSync(new URL("../../storage.rules", import.meta.url), "utf8");
-  assert.match(storageRules, /'email_verified' in request\.auth\.token/);
-  assert.match(storageRules, /!\('mustChangePassword' in request\.auth\.token\)/);
-  assert.match(storageRules, /isValidUid\(uid\)/);
-  assert.match(storageRules, /!fileName\.matches\('\.\*\\\\\.\\\\\.\.\*'\)/);
+  for (const folder of ["avatars", "profile-covers", "forum-images", "attachments", "news-images"]) {
+    assert.match(storageRules, new RegExp(`match \\/${folder}\\/`));
+  }
+  assert.doesNotMatch(storageRules, /allow\s+(read|write|create|update):\s*if\s+(?!false)/);
 });
 
 test("firestore.rules validates TDTU 6-category DRL scores (max 20 each, total capped at 100)", async () => {
@@ -118,23 +117,50 @@ test("onboarding permission error classification only flags permission-denied er
   assert.equal(isPermissionDeniedError(new Error("Failed to get document because the client is offline.")), false);
 });
 
-test("anti-DDoS rate limiter enforces route tiers, progressive penalties, and bounded memory", async () => {
+test("anti-DDoS rate limiter enforces Vercel-trusted IP precedence, shared evaluator, penalties, and bounded memory", async () => {
   const {
     classifyApiPolicy,
     createSlidingRateLimiter,
+    evaluateSlidingWindowState,
     extractClientIpFromHeaders,
     isAllowedApiMethod,
+    isExtractedRealIp,
   } = await import("../../src/lib/security/rate-limit-core.mjs");
 
   assert.equal(
     extractClientIpFromHeaders({ "x-forwarded-for": "203.0.113.10, 10.0.0.1", "user-agent": "Mozilla" }),
     "203.0.113.10",
   );
+  // By default on Vercel, spoofed cf-connecting-ip must NOT override Vercel-managed headers.
+  assert.equal(
+    extractClientIpFromHeaders({
+      "cf-connecting-ip": "2001:DB8::1",
+      "x-vercel-forwarded-for": "198.51.100.7",
+      "x-forwarded-for": "1.2.3.4",
+    }),
+    "198.51.100.7",
+  );
   assert.equal(
     extractClientIpFromHeaders({ "cf-connecting-ip": "2001:DB8::1", "x-forwarded-for": "1.2.3.4" }),
+    "1.2.3.4",
+  );
+  // Only honor cf-connecting-ip first when explicitly behind a trusted Cloudflare proxy.
+  assert.equal(
+    extractClientIpFromHeaders(
+      { "cf-connecting-ip": "2001:DB8::1", "x-vercel-forwarded-for": "198.51.100.7", "x-forwarded-for": "1.2.3.4" },
+      { trustCloudflareProxy: true },
+    ),
     "2001:db8::1",
   );
-  assert.match(extractClientIpFromHeaders({ "user-agent": "Bot/1.0" }), /^ua:[0-9a-f]{8}$/);
+  // Reject malformed IP values and fall back cleanly to UA/lang bucket.
+  const invalidFallback = extractClientIpFromHeaders({
+    "x-vercel-forwarded-for": "999.999.1.1",
+    "x-forwarded-for": "::::",
+    "user-agent": "Bot/1.0",
+  });
+  assert.match(invalidFallback, /^ua:[0-9a-f]{8}$/);
+  assert.equal(isExtractedRealIp(invalidFallback), false);
+  assert.equal(isExtractedRealIp("198.51.100.7"), true);
 
   assert.equal(isAllowedApiMethod("POST"), true);
   assert.equal(isAllowedApiMethod("TRACE"), false);
@@ -167,6 +193,15 @@ test("anti-DDoS rate limiter enforces route tiers, progressive penalties, and bo
   assert.equal(limiter.consume("ip1", strictPolicy, 15_000).allowed, false);
   // After cooldown ends, access recovers cleanly.
   assert.equal(limiter.consume("ip1", strictPolicy, 70_000).allowed, true);
+
+  // Shared Firestore state evaluator preserves progressive cooldown across serverless instances.
+  const step1 = evaluateSlidingWindowState(null, strictPolicy, 1000);
+  const step2 = evaluateSlidingWindowState(step1.state, strictPolicy, 2000);
+  const step3 = evaluateSlidingWindowState(step2.state, strictPolicy, 3000);
+  const step4 = evaluateSlidingWindowState(step3.state, strictPolicy, 4000);
+  assert.equal(step4.decision.allowed, false);
+  assert.equal(step4.decision.penalized, true);
+  assert.equal(evaluateSlidingWindowState(step4.state, strictPolicy, 20_000).decision.allowed, false);
 
   // Bounded capacity prevents memory exhaustion under IP-spray flood.
   for (let i = 0; i < 150; i += 1) {
@@ -205,14 +240,16 @@ test("content sort helper orders by newest, oldest, and recent comment/interacti
   );
 });
 
-test("firestore.rules blocks self-reporting and allows checking absent follow/block docs, and src has no native browser popups", async () => {
+test("firestore.rules blocks self-reporting, binds social get IDs to auth UID, locks notifications create to admin, and has no native browser popups", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
   assert.match(rules, /function isNotSelfReport\(data\)/);
   assert.match(rules, /&& isNotSelfReport\(incoming\(\)\)/);
-  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow get:\s*if isVerifiedUser\(\)[\s\S]*?resource == null/);
-  assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?allow get:\s*if isVerifiedUser\(\)[\s\S]*?resource == null/);
+  assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?isOwnedBySuffix\(reactionId, request\.auth\.uid\)/);
+  assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?isOwnedByPrefix\(blockId, request\.auth\.uid\)/);
+  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?isOwnedByPrefix\(followId, request\.auth\.uid\)[\s\S]*?isOwnedBySuffix\(followId, request\.auth\.uid\)/);
+  assert.match(rules, /match \/notifications\/\{notificationId\}[\s\S]*?allow create:\s*if isValidId\(notificationId\)\s*&& isAdmin\(\)\s*&& isValidNotificationCreate\(incoming\(\)\);/);
 
   const srcRoot = new URL("../../src", import.meta.url).pathname;
   const files = [];
@@ -227,5 +264,122 @@ test("firestore.rules blocks self-reporting and allows checking absent follow/bl
   for (const file of files) {
     const content = fs.readFileSync(file, "utf8");
     assert.doesNotMatch(content, /window\.(alert|confirm|prompt)\(/, `Unexpected native browser popup in ${file}`);
+  }
+});
+
+test("server media re-encoding decodes, resizes, strips EXIF, and rejects malformed images", async () => {
+  const sharp = (await import("sharp")).default;
+  const { reencodeValidatedImage } = await import("../../src/lib/media-reencode.mjs");
+
+  // Create a synthetic JPEG containing explicit EXIF metadata marker
+  const rawWithExif = await sharp({
+    create: { width: 48, height: 32, channels: 3, background: { r: 22, g: 120, b: 200 } },
+  })
+    .withExif({ IFD0: { ImageDescription: "SENSITIVE_GPS_TAG" } })
+    .jpeg()
+    .toBuffer();
+
+  assert.ok(rawWithExif.includes(Buffer.from("SENSITIVE_GPS_TAG")), "fixture should embed EXIF tag before re-encoding");
+
+  const reencoded = await reencodeValidatedImage(rawWithExif, "image/jpeg", "avatar");
+  assert.equal(reencoded.contentType, "image/jpeg");
+  assert.equal(reencoded.extension, "jpg");
+  const outMeta = await sharp(reencoded.buffer).metadata();
+  assert.equal(outMeta.width, 48);
+  assert.equal(outMeta.height, 32);
+  assert.equal(outMeta.exif, undefined, "re-encoded output must strip EXIF metadata");
+  assert.equal(reencoded.buffer.includes(Buffer.from("SENSITIVE_GPS_TAG")), false, "re-encoding must strip EXIF metadata");
+
+  // Fake headers and malformed image streams must be rejected
+  await assert.rejects(
+    () => reencodeValidatedImage(Buffer.from("<script>alert(1)</script>"), "image/png", "forum"),
+  );
+  await assert.rejects(
+    () => reencodeValidatedImage(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]), "image/png", "forum"),
+  );
+});
+
+test("counters/memberId is client write-locked in firestore.rules and updated only on the server", async () => {
+  const fs = await import("node:fs");
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  const counterBlockMatch = rules.match(/match \/counters\/\{counterId\}\s*\{([\s\S]*?)\}/);
+  assert.ok(counterBlockMatch, "match /counters/{counterId} block must exist in firestore.rules");
+  const counterBlock = counterBlockMatch[1];
+  assert.match(counterBlock, /allow\s+list,\s*write:\s*if\s+false;/);
+  assert.doesNotMatch(counterBlock, /allow\s+(create|update|delete):/);
+
+  const clientOnboarding = fs.readFileSync(new URL("../../src/lib/firebase/onboarding.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(clientOnboarding, /["']counters["']/);
+
+  const serverCounterHelper = fs.readFileSync(new URL("../../src/lib/firebase/server-member-counter.ts", import.meta.url), "utf8");
+  assert.match(serverCounterHelper, /MAX_MEMBER_ID_NUMBER\s*=\s*999_999/);
+  assert.match(serverCounterHelper, /db\.collection\("counters"\)\.doc\("memberId"\)/);
+});
+
+test("Cloudflare Turnstile validator enforces hostname, environment, and action binding", async () => {
+  const {
+    getAllowedTurnstileHostnames,
+    validateTurnstileVerifyResult,
+  } = await import("../../src/lib/security/turnstile-core.mjs");
+
+  const prodHosts = getAllowedTurnstileHostnames({
+    NODE_ENV: "production",
+    TURNSTILE_ALLOWED_HOSTNAMES: "localhost,preview.example.com",
+  });
+  assert.ok(prodHosts.includes("tdtu-phi.vercel.app"));
+  assert.ok(prodHosts.includes("preview.example.com"));
+  assert.equal(prodHosts.includes("localhost"), false);
+  assert.equal(prodHosts.includes("127.0.0.1"), false);
+
+  const devHosts = getAllowedTurnstileHostnames({ NODE_ENV: "development" });
+  assert.ok(devHosts.includes("localhost"));
+
+  assert.equal(
+    validateTurnstileVerifyResult(
+      { success: true, hostname: "tdtu-phi.vercel.app", action: "register" },
+      { allowedHostnames: prodHosts, expectedAction: "register" },
+    ).ok,
+    true,
+  );
+  assert.equal(
+    validateTurnstileVerifyResult(
+      { success: true, hostname: "localhost", action: "register" },
+      { allowedHostnames: prodHosts, expectedAction: "register" },
+    ).reason,
+    "hostname_mismatch",
+  );
+  assert.equal(
+    validateTurnstileVerifyResult(
+      { success: true, hostname: "tdtu-phi.vercel.app", action: "login" },
+      { allowedHostnames: prodHosts, expectedAction: "register" },
+    ).reason,
+    "action_mismatch",
+  );
+  assert.equal(
+    validateTurnstileVerifyResult(
+      { success: false, hostname: "tdtu-phi.vercel.app", action: "register" },
+      { allowedHostnames: prodHosts, expectedAction: "register" },
+    ).reason,
+    "verification_failed",
+  );
+});
+
+test("server routes fail closed on missing Firebase Admin and rules lock direct writes on rate-limited collections", async () => {
+  const fs = await import("node:fs");
+  const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(chatRoute, /memoryQuota/);
+  assert.match(chatRoute, /if\s*\(\s*!hasAdminCredentials\s*\)/);
+  assert.match(chatRoute, /status:\s*503/);
+
+  const drlRoute = fs.readFileSync(new URL("../../src/app/api/drl/scan/route.ts", import.meta.url), "utf8");
+  assert.match(drlRoute, /if\s*\(\s*!hasAdminCredentials\s*\)/);
+
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  for (const locked of ["forumReactions", "userBlocks", "follows"]) {
+    assert.match(rules, new RegExp(`match \\/${locked}\\/[\\s\\S]*?allow create, update, delete: if false;`));
+  }
+  assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if false;/);
+  for (const serverOnly of ["rateLimits", "mediaUploadUsage", "mediaSignUsage", "searchUsage", "aiChatUsage"]) {
+    assert.match(rules, new RegExp(`match \\/${serverOnly}\\/\\{[A-Za-z]+\\}\\s*\\{\\s*allow read, write: if false;\\s*\\}`));
   }
 });

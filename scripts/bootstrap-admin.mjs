@@ -93,7 +93,7 @@ try {
     transaction.set(db.collection("privateUsers").doc(user.uid), {
       email,
       accountType: "administrator",
-      verificationStatus: user.emailVerified ? "verified" : "pending_email"
+      verificationStatus: user.emailVerified ? "email_verified" : "pending_email"
     }, { merge: true });
   });
 

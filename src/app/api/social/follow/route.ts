@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
-import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -14,7 +14,8 @@ export async function POST(request: Request) {
   try {
     const decoded = await adminAuth().verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403 });
-    const rate = enforceUserRateLimit(decoded.uid, "social-follow", { limit: 20, windowMs: 60_000 });
+    const db = adminDb();
+    const rate = await enforceSharedUserRateLimit(db, decoded.uid, "social-follow", { limit: 20, windowMs: 60_000 });
     if (!rate.allowed) {
       return NextResponse.json(
         { message: "Bạn thao tác theo dõi quá nhanh. Vui lòng thử lại sau ít giây." },
@@ -27,7 +28,6 @@ export async function POST(request: Request) {
     const targetUid = typeof body.targetUid === "string" ? body.targetUid.trim() : "";
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid) || targetUid === decoded.uid) return NextResponse.json({ message: "Không thể tự theo dõi chính mình." }, { status: 400 });
 
-    const db = adminDb();
     const [account, actorRef, targetRef, privateRef, adminRef] = await Promise.all([
       adminAuth().getUser(decoded.uid),
       db.collection("users").doc(decoded.uid).get(),
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     const isAdmin =
       (adminRef.exists && ["admin", "super_admin"].includes(String(adminRef.get("role"))))
       || isBootstrappedSuperAdminIdentity(account.email || decoded.email, decoded.email_verified === true);
-    if (account.disabled || !actorRef.exists || actorRef.get("status") !== "active" || (!isAdmin && (!privateRef.exists || privateRef.get("verificationStatus") !== "verified" || !privateRef.get("termsAcceptedAt")))) return NextResponse.json({ message: "Hồ sơ chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
+    if (account.disabled || !actorRef.exists || actorRef.get("status") !== "active" || (!isAdmin && !isActivePrivateUserData(privateRef.data()))) return NextResponse.json({ message: "Hồ sơ chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
     if (!targetRef.exists || targetRef.get("status") !== "active") return NextResponse.json({ message: "Không tìm thấy thành viên." }, { status: 404 });
 
     const targetMemberId = String(targetRef.get("memberId") || "");

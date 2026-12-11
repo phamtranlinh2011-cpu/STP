@@ -2,6 +2,16 @@ export declare const BOOTSTRAPPED_SUPER_ADMIN_EMAIL: string;
 export declare const BOOTSTRAPPED_SUPER_ADMIN_EMAILS: readonly string[];
 export declare const TERMS_VERSION: string;
 
+export declare const VERIFICATION_STATUS: {
+  readonly PENDING: "pending";
+  readonly PENDING_EMAIL: "pending_email";
+  readonly EMAIL_VERIFIED: "email_verified";
+  readonly PENDING_REVIEW: "pending_review";
+  readonly STUDENT_VERIFIED: "student_verified";
+};
+
+export declare const ACTIVE_COMMUNITY_VERIFICATION_STATUSES: readonly string[];
+
 export declare const DEFAULT_USER_PREFERENCES: {
   readonly theme: "light";
   readonly locale: "vi";
@@ -30,12 +40,17 @@ export declare function resolveAdminRole(params: {
 }): "admin" | "super_admin" | null;
 
 export declare function formatMemberId(counter: number): string;
+export declare function isFallbackStudentId(studentId?: string | null): boolean;
+export declare function isCommunityVerifiedStatus(status: unknown): boolean;
+export declare function isOfficialStudentVerifiedStatus(status: unknown): boolean;
+export declare function resolveSyncedVerificationStatus(params: {
+  studentId?: string | null;
+  currentStatus?: unknown;
+}): "email_verified" | "pending_review" | "student_verified";
+export declare function isActivePrivateUserData(data: Record<string, unknown> | null | undefined): boolean;
 export declare function maskStudentId(raw: string): string;
 export declare function deriveFallbackUsername(email?: string | null, uid?: string): string;
 export declare function deriveFallbackStudentId(uid: string): string;
 export declare function normalizeDisplayName(raw?: string | null, email?: string | null): string;
-export declare function hashClientUsernameClaim(username: string): Promise<string>;
-export declare function hashClientStudentIdClaim(studentId: string): Promise<string>;
 export declare function getFirebaseErrorCode(error: unknown): string;
 export declare function isPermissionDeniedError(error: unknown): boolean;
-

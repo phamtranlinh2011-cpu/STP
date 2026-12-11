@@ -1,61 +1,13 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function isVerifiedMember() {
-      return request.auth != null
-        && 'email_verified' in request.auth.token
-        && request.auth.token.email_verified == true
-        && (!('mustChangePassword' in request.auth.token) || request.auth.token.mustChangePassword != true);
-    }
-
-    function isValidUid(uid) {
-      return uid is string && uid.size() >= 1 && uid.size() <= 128 && uid.matches('^[a-zA-Z0-9_-]+$');
-    }
-
-    function isSafeFileName(fileName) {
-      return fileName.size() >= 1
-        && fileName.size() <= 160
-        && fileName.matches('^[A-Za-z0-9._-]+$')
-        && !fileName.matches('.*\\.\\..*');
-    }
-
-    function isSafeImage() {
-      return request.resource != null
-        && request.resource.contentType != null
-        && request.resource.contentType.matches('^image/(jpeg|png|webp)$');
-    }
-
-    match /avatars/{uid}/{fileName} {
-      allow read: if isVerifiedMember() && isValidUid(uid) && isSafeFileName(fileName);
-      allow write: if isVerifiedMember()
-        && isValidUid(uid)
-        && request.auth.uid == uid
-        && isSafeFileName(fileName)
-        && (request.resource == null || (isSafeImage() && request.resource.size <= 3 * 1024 * 1024));
-    }
-
-    match /profile-covers/{uid}/{fileName} {
-      allow read: if isVerifiedMember() && isValidUid(uid) && isSafeFileName(fileName);
-      allow write: if isVerifiedMember()
-        && isValidUid(uid)
-        && request.auth.uid == uid
-        && isSafeFileName(fileName)
-        && (request.resource == null || (isSafeImage() && request.resource.size <= 4 * 1024 * 1024));
-    }
-
-    match /forum-images/{uid}/{fileName} {
-      allow read: if isVerifiedMember() && isValidUid(uid) && isSafeFileName(fileName);
-      allow write: if isVerifiedMember()
-        && isValidUid(uid)
-        && request.auth.uid == uid
-        && isSafeFileName(fileName)
-        && (request.resource == null || (
-          request.resource.contentType != null
-          && request.resource.contentType.matches('^image/(jpeg|png|webp|gif)$')
-          && request.resource.size <= 15 * 1024 * 1024
-        ));
-    }
-
+    // All uploaded media (avatars, profile covers, forum images, news images, and attachments)
+    // is server-mediated exclusively through /api/media/upload (with decode/re-encode + quota checks)
+    // and served via short-lived V4 signed URLs after membership verification (/api/media/sign, /api/profile/[id]).
+    // Direct client reads and writes against Firebase Storage are denied.
+    match /avatars/{uid}/{fileName} { allow read, write: if false; }
+    match /profile-covers/{uid}/{fileName} { allow read, write: if false; }
+    match /forum-images/{uid}/{fileName} { allow read, write: if false; }
     match /attachments/{uid}/{fileName} { allow read, write: if false; }
     match /news-images/{fileName} { allow read, write: if false; }
     match /{allPaths=**} { allow read, write: if false; }

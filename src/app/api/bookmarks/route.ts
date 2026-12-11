@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -21,7 +22,7 @@ async function getMember(request: Request) {
   const isAdmin =
     (adminProfile.exists && ["admin", "super_admin"].includes(String(adminProfile.get("role"))))
     || isBootstrappedSuperAdminIdentity(account.email || decoded.email, decoded.email_verified === true);
-  if (!profile.exists || profile.get("status") !== "active" || (!isAdmin && (!privateProfile.exists || privateProfile.get("verificationStatus") !== "verified" || !privateProfile.get("termsAcceptedAt")))) {
+  if (!profile.exists || profile.get("status") !== "active" || (!isAdmin && !isActivePrivateUserData(privateProfile.data()))) {
     return { error: NextResponse.json({ message: "Hồ sơ thành viên chưa được xác minh hoặc đã bị khóa." }, { status: 403 }) } as const;
   }
   return { uid: decoded.uid, db } as const;
@@ -57,6 +58,13 @@ export async function DELETE(request: Request) {
   try {
     const member = await getMember(request);
     if ("error" in member) return member.error;
+    const rate = await enforceSharedUserRateLimit(member.db, member.uid, "bookmark-delete", { limit: 30, windowMs: 60_000 });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây." },
+        { status: 429, headers: { ...rateLimitHeaders(rate), "Cache-Control": "no-store" } },
+      );
+    }
     const id = new URL(request.url).searchParams.get("id") || "";
     if (!/^[A-Za-z0-9_-]{1,180}$/.test(id)) return NextResponse.json({ message: "Mục đã lưu không hợp lệ." }, { status: 400 });
     const ref = member.db.collection("bookmarks").doc(id);

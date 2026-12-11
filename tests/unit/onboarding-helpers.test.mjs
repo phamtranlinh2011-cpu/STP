@@ -2,15 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+  VERIFICATION_STATUS,
   deriveFallbackStudentId,
   deriveFallbackUsername,
   formatMemberId,
-  hashClientStudentIdClaim,
-  hashClientUsernameClaim,
+  isActivePrivateUserData,
   isBootstrappedSuperAdminIdentity,
+  isCommunityVerifiedStatus,
+  isFallbackStudentId,
+  isOfficialStudentVerifiedStatus,
   maskStudentId,
   normalizeDisplayName,
   resolveAdminRole,
+  resolveSyncedVerificationStatus,
 } from "../../src/lib/firebase/onboarding-helpers.mjs";
 
 test("bootstrapped super admin identity requires exact verified email", () => {
@@ -65,23 +69,49 @@ test("member ID, student ID masking, and fallback identity helpers obey Firestor
   const studentFallback = deriveFallbackStudentId("abcDEF123456");
   assert.ok(studentFallback.startsWith("EXT-"));
   assert.ok(studentFallback.length >= 5 && studentFallback.length <= 20);
+  assert.equal(isFallbackStudentId(studentFallback), true);
+  assert.equal(isFallbackStudentId("52200012"), false);
 
   assert.equal(normalizeDisplayName("  Nguyen   Van   A  ", "a@b.com"), "Nguyen Van A");
   assert.equal(normalizeDisplayName("", "student@tdtu.edu.vn"), "student");
 });
 
-test("client claim hashes produce normalized domain-separated 64-char SHA-256 hex IDs", async () => {
-  const userHash1 = await hashClientUsernameClaim("  Student_01 ");
-  const userHash2 = await hashClientUsernameClaim("student_01");
-  const studentHash1 = await hashClientStudentIdClaim(" 522h0001 ");
-  const studentHash2 = await hashClientStudentIdClaim("522H0001");
+test("verification status helpers separate email verification from official student verification", () => {
+  assert.equal(isCommunityVerifiedStatus(VERIFICATION_STATUS.EMAIL_VERIFIED), true);
+  assert.equal(isCommunityVerifiedStatus(VERIFICATION_STATUS.PENDING_REVIEW), true);
+  assert.equal(isCommunityVerifiedStatus(VERIFICATION_STATUS.STUDENT_VERIFIED), true);
+  assert.equal(isCommunityVerifiedStatus("verified"), true);
+  assert.equal(isCommunityVerifiedStatus("pending"), false);
 
-  assert.equal(userHash1, userHash2);
-  assert.equal(studentHash1, studentHash2);
-  assert.match(userHash1, /^[a-f0-9]{64}$/);
-  assert.match(studentHash1, /^[a-f0-9]{64}$/);
-  assert.notEqual(
-    await hashClientUsernameClaim("522h0001"),
-    await hashClientStudentIdClaim("522h0001"),
+  assert.equal(isOfficialStudentVerifiedStatus(VERIFICATION_STATUS.STUDENT_VERIFIED), true);
+  assert.equal(isOfficialStudentVerifiedStatus(VERIFICATION_STATUS.PENDING_REVIEW), false);
+  assert.equal(isOfficialStudentVerifiedStatus(VERIFICATION_STATUS.EMAIL_VERIFIED), false);
+  assert.equal(isOfficialStudentVerifiedStatus("verified"), false);
+
+  // Sync never self-grants student_verified and downgrades EXT- fallback IDs to email_verified
+  assert.equal(
+    resolveSyncedVerificationStatus({ studentId: "EXT-ABC123", currentStatus: "student_verified" }),
+    VERIFICATION_STATUS.EMAIL_VERIFIED,
+  );
+  assert.equal(
+    resolveSyncedVerificationStatus({ studentId: "52200012", currentStatus: "pending" }),
+    VERIFICATION_STATUS.PENDING_REVIEW,
+  );
+  assert.equal(
+    resolveSyncedVerificationStatus({ studentId: "52200012", currentStatus: "verified" }),
+    VERIFICATION_STATUS.PENDING_REVIEW,
+  );
+  assert.equal(
+    resolveSyncedVerificationStatus({ studentId: "52200012", currentStatus: "student_verified" }),
+    VERIFICATION_STATUS.STUDENT_VERIFIED,
+  );
+
+  assert.equal(
+    isActivePrivateUserData({ verificationStatus: "pending_review", termsAcceptedAt: new Date(), studentId: "52200012" }),
+    true,
+  );
+  assert.equal(
+    isActivePrivateUserData({ verificationStatus: "pending", termsAcceptedAt: new Date(), studentId: "52200012" }),
+    false,
   );
 });

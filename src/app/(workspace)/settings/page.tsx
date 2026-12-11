@@ -16,6 +16,12 @@ import {
   MemberAccountGateError,
   ensureVerifiedMemberActor,
 } from "@/lib/firebase/onboarding";
+import {
+  VERIFICATION_STATUS,
+  isFallbackStudentId,
+  isOfficialStudentVerifiedStatus,
+  maskStudentId,
+} from "@/lib/firebase/onboarding-helpers.mjs";
 import { useApp } from "@/components/providers/app-provider";
 import { PageHeading } from "@/components/ui/page-heading";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
@@ -49,6 +55,9 @@ export default function SettingsPage() {
   const [completionPending, setCompletionPending] = useState(false);
   const [profileVisibility, setProfileVisibility] = useState<ProfileVisibility>("members");
   const [privacyLoaded, setPrivacyLoaded] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState<string>("");
+  const [studentVerified, setStudentVerified] = useState(false);
+  const [studentIdSummary, setStudentIdSummary] = useState<string>("");
   const [deletionPhrase, setDeletionPhrase] = useState("");
   const [confirmAction, setConfirmAction] = useState<"revoke" | "delete" | null>(null);
 
@@ -62,8 +71,24 @@ export default function SettingsPage() {
         return;
       }
       try {
-        const snap = await getDoc(doc(db, "users", user.uid));
-        if (active && snap.exists()) setProfileVisibility(snap.data().profileVisibility === "private" ? "private" : "members");
+        const [snap, privateSnap] = await Promise.all([
+          getDoc(doc(db, "users", user.uid)),
+          getDoc(doc(db, "privateUsers", user.uid)),
+        ]);
+        if (active && snap.exists()) {
+          setProfileVisibility(snap.data().profileVisibility === "private" ? "private" : "members");
+          if (snap.data().studentVerified === true) setStudentVerified(true);
+        }
+        if (active && privateSnap.exists()) {
+          const pData = privateSnap.data();
+          const vStatus = typeof pData.verificationStatus === "string" ? pData.verificationStatus : "";
+          setVerificationStatus(vStatus);
+          if (isOfficialStudentVerifiedStatus(vStatus)) setStudentVerified(true);
+          const rawStudentId = typeof pData.studentId === "string" ? pData.studentId.trim() : "";
+          if (rawStudentId.length >= 5 && !isFallbackStudentId(rawStudentId)) {
+            setStudentIdSummary(maskStudentId(rawStudentId));
+          }
+        }
       } catch {
         if (active) setFeedback({ kind: "error", text: isEnRef.current ? "Could not load privacy settings." : "Không thể tải cài đặt quyền riêng tư." });
       } finally { if (active) setPrivacyLoaded(true); }
@@ -244,8 +269,9 @@ export default function SettingsPage() {
 
         {section === "account" && <div className="settings-group-stack">
           {forcePasswordChange && <div className="notice"><strong>{isEn ? "Security required:" : "Yêu cầu bảo mật:"}</strong> {isEn ? "Change your initial password before continuing." : "Bạn cần đổi mật khẩu khởi tạo trước khi tiếp tục."}</div>}
-          <div className="settings-account-card"><div className="settings-account-avatar" aria-hidden="true"><UserRound size={23}/></div><div className="settings-row-copy"><strong>{user?.displayName || (isEn ? "STP member" : "Thành viên STP")}</strong><p>{user?.email || (isEn ? "Not signed in" : "Chưa đăng nhập")}</p><div className="settings-inline-meta"><span className={`badge ${user?.emailVerified ? "badge-green" : "badge-red"}`}>{user?.emailVerified ? (isEn ? "Email verified" : "Email đã xác minh") : (isEn ? "Email not verified" : "Email chưa xác minh")}</span><span className="badge">{providerNames}</span></div></div></div>
-          <div className="settings-info-grid"><div><span>{isEn ? "Member ID" : "Mã thành viên"}</span><strong>{memberId ? `#${memberId}` : "—"}</strong></div><div><span>UID</span><strong className="settings-mono">{user?.uid || "—"}</strong></div></div>
+          <div className="settings-account-card"><div className="settings-account-avatar" aria-hidden="true"><UserRound size={23}/></div><div className="settings-row-copy"><strong>{user?.displayName || (isEn ? "STP member" : "Thành viên STP")}</strong><p>{user?.email || (isEn ? "Not signed in" : "Chưa đăng nhập")}</p><div className="settings-inline-meta"><span className={`badge ${user?.emailVerified ? "badge-green" : "badge-red"}`}>{user?.emailVerified ? (isEn ? "Email verified" : "Email đã xác minh") : (isEn ? "Email not verified" : "Email chưa xác minh")}</span><span className={`badge ${studentVerified ? "badge-green" : ""}`}>{studentVerified ? (isEn ? "Verified student" : "Đã xác minh sinh viên") : verificationStatus === VERIFICATION_STATUS.PENDING_REVIEW ? (isEn ? "Student ID pending review" : "MSSV chờ xác minh") : (isEn ? "Community member" : "Thành viên cộng đồng")}</span><span className="badge">{providerNames}</span></div></div></div>
+          <div className="settings-info-grid"><div><span>{isEn ? "Member ID" : "Mã thành viên"}</span><strong>{memberId ? `#${memberId}` : "—"}</strong></div><div><span>UID</span><strong className="settings-mono">{user?.uid || "—"}</strong></div><div><span>{isEn ? "Student ID" : "Mã sinh viên"}</span><strong>{studentIdSummary || (isEn ? "Not declared" : "Chưa khai báo")}</strong></div></div>
+          <div className="settings-note"><ShieldCheck size={17} aria-hidden="true"/><span>{studentVerified ? (isEn ? "Your student ID has been officially confirmed by an STP administrator." : "Mã sinh viên của bạn đã được quản trị viên STP đối chiếu và xác minh.") : (isEn ? "Gmail confirmation activates your STP community account, while student ID verification is a separate administrative review. STP is an independent community and not an official TDTU portal." : "Xác minh Gmail dùng để kích hoạt tài khoản cộng đồng STP và không thay thế xác minh danh tính sinh viên chính thức. STP là cộng đồng độc lập, không phải cổng thông tin chính thức của TDTU.")}</span></div>
           <div className="settings-note"><Mail size={17} aria-hidden="true"/><span>{hasPasswordProvider ? (isEn ? "Email changes are handled by STP support so the verified address and uniqueness records remain synchronized." : "Việc đổi email cần được quản trị viên hỗ trợ để địa chỉ đã xác minh và dữ liệu chống trùng lặp luôn đồng bộ.") : (isEn ? "This email is managed by your Google sign-in provider. Change it in your Google Account, then contact STP support to synchronize your member identity." : "Email được quản lý bởi tài khoản Google dùng để đăng nhập. Nếu thay đổi email Google, hãy liên hệ STP để đồng bộ định danh thành viên.")}</span></div>
           {hasPasswordProvider ? <div className="settings-subsection"><h3><KeyRound size={17} aria-hidden="true"/>{isEn ? "Password" : "Mật khẩu"}</h3><div className="field"><label htmlFor="settings-new-password">{isEn ? "New password" : "Mật khẩu mới"}</label><div className="settings-password-field"><input id="settings-new-password" type={showPassword ? "text" : "password"} minLength={10} maxLength={64} value={password} onChange={event => setPassword(event.target.value)} placeholder={isEn ? "At least 10 characters" : "Tối thiểu 10 ký tự"} autoComplete="new-password"/><button type="button" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff size={16} aria-hidden="true"/> : <Eye size={16} aria-hidden="true"/>}</button></div></div><div className="field"><label htmlFor="settings-confirm-password">{isEn ? "Confirm new password" : "Xác nhận mật khẩu mới"}</label><input id="settings-confirm-password" type={showPassword ? "text" : "password"} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} autoComplete="new-password"/></div><button type="button" className="btn btn-primary" disabled={busy || password.length < 10 || password !== confirmPassword} onClick={() => void changePassword()}>{isEn ? "Update password" : "Cập nhật mật khẩu"}</button>{completionPending && <button className="btn btn-outline" type="button" onClick={() => void finishForcedChange()}>{isEn ? "Retry security confirmation" : "Thử hoàn tất bước bảo mật"}</button>}</div> : <div className="settings-note"><ShieldCheck size={17} aria-hidden="true"/><span>{isEn ? "Your password is managed by Google for this sign-in method." : "Mật khẩu được quản lý bởi Google đối với phương thức đăng nhập này."}</span></div>}
           <div className="settings-subsection"><h3><ShieldCheck size={17} aria-hidden="true"/>{isEn ? "Active sessions" : "Phiên đăng nhập"}</h3><p>{isEn ? "Sign out this account on all devices. You will need to sign in again here." : "Đăng xuất tài khoản trên tất cả thiết bị. Bạn sẽ cần đăng nhập lại trên thiết bị hiện tại."}</p><button type="button" className="btn btn-outline" disabled={busy} onClick={() => void revokeSessions()}><LogOut size={15} aria-hidden="true"/>{isEn ? "Sign out all devices" : "Đăng xuất mọi thiết bị"}</button></div>

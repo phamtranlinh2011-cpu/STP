@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
     if (!actorAllowed) return NextResponse.json({ message: "Only an active super administrator can manage accounts." }, { status: 403 });
     const targetIsBootstrappedSuper = isBootstrappedSuperAdminIdentity(targetAuth.email, targetAuth.emailVerified);
     if (!targetSnap.exists || targetAdmin.exists || targetIsBootstrappedSuper) return NextResponse.json({ message: "Target account does not exist or is privileged." }, { status: 404 });
-    if (nextStatus === "active" && (!targetPrivate.exists || targetPrivate.get("verificationStatus") !== "verified" || !targetPrivate.get("termsAcceptedAt") || typeof targetPrivate.get("studentId") !== "string")) {
+    if (nextStatus === "active" && !isActivePrivateUserData(targetPrivate.data())) {
       return NextResponse.json({ message: "This account has not completed member verification." }, { status: 409 });
     }
 
@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     try {
       await db.runTransaction(async (transaction) => {
         const freshTarget = await transaction.get(targetRef);
-        if (!freshTarget.exists || freshTarget.get("status") === "suspended" && nextStatus === "active" && (!targetPrivate.exists || targetPrivate.get("verificationStatus") !== "verified")) {
+        if (!freshTarget.exists || freshTarget.get("status") === "suspended" && nextStatus === "active" && !isActivePrivateUserData(targetPrivate.data())) {
           throw new Error("Account state changed; retry the operation.");
         }
         transaction.update(targetRef, { status: nextStatus, updatedAt: FieldValue.serverTimestamp() });

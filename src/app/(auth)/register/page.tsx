@@ -1,10 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import {
   createUserWithEmailAndPassword,
-  deleteUser,
   signInWithCustomToken,
   sendEmailVerification,
   signOut,
@@ -12,10 +11,13 @@ import {
 } from "firebase/auth";
 import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
-import { reserveClientRegistrationClaims } from "@/lib/firebase/onboarding";
-import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
+import { savePendingRegistrationDraft } from "@/lib/firebase/onboarding";
+import { getServerCapabilities } from "@/lib/server-capabilities";
 import { Brand } from "@/components/brand";
+import { TurnstileWidget } from "@/components/auth/turnstile-widget";
 import { useApp } from "@/components/providers/app-provider";
+
+const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
 
 function mapRegisterError(caught: unknown, isEn: boolean): string {
   const code =
@@ -41,7 +43,7 @@ function mapRegisterError(caught: unknown, isEn: boolean): string {
 }
 
 export default function RegisterPage() {
-  const { locale, setLocale } = useApp();
+  const { locale, setLocale, theme } = useApp();
   const isEn = locale === "en";
   const tr = (vi: string, en: string) => isEn ? en : vi;
   const [fullName, setFullName] = useState("");
@@ -53,9 +55,23 @@ export default function RegisterPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [agree, setAgree] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileRequired, setTurnstileRequired] = useState(Boolean(TURNSTILE_SITE_KEY));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getServerCapabilities().then((caps) => {
+      if (!active) return;
+      setTurnstileRequired(Boolean(TURNSTILE_SITE_KEY) || caps.turnstileRequired);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -72,8 +88,18 @@ export default function RegisterPage() {
       setError(tr("Vui lòng đồng ý với quy định và chính sách STP.", "Please accept the STP terms and privacy policy." ));
       return;
     }
+    const mustPassTurnstile = Boolean(TURNSTILE_SITE_KEY) || turnstileRequired;
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setError(tr("Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile.", "Please complete the Cloudflare Turnstile security check."));
+      return;
+    }
+    if (!TURNSTILE_SITE_KEY && turnstileRequired) {
+      setError(tr("Hệ thống đang yêu cầu xác minh Turnstile nhưng chưa cấu hình Site Key.", "Cloudflare Turnstile is required but NEXT_PUBLIC_TURNSTILE_SITE_KEY is not configured."));
+      return;
+    }
 
     setBusy(true);
+    let attemptedTurnstileRequest = false;
     try {
       const cleanFullName = fullName.trim().replace(/\s+/g, " ").slice(0, 60);
       const cleanUsername = username.trim().toLowerCase();
@@ -85,9 +111,12 @@ export default function RegisterPage() {
       if (!/^[A-Z0-9-]{5,20}$/.test(cleanStudentId)) throw new Error(tr("Mã sinh viên không hợp lệ (5–20 ký tự chữ/số).", "Invalid student ID (5–20 alphanumeric characters)."));
       if (password.length < 10) throw new Error(tr("Mật khẩu cần tối thiểu 10 ký tự.", "Password must be at least 10 characters."));
 
-      const useServerApi = await isFirebaseAdminAvailable();
+      const caps = await getServerCapabilities();
+      const useServerApi = caps.firebaseAdmin;
+      const effectiveTurnstileRequired = mustPassTurnstile || caps.turnstileRequired;
       let response: Response | null = null;
-      if (useServerApi) {
+      if (useServerApi || effectiveTurnstileRequired) {
+        attemptedTurnstileRequest = Boolean(TURNSTILE_SITE_KEY);
         response = await fetch("/api/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -98,28 +127,22 @@ export default function RegisterPage() {
             studentId: cleanStudentId,
             password,
             agree,
+            turnstileToken,
           }),
         });
       }
 
-      if (!response || response.status === 503) {
+      if (!response) {
+        if (effectiveTurnstileRequired || process.env.NODE_ENV === "production") {
+          throw new Error(tr("Dịch vụ đăng ký máy chủ hiện chưa sẵn sàng. Vui lòng thử lại sau.", "Server registration service is currently unavailable. Please try again later."));
+        }
         const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         if (db) {
-          try {
-            await reserveClientRegistrationClaims(db, credential.user.uid, {
-              fullName: cleanFullName,
-              username: cleanUsername,
-              studentId: cleanStudentId,
-              isEn,
-            });
-          } catch (claimError) {
-            try {
-              await deleteUser(credential.user);
-            } catch {
-              await signOut(auth).catch(() => undefined);
-            }
-            throw claimError;
-          }
+          await savePendingRegistrationDraft(db, credential.user.uid, {
+            fullName: cleanFullName,
+            username: cleanUsername,
+            studentId: cleanStudentId,
+          });
         }
         await updateProfile(credential.user, { displayName: cleanFullName });
         await sendEmailVerification(credential.user);
@@ -145,6 +168,10 @@ export default function RegisterPage() {
       throw new Error(tr("Không thể khởi tạo phiên đăng ký.", "Unable to initialize the registration session." ));
     } catch (caught) {
       setError(mapRegisterError(caught, isEn));
+      if (attemptedTurnstileRequest) {
+        setTurnstileToken("");
+        setTurnstileResetSignal((prev) => prev + 1);
+      }
     } finally {
       setBusy(false);
     }
@@ -238,6 +265,25 @@ export default function RegisterPage() {
                 <input type="checkbox" checked={agree} onChange={(event) => setAgree(event.target.checked)} />
                 <span>{tr("Tôi đã đọc và đồng ý với", "I have read and agree to the")} <Link className="text-link" href="/terms">{tr("Quy định sử dụng STP", "STP Terms of Use")}</Link> {tr("và", "and")} <Link className="text-link" href="/privacy">{tr("Chính sách quyền riêng tư", "Privacy Policy")}</Link>.</span>
               </label>
+
+              {TURNSTILE_SITE_KEY ? (
+                <TurnstileWidget
+                  siteKey={TURNSTILE_SITE_KEY}
+                  action="register"
+                  theme={theme === "dark" ? "dark" : "light"}
+                  language={isEn ? "en" : "vi"}
+                  resetSignal={turnstileResetSignal}
+                  onTokenChange={setTurnstileToken}
+                  onError={(msg) => setError(msg)}
+                />
+              ) : turnstileRequired ? (
+                <div className="alert" role="alert">
+                  {tr(
+                    "Máy chủ đang bật xác minh Cloudflare Turnstile nhưng chưa cấu hình NEXT_PUBLIC_TURNSTILE_SITE_KEY.",
+                    "Cloudflare Turnstile is required on registration, but NEXT_PUBLIC_TURNSTILE_SITE_KEY is missing.",
+                  )}
+                </div>
+              ) : null}
 
               {error && <div className="alert" role="alert">{error}</div>}
               <button className="btn btn-primary register-submit" type="submit" disabled={busy}>

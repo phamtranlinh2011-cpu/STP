@@ -460,3 +460,62 @@ html[data-reduced-motion="true"] .sort-dropdown-trigger{transition:none!importan
 .confirm-modal-body{padding:18px 24px 22px;display:grid;gap:16px}
 .confirm-modal-desc{margin:0;color:var(--muted);font-size:13px;line-height:1.6}
 @media(max-width:760px){.confirm-modal-body{padding:16px 17px 18px}}
+
+/* Cloudflare Turnstile widget */
+.turnstile-field{display:grid;gap:6px;margin:14px 0}
+.turnstile-box{min-height:66px;display:flex;align-items:center}
+.turnstile-error{color:var(--red);font-size:11px;font-weight:600}
+
+/* Donate Transparency & Admin Fund Controls */
+.donate-purpose-box{display:flex;align-items:flex-start;gap:13px;padding:15px 16px;border:1px solid var(--line);border-radius:15px;background:var(--surface-2)}
+.donate-monthly-panel{padding:17px 18px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.donate-monthly-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.donate-monthly-figures{display:flex;align-items:baseline;gap:8px;margin-top:5px;font-variant-numeric:tabular-nums}
+.donate-monthly-figures strong{font:800 26px/1.1 'Plus Jakarta Sans',sans-serif;letter-spacing:-.04em;color:var(--blue)}
+.donate-monthly-figures span{font-size:13px;font-weight:700;color:var(--muted)}
+.donate-monthly-pct{text-align:right;font-variant-numeric:tabular-nums}
+.donate-monthly-pct strong{display:block;font:800 20px/1.1 'Plus Jakarta Sans',sans-serif;color:var(--ink)}
+.donate-monthly-pct span{font-size:11px;color:var(--muted)}
+.donate-totals-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.donate-metric-card{display:grid;gap:6px;padding:16px 17px;border:1px solid var(--line);border-radius:16px;background:var(--surface-2)}
+.donate-metric-label{font-size:12px;font-weight:700;color:var(--muted)}
+.donate-metric-value{font:800 24px/1.15 'Plus Jakarta Sans',sans-serif;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.donate-metric-card small{font-size:11px;line-height:1.45}
+.donate-op-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.donate-op-btn{display:grid;gap:4px;padding:12px 13px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);text-align:left;transition:border-color .18s ease,background .18s ease,transform .18s ease}
+.donate-op-btn:hover{border-color:rgba(21,72,157,.38);background:var(--surface-2)}
+.donate-op-btn.is-selected{border-color:var(--blue);background:rgba(21,72,157,.085);color:var(--blue)}
+.donate-op-btn strong{font-size:12px;line-height:1.35}
+.donate-op-btn span{font-size:11px;color:var(--muted);line-height:1.4}
+
+/* About FAQ Accordion */
+.faq-controls{display:grid;gap:12px;margin-bottom:18px}
+.faq-category-tabs{display:flex;flex-wrap:wrap;gap:7px}
+.faq-cat-btn{min-height:34px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--muted);font-size:12px;font-weight:700;white-space:nowrap;transition:border-color .18s ease,background .18s ease,color .18s ease}
+.faq-cat-btn:hover{border-color:rgba(21,72,157,.35);color:var(--ink);background:var(--surface-2)}
+.faq-cat-btn.is-active{border-color:rgba(21,72,157,.35);background:rgba(21,72,157,.1);color:var(--blue)}
+html[data-theme="dark"] .faq-cat-btn.is-active{color:#8ab8ff;background:rgba(56,126,222,.18)}
+.faq-list{display:grid;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--surface)}
+.faq-item{border-bottom:1px solid var(--line)}
+.faq-item:last-child{border-bottom:0}
+.faq-trigger{width:100%;display:flex;align-items:center;gap:14px;padding:15px 18px;border:0;background:transparent;color:var(--ink);text-align:left;transition:background .18s ease}
+.faq-trigger:hover,.faq-item.is-open .faq-trigger{background:var(--surface-2)}
+.faq-index{flex:none;width:28px;font:800 12px/1 'Plus Jakarta Sans',sans-serif;color:var(--blue);font-variant-numeric:tabular-nums}
+.faq-question-wrap{flex:1;min-width:0;display:grid;gap:2px}
+.faq-question{font-size:14px;font-weight:700;line-height:1.45;color:var(--ink)}
+.faq-topic{font-size:11px;color:var(--muted)}
+.faq-chevron{flex:none;color:var(--muted);transition:transform .2s cubic-bezier(.16,1,.3,1)}
+.faq-item.is-open .faq-chevron{transform:rotate(180deg);color:var(--blue)}
+.faq-answer{padding:0 18px 17px 60px;max-width:78ch}
+.faq-answer p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.7}
+.faq-footer-note{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:14px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.faq-footer-note svg{color:var(--blue);flex:none}
+@media(max-width:860px){
+  .donate-totals-grid{grid-template-columns:1fr}
+  .donate-op-grid{grid-template-columns:1fr}
+  .donate-monthly-pct{text-align:left}
+}
+@media(max-width:640px){
+  .faq-trigger{padding:13px 14px;gap:10px}
+  .faq-answer{padding:0 14px 15px 14px}
+}

@@ -2,8 +2,8 @@ import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference, type DocumentSnapshot } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { hashClientUsernameClaim, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
-import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -22,7 +22,8 @@ export async function POST(request: Request) {
   try {
     const decoded = await adminAuth().verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403 });
-    const rate = enforceUserRateLimit(decoded.uid, "profile-update", { limit: 6, windowMs: 5 * 60_000 });
+    const db = adminDb();
+    const rate = await enforceSharedUserRateLimit(db, decoded.uid, "profile-update", { limit: 6, windowMs: 5 * 60_000 });
     if (!rate.allowed) {
       return NextResponse.json(
         { message: "Bạn cập nhật hồ sơ quá nhiều lần. Vui lòng thử lại sau ít phút." },
@@ -50,7 +51,6 @@ export async function POST(request: Request) {
     if (!/^[a-z0-9_.]{3,20}$/.test(username)) return NextResponse.json({ message: "Username cần 3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới." }, { status: 400 });
     if (bio.length > 500) return NextResponse.json({ message: "Phần giới thiệu tối đa 500 ký tự." }, { status: 400 });
 
-    const db = adminDb();
     const userRef = db.collection("users").doc(decoded.uid);
     const privateRef = db.collection("privateUsers").doc(decoded.uid);
     const adminRef = db.collection("admins").doc(decoded.uid);
@@ -60,7 +60,7 @@ export async function POST(request: Request) {
       ]);
       const isAdmin = (adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role"))))
         || isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
-      if (!userSnap.exists || userSnap.get("status") !== "active" || (!isAdmin && (!privateSnap.exists || privateSnap.get("verificationStatus") !== "verified" || !privateSnap.get("termsAcceptedAt")))) throw new Error("PROFILE_NOT_ACTIVE");
+      if (!userSnap.exists || userSnap.get("status") !== "active" || (!isAdmin && !isActivePrivateUserData(privateSnap.data()))) throw new Error("PROFILE_NOT_ACTIVE");
 
       const memberId = String(userSnap.get("memberId") || "");
       if (!/^\d{6}$/.test(memberId) || memberId === "000000") throw new Error("PROFILE_NOT_READY");
@@ -71,37 +71,23 @@ export async function POST(request: Request) {
       const previousUsername = String(userSnap.get("username") || "").toLowerCase();
       let oldClaimRef: DocumentReference | null = null;
       let newClaimRef: DocumentReference | null = null;
-      let oldClientClaimRef: DocumentReference | null = null;
-      let newClientClaimRef: DocumentReference | null = null;
       let oldClaimSnap: DocumentSnapshot | null = null;
       let newClaimSnap: DocumentSnapshot | null = null;
-      let oldClientClaimSnap: DocumentSnapshot | null = null;
-      let newClientClaimSnap: DocumentSnapshot | null = null;
       if (username !== previousUsername) {
         const oldHash = previousUsername ? hashUsername(previousUsername) : null;
         const newHash = hashUsername(username);
-        const [oldClientHash, newClientHash] = await Promise.all([
-          previousUsername ? hashClientUsernameClaim(previousUsername) : Promise.resolve(null),
-          hashClientUsernameClaim(username),
-        ]);
         oldClaimRef = oldHash ? db.collection("usernameClaims").doc(oldHash) : null;
         newClaimRef = db.collection("usernameClaims").doc(newHash);
-        oldClientClaimRef = oldClientHash ? db.collection("clientUsernameClaims").doc(oldClientHash) : null;
-        newClientClaimRef = db.collection("clientUsernameClaims").doc(newClientHash);
         const claimReads = await Promise.all([
           oldClaimRef ? transaction.get(oldClaimRef) : Promise.resolve(null),
           transaction.get(newClaimRef),
-          oldClientClaimRef ? transaction.get(oldClientClaimRef) : Promise.resolve(null),
-          transaction.get(newClientClaimRef),
         ]);
         oldClaimSnap = claimReads[0];
         newClaimSnap = claimReads[1];
-        oldClientClaimSnap = claimReads[2];
-        newClientClaimSnap = claimReads[3];
-        if ((newClaimSnap?.exists && newClaimSnap.get("uid") !== decoded.uid) || (newClientClaimSnap?.exists && newClientClaimSnap.get("uid") !== decoded.uid)) {
+        if (newClaimSnap?.exists && newClaimSnap.get("uid") !== decoded.uid) {
           throw new Error("USERNAME_TAKEN");
         }
-        if ((oldClaimSnap?.exists && oldClaimSnap.get("uid") !== decoded.uid) || (oldClientClaimSnap?.exists && oldClientClaimSnap.get("uid") !== decoded.uid)) {
+        if (oldClaimSnap?.exists && oldClaimSnap.get("uid") !== decoded.uid) {
           throw new Error("USERNAME_CLAIM_MISMATCH");
         }
       }
@@ -111,8 +97,6 @@ export async function POST(request: Request) {
       transaction.update(profileRef, { fullName, username, bio, updatedAt });
       if (newClaimRef && !newClaimSnap?.exists) transaction.create(newClaimRef, { uid: decoded.uid, createdAt: updatedAt });
       if (oldClaimRef && oldClaimSnap?.exists && oldClaimRef.path !== newClaimRef?.path) transaction.delete(oldClaimRef);
-      if (newClientClaimRef && !newClientClaimSnap?.exists) transaction.create(newClientClaimRef, { uid: decoded.uid, createdAt: updatedAt });
-      if (oldClientClaimRef && oldClientClaimSnap?.exists && oldClientClaimRef.path !== newClientClaimRef?.path) transaction.delete(oldClientClaimRef);
       return { memberId, fullName, username, bio };
     });
 

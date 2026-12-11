@@ -5,6 +5,23 @@ export const BOOTSTRAPPED_SUPER_ADMIN_EMAILS = [
 ];
 export const TERMS_VERSION = "2026-12-08";
 
+export const VERIFICATION_STATUS = {
+  PENDING: "pending",
+  PENDING_EMAIL: "pending_email",
+  EMAIL_VERIFIED: "email_verified",
+  PENDING_REVIEW: "pending_review",
+  STUDENT_VERIFIED: "student_verified",
+};
+
+// Community-active states require verified email + accepted terms; student_verified is reserved
+// exclusively for official/admin-reviewed student ID confirmation.
+export const ACTIVE_COMMUNITY_VERIFICATION_STATUSES = [
+  "email_verified",
+  "pending_review",
+  "student_verified",
+  "verified",
+];
+
 export const DEFAULT_USER_PREFERENCES = {
   theme: "light",
   locale: "vi",
@@ -34,6 +51,39 @@ export function resolveAdminRole(params) {
 
 export function formatMemberId(counter) {
   return String(Math.max(1, Math.floor(Number(counter) || 1))).padStart(6, "0");
+}
+
+export function isFallbackStudentId(studentId) {
+  return /^EXT-/i.test(String(studentId || "").trim());
+}
+
+export function isCommunityVerifiedStatus(status) {
+  return typeof status === "string" && ACTIVE_COMMUNITY_VERIFICATION_STATUSES.includes(status);
+}
+
+export function isOfficialStudentVerifiedStatus(status) {
+  return status === VERIFICATION_STATUS.STUDENT_VERIFIED;
+}
+
+export function resolveSyncedVerificationStatus({ studentId, currentStatus }) {
+  const cleanId = String(studentId || "").trim().toUpperCase();
+  const hasSelfDeclaredStudentId = cleanId.length >= 5 && !isFallbackStudentId(cleanId);
+  if (currentStatus === VERIFICATION_STATUS.STUDENT_VERIFIED && hasSelfDeclaredStudentId) {
+    return VERIFICATION_STATUS.STUDENT_VERIFIED;
+  }
+  return hasSelfDeclaredStudentId
+    ? VERIFICATION_STATUS.PENDING_REVIEW
+    : VERIFICATION_STATUS.EMAIL_VERIFIED;
+}
+
+export function isActivePrivateUserData(data) {
+  if (!data || typeof data !== "object") return false;
+  return (
+    isCommunityVerifiedStatus(data.verificationStatus)
+    && Boolean(data.termsAcceptedAt)
+    && typeof data.studentId === "string"
+    && data.studentId.trim().length >= 5
+  );
 }
 
 export function maskStudentId(raw) {
@@ -67,22 +117,6 @@ export function normalizeDisplayName(raw, email) {
   return emailName || "STP Member";
 }
 
-async function sha256Hex(value) {
-  const bytes = new TextEncoder().encode(value);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-export async function hashClientUsernameClaim(username) {
-  const normalized = String(username || "").trim().toLowerCase();
-  return sha256Hex(`stp-client-username:${normalized}`);
-}
-
-export async function hashClientStudentIdClaim(studentId) {
-  const normalized = String(studentId || "").trim().toUpperCase();
-  return sha256Hex(`stp-client-student-id:${normalized}`);
-}
-
 export function getFirebaseErrorCode(error) {
   if (!error || typeof error !== "object") return "";
   if ("code" in error && typeof error.code === "string") {
@@ -101,4 +135,3 @@ export function isPermissionDeniedError(error) {
   }
   return false;
 }
-

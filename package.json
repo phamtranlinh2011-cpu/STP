@@ -34,7 +34,8 @@
     "motion": "^15.0.1",
     "next": "^16.5.1",
     "react": "^19.2.3",
-    "react-dom": "^19.2.3"
+    "react-dom": "^19.2.3",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.1",

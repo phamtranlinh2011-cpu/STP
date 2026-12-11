@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import {
+  isBootstrappedSuperAdminIdentity,
+  isFallbackStudentId,
+  isOfficialStudentVerifiedStatus,
+} from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -32,6 +36,8 @@ export async function GET(request: Request) {
     const users = await Promise.all(usersSnap.docs.map(async (user) => {
       const data = user.data();
       const privateSnap = await db.collection("privateUsers").doc(user.id).get();
+      const rawStudentId = typeof privateSnap.get("studentId") === "string" ? String(privateSnap.get("studentId")).trim() : "";
+      const verificationStatus = typeof privateSnap.get("verificationStatus") === "string" ? String(privateSnap.get("verificationStatus")) : "pending";
       return {
         uid: user.id,
         email: typeof privateSnap.get("email") === "string" ? privateSnap.get("email") : "",
@@ -39,6 +45,10 @@ export async function GET(request: Request) {
         username: typeof data.username === "string" ? data.username : "",
         memberId: typeof data.memberId === "string" ? data.memberId : "",
         status: typeof data.status === "string" ? data.status : "unknown",
+        studentIdMasked: typeof data.studentIdMasked === "string" ? data.studentIdMasked : "",
+        verificationStatus,
+        studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
+        hasSelfDeclaredStudentId: rawStudentId.length >= 5 && !isFallbackStudentId(rawStudentId),
         createdAt: data.createdAt && typeof data.createdAt.toDate === "function" ? data.createdAt.toDate().toISOString() : null,
       };
     }));

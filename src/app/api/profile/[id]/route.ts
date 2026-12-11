@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { DocumentData } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { isSafeInlineImageDataUrl } from "@/lib/image-optimizer";
 import { signStoragePath, storagePathFromValue } from "@/lib/media-server";
 
@@ -42,7 +42,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const viewerIsAdmin =
       (adminViewer.exists && ["admin", "super_admin"].includes(String(adminViewer.get("role"))))
       || isBootstrappedSuperAdminIdentity(account.email || decoded.email, decoded.email_verified === true);
-    if (!viewer.exists || viewer.get("status") !== "active" || (!viewerIsAdmin && (!privateViewer.exists || privateViewer.get("verificationStatus") !== "verified" || !privateViewer.get("termsAcceptedAt")))) {
+    if (!viewer.exists || viewer.get("status") !== "active" || (!viewerIsAdmin && !isActivePrivateUserData(privateViewer.data()))) {
       return NextResponse.json({ message: "Hồ sơ người xem chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
     }
     if (!profileSnap.exists) return NextResponse.json({ message: "Không tìm thấy hồ sơ." }, { status: 404 });
@@ -105,6 +105,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         fullName: String(profile.fullName || "STP Member"), username: String(profile.username || "member"),
         bio: String(profile.bio || ""), role: String(profile.role || "member"),
         emailVerified: profile.emailVerified === true,
+        studentVerified: profile.studentVerified === true,
         avatarUrl, avatarPath: avatarPath && avatarPath.startsWith(`avatars/${memberUid}/`) ? avatarPath : null,
         coverUrl, coverPath: coverPath && coverPath.startsWith(`profile-covers/${memberUid}/`) ? coverPath : null,
         profileVisibility: profile.profileVisibility === "private" ? "private" : "members",

@@ -2,8 +2,17 @@ import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { hashClientStudentIdClaim, hashClientUsernameClaim } from "@/lib/firebase/onboarding-helpers.mjs";
-import { extractClientIpFromHeaders } from "@/lib/security/rate-limit";
+import { maskStudentId } from "@/lib/firebase/onboarding-helpers.mjs";
+import {
+  reserveNextMemberIdInTransaction,
+  writeMemberCounterInTransaction,
+} from "@/lib/firebase/server-member-counter";
+import { extractClientIpFromHeaders, isExtractedRealIp } from "@/lib/security/rate-limit";
+import {
+  getTurnstileSecretKey,
+  isTurnstileRequiredOnRegister,
+  verifyTurnstileToken,
+} from "@/lib/security/turnstile";
 
 export const runtime = "nodejs";
 const hash = (value: string) => {
@@ -37,6 +46,7 @@ export async function POST(request: Request) {
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const studentId = typeof body.studentId === "string" ? body.studentId.trim().toUpperCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
+    const turnstileToken = typeof body.turnstileToken === "string" ? body.turnstileToken.trim() : "";
     const emailIdentity = canonicalGmail(email);
     if (fullName.length < 2 || fullName.length > 60 || !/^[\p{L}][\p{L}\p{M} .'-]*[\p{L}.]$/u.test(fullName)) return NextResponse.json({ message: "Họ tên không đúng định dạng hoặc độ dài." }, { status: 400 });
     if (!/^[a-z0-9_.]{3,20}$/.test(username)) return NextResponse.json({ message: "Username cần 3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới." }, { status: 400 });
@@ -50,6 +60,14 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { message: "Máy chủ chưa cấu hình đăng ký an toàn. Vui lòng liên hệ quản trị viên." },
         { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    const requireTurnstile = isTurnstileRequiredOnRegister();
+    if (requireTurnstile && !getTurnstileSecretKey()) {
+      return NextResponse.json(
+        { message: "Máy chủ chưa cấu hình xác minh Cloudflare Turnstile. Vui lòng liên hệ quản trị viên." },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
       );
     }
 
@@ -68,38 +86,41 @@ export async function POST(request: Request) {
       return false;
     });
     if (isLimited) return NextResponse.json({ message: "Bạn đã đăng ký quá nhiều lần. Vui lòng thử lại sau 15 phút." }, { status: 429, headers: { "Retry-After": "900", "Cache-Control": "no-store" } });
+
+    if (requireTurnstile) {
+      const turnstileCheck = await verifyTurnstileToken({
+        token: turnstileToken,
+        remoteIp: isExtractedRealIp(forwardedIp) ? forwardedIp : undefined,
+        expectedAction: "register",
+      });
+      if (!turnstileCheck.ok) {
+        return NextResponse.json(
+          { message: turnstileCheck.message, code: `TURNSTILE_${turnstileCheck.reason.toUpperCase()}` },
+          { status: turnstileCheck.status, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+    }
+
     const user = await auth.createUser({ email, password, displayName: fullName, emailVerified: false, disabled: false });
     createdUid = user.uid;
-    const [clientUsernameHash, clientStudentIdHash] = await Promise.all([
-      hashClientUsernameClaim(username),
-      hashClientStudentIdClaim(studentId),
-    ]);
     const claims = [
       db.collection("emailClaims").doc(hash(emailIdentity)),
       db.collection("usernameClaims").doc(hash(username)),
       db.collection("studentIdClaims").doc(hash(studentId)),
-      db.collection("clientUsernameClaims").doc(clientUsernameHash),
-      db.collection("clientStudentIdClaims").doc(clientStudentIdHash),
     ];
     claimRefs = claims;
     await db.runTransaction(async tx => {
-      const counterRef = db.collection("counters").doc("memberId");
-      const existing = await Promise.all([...claims.map(ref => tx.get(ref)), tx.get(counterRef)]);
-      const claimSnaps = existing.slice(0, claims.length);
-      const counterSnap = existing[claims.length];
-      const labels = ["Gmail", "Username", "Mã sinh viên", "Username", "Mã sinh viên"];
+      const claimSnaps = await Promise.all(claims.map(ref => tx.get(ref)));
+      const labels = ["Gmail", "Username", "Mã sinh viên"];
       const duplicate = claimSnaps.findIndex(snap => snap.exists);
       if (duplicate >= 0) throw new Error(`${labels[duplicate]} đã được sử dụng.`);
-      const nextNum = counterSnap.exists ? Number(counterSnap.data()?.current || 0) + 1 : 1;
-      if (!Number.isInteger(nextNum) || nextNum < 1 || nextNum > 999999) {
-        throw new Error("Đã đạt giới hạn mã thành viên.");
-      }
-      const memberId = String(nextNum).padStart(6, "0");
+      const allocated = await reserveNextMemberIdInTransaction(db, tx, user.uid);
+      const memberId = allocated.memberId;
       createdMemberId = memberId;
       const uid = user.uid;
       claims.forEach(ref => tx.create(ref, { uid, createdAt: FieldValue.serverTimestamp() }));
-      tx.set(counterRef, { current: nextNum, lastMemberId: memberId, updatedAt: FieldValue.serverTimestamp() });
-      tx.create(db.collection("publicProfiles").doc(memberId), {
+      writeMemberCounterInTransaction(db, tx, allocated.counterNumber, memberId);
+      tx.set(db.collection("publicProfiles").doc(memberId), {
         memberId,
         uid,
         fullName,
@@ -107,12 +128,13 @@ export async function POST(request: Request) {
         bio: "",
         role: "member",
         emailVerified: false,
+        studentVerified: false,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
       });
       tx.create(db.collection("users").doc(uid), {
         memberId,
-        fullName, username, studentIdMasked: `${"•".repeat(Math.max(0, studentId.length - 4))}${studentId.slice(-4)}`, role: "member", status: "pending_email", bio: "", createdAt: FieldValue.serverTimestamp(),
+        fullName, username, studentIdMasked: maskStudentId(studentId), role: "member", status: "pending_email", bio: "", studentVerified: false, createdAt: FieldValue.serverTimestamp(),
         preferences: { theme: "light", locale: "vi", emailNotifications: true, drlReminders: true, reducedMotion: false, compactMode: false }
       });
       tx.create(db.collection("privateUsers").doc(uid), {

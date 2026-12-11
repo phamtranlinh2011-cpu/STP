@@ -1,6 +1,8 @@
 type Capabilities = {
   firebaseAdmin: boolean;
   gemini: boolean;
+  turnstile: boolean;
+  turnstileRequired: boolean;
 };
 
 let cached: { fetchedAt: number; value: Capabilities } | null = null;
@@ -21,16 +23,23 @@ export async function getServerCapabilities(): Promise<Capabilities> {
       });
       if (!response.ok) throw new Error("Health check failed");
       const data = (await response.json()) as {
-        configuration?: { firebaseAdmin?: boolean; gemini?: boolean };
+        configuration?: {
+          firebaseAdmin?: boolean;
+          gemini?: boolean;
+          turnstile?: boolean;
+          turnstileRequired?: boolean;
+        };
       };
       const value: Capabilities = {
         firebaseAdmin: Boolean(data?.configuration?.firebaseAdmin),
         gemini: Boolean(data?.configuration?.gemini),
+        turnstile: Boolean(data?.configuration?.turnstile),
+        turnstileRequired: Boolean(data?.configuration?.turnstileRequired),
       };
       cached = { fetchedAt: Date.now(), value };
       return value;
     } catch {
-      return { firebaseAdmin: false, gemini: false };
+      return { firebaseAdmin: false, gemini: false, turnstile: false, turnstileRequired: false };
     } finally {
       inFlight = null;
     }

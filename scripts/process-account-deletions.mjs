@@ -1,9 +1,8 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldPath, FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
-import { hashClientStudentIdClaim, hashClientUsernameClaim } from "../src/lib/firebase/onboarding-helpers.mjs";
 
 if (process.env.CONFIRM_ACCOUNT_DELETIONS !== "YES" && !process.argv.includes("--confirm")) {
   throw new Error("Set CONFIRM_ACCOUNT_DELETIONS=YES after reviewing approved requests. This operation is irreversible.");
@@ -225,11 +224,11 @@ async function deleteAccount(requestDocument) {
     if (email) references.push(db.collection("emailClaims").doc(hash(email)));
     if (username) {
       references.push(db.collection("usernameClaims").doc(hash(username)));
-      references.push(db.collection("clientUsernameClaims").doc(await hashClientUsernameClaim(username)));
+      references.push(db.collection("clientUsernameClaims").doc(createHash("sha256").update(`stp-client-username:${username}`).digest("hex")));
     }
     if (studentId) {
       references.push(db.collection("studentIdClaims").doc(hash(studentId)));
-      references.push(db.collection("clientStudentIdClaims").doc(await hashClientStudentIdClaim(studentId)));
+      references.push(db.collection("clientStudentIdClaims").doc(createHash("sha256").update(`stp-client-student-id:${studentId}`).digest("hex")));
     }
     if (userData.memberId) references.push(db.collection("publicProfiles").doc(String(userData.memberId)));
     references.push(db.collection("users").doc(uid), db.collection("privateUsers").doc(uid), db.collection("admins").doc(uid), db.collection("pendingRegistrations").doc(uid));

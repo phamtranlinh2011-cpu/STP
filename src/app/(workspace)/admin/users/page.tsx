@@ -2,9 +2,14 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { collection, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from "firebase/firestore";
-import { ExternalLink, RefreshCw, Search, ShieldAlert, Users, X } from "lucide-react";
+import { collection, deleteField, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where, writeBatch } from "firebase/firestore";
+import { BadgeCheck, ExternalLink, RefreshCw, Search, ShieldAlert, Users, X } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
+import {
+  VERIFICATION_STATUS,
+  isFallbackStudentId,
+  isOfficialStudentVerifiedStatus,
+} from "@/lib/firebase/onboarding-helpers.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
 import { PageHeading } from "@/components/ui/page-heading";
@@ -20,11 +25,23 @@ function toIso(val: unknown): string | null {
   return typeof val === "string" ? val : null;
 }
 
-type Member = { uid: string; email: string; fullName: string; username: string; memberId: string; status: string; createdAt: string | null };
+type Member = {
+  uid: string;
+  email: string;
+  fullName: string;
+  username: string;
+  memberId: string;
+  status: string;
+  studentIdMasked: string;
+  verificationStatus: string;
+  studentVerified: boolean;
+  hasSelfDeclaredStudentId: boolean;
+  createdAt: string | null;
+};
 type StatusFilter = "all" | "active" | "suspended";
 
 export default function AdminUsersPage() {
-  const { authLoading, accountReady, locale, userRole } = useApp();
+  const { user, authLoading, accountReady, locale, userRole } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -59,9 +76,15 @@ export default function AdminUsersPage() {
           snap.docs.map(async (item) => {
             const data = item.data();
             let email = "";
+            let verificationStatus = "pending";
+            let rawStudentId = "";
             try {
               const privateSnap = await getDoc(doc(database, "privateUsers", item.id));
-              if (privateSnap.exists()) email = String(privateSnap.data()?.email || "");
+              if (privateSnap.exists()) {
+                email = String(privateSnap.data()?.email || "");
+                verificationStatus = String(privateSnap.data()?.verificationStatus || "pending");
+                rawStudentId = String(privateSnap.data()?.studentId || "").trim();
+              }
             } catch { /* email optional if privateUsers doc missing */ }
             return {
               uid: item.id,
@@ -70,6 +93,10 @@ export default function AdminUsersPage() {
               username: String(data.username || ""),
               memberId: String(data.memberId || ""),
               status: String(data.status || "active"),
+              studentIdMasked: String(data.studentIdMasked || ""),
+              verificationStatus,
+              studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
+              hasSelfDeclaredStudentId: rawStudentId.length >= 5 && !isFallbackStudentId(rawStudentId),
               createdAt: toIso(data.createdAt),
             } satisfies Member;
           }),
@@ -113,9 +140,15 @@ export default function AdminUsersPage() {
             snap.docs.map(async (item) => {
               const data = item.data();
               let email = "";
+              let verificationStatus = "pending";
+              let rawStudentId = "";
               try {
                 const privateSnap = await getDoc(doc(database, "privateUsers", item.id));
-                if (privateSnap.exists()) email = String(privateSnap.data()?.email || "");
+                if (privateSnap.exists()) {
+                  email = String(privateSnap.data()?.email || "");
+                  verificationStatus = String(privateSnap.data()?.verificationStatus || "pending");
+                  rawStudentId = String(privateSnap.data()?.studentId || "").trim();
+                }
               } catch { /* email optional */ }
               return {
                 uid: item.id,
@@ -124,6 +157,10 @@ export default function AdminUsersPage() {
                 username: String(data.username || ""),
                 memberId: String(data.memberId || ""),
                 status: String(data.status || "active"),
+                studentIdMasked: String(data.studentIdMasked || ""),
+                verificationStatus,
+                studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
+                hasSelfDeclaredStudentId: rawStudentId.length >= 5 && !isFallbackStudentId(rawStudentId),
                 createdAt: toIso(data.createdAt),
               } satisfies Member;
             }),
@@ -198,6 +235,75 @@ export default function AdminUsersPage() {
     finally { setBusy(null); }
   }
 
+  async function setStudentVerification(member: Member, verified: boolean) {
+    if (!auth?.currentUser) return;
+    setBusy(member.uid); setError("");
+    try {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/users/verify-student", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ uid: member.uid, verified }),
+        });
+      }
+      if ((!response || response.status === 503) && db && user) {
+        const nextStatus = verified
+          ? VERIFICATION_STATUS.STUDENT_VERIFIED
+          : member.hasSelfDeclaredStudentId
+            ? VERIFICATION_STATUS.PENDING_REVIEW
+            : VERIFICATION_STATUS.EMAIL_VERIFIED;
+        const batch = writeBatch(db);
+        batch.update(doc(db, "privateUsers", member.uid), {
+          verificationStatus: nextStatus,
+          ...(verified
+            ? { studentVerifiedAt: serverTimestamp(), studentVerifiedBy: user.uid }
+            : { studentVerifiedAt: deleteField(), studentVerifiedBy: deleteField() }),
+        });
+        batch.update(doc(db, "users", member.uid), {
+          studentVerified: verified,
+          updatedAt: serverTimestamp(),
+        });
+        if (/^\d{6}$/.test(member.memberId) && member.memberId !== "000000") {
+          batch.update(doc(db, "publicProfiles", member.memberId), {
+            studentVerified: verified,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        setRows((current) => current.map((row) => row.uid === member.uid ? { ...row, studentVerified: verified, verificationStatus: nextStatus } : row));
+        return;
+      }
+      if (!response) throw new Error(isEn ? "Unable to update student verification." : "Không thể cập nhật xác minh sinh viên.");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Request failed");
+      setRows((current) => current.map((row) => row.uid === member.uid ? {
+        ...row,
+        studentVerified: data.studentVerified === true,
+        verificationStatus: typeof data.verificationStatus === "string" ? data.verificationStatus : row.verificationStatus,
+      } : row));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : (isEn ? "Unable to update student verification." : "Không thể cập nhật xác minh sinh viên."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function verificationLabel(member: Member) {
+    if (member.studentVerified || isOfficialStudentVerifiedStatus(member.verificationStatus)) {
+      return { text: isEn ? "Verified student" : "Đã xác minh sinh viên", tone: "badge-green" };
+    }
+    if (member.verificationStatus === VERIFICATION_STATUS.PENDING_REVIEW) {
+      return { text: isEn ? "Pending ID review" : "Chờ duyệt MSSV", tone: "badge-amber" };
+    }
+    if (member.verificationStatus === VERIFICATION_STATUS.EMAIL_VERIFIED) {
+      return { text: isEn ? "Email verified only" : "Đã xác minh email", tone: "" };
+    }
+    return { text: isEn ? "Pending" : "Chờ xác minh", tone: "badge-red" };
+  }
+
   if (authLoading || !accountReady) return <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"}/>;
   if (userRole !== "super_admin") return <section className="card card-pad"><EmptyState icon={ShieldAlert} title={isEn ? "Super admin only" : "Chỉ Super Admin"} description={isEn ? "Only a super administrator can manage member accounts." : "Chỉ Super Admin mới được xem và quản lý trạng thái thành viên."}/></section>;
 
@@ -205,7 +311,7 @@ export default function AdminUsersPage() {
     <PageHeading
       eyebrow="ADMIN ACCESS"
       title={isEn ? "Member management" : "Quản lý thành viên"}
-      description={isEn ? "Search by member ID or name, and suspend or reactivate eligible users." : "Tìm kiếm thành viên theo mã ID hoặc tên và quản lý trạng thái tài khoản."}
+      description={isEn ? "Search by member ID or name, suspend or reactivate accounts, and review official student verification." : "Tìm kiếm thành viên theo mã ID hoặc tên, quản lý trạng thái tài khoản và duyệt xác minh sinh viên."}
       action={<button className="btn btn-outline" onClick={() => void load()}><RefreshCw size={14}/>{isEn ? "Refresh" : "Tải lại"}</button>}
     />
     {!loading && rows.length > 0 && (
@@ -271,32 +377,61 @@ export default function AdminUsersPage() {
       </section>
     ) : (
       <div className="grid">
-        {filteredRows.map((member) => (
-          <article className="card item-card" key={member.uid}>
-            <div className="item-meta">
-              <span className={`badge ${member.status === "active" ? "badge-green" : "badge-red"}`}>{member.status}</span>
-              <span>#{member.memberId || "—"}</span>
-            </div>
-            <h3>{member.fullName || member.email}</h3>
-            <p className="muted">@{member.username || "—"} · {member.email || member.uid}</p>
-            <div className="toolbar" style={{ marginTop: 12 }}>
-              {member.status === "active" ? (
-                <button className="btn btn-danger" disabled={busy === member.uid} onClick={() => void setStatus(member, "suspended")}>
-                  {isEn ? "Suspend" : "Tạm khóa"}
-                </button>
-              ) : (
-                <button className="btn btn-primary" disabled={busy === member.uid} onClick={() => void setStatus(member, "active")}>
-                  {isEn ? "Reactivate" : "Mở khóa"}
-                </button>
-              )}
-              {member.memberId && (
-                <Link className="btn btn-outline" href={`/profile/${member.memberId}`}>
-                  <ExternalLink size={14} aria-hidden="true"/>{isEn ? "Profile" : "Xem hồ sơ"}
-                </Link>
-              )}
-            </div>
-          </article>
-        ))}
+        {filteredRows.map((member) => {
+          const verification = verificationLabel(member);
+          return (
+            <article className="card item-card" key={member.uid}>
+              <div className="item-meta">
+                <span className={`badge ${member.status === "active" ? "badge-green" : "badge-red"}`}>{member.status}</span>
+                <span className={`badge ${verification.tone}`}>{verification.text}</span>
+                <span>#{member.memberId || "—"}</span>
+              </div>
+              <h3>{member.fullName || member.email}</h3>
+              <p className="muted">
+                @{member.username || "—"} · {member.email || member.uid}
+                {member.studentIdMasked ? ` · MSSV ${member.studentIdMasked}` : ""}
+              </p>
+              <div className="toolbar" style={{ marginTop: 12 }}>
+                {member.status === "active" ? (
+                  <button className="btn btn-danger" disabled={busy === member.uid} onClick={() => void setStatus(member, "suspended")}>
+                    {isEn ? "Suspend" : "Tạm khóa"}
+                  </button>
+                ) : (
+                  <button className="btn btn-primary" disabled={busy === member.uid} onClick={() => void setStatus(member, "active")}>
+                    {isEn ? "Reactivate" : "Mở khóa"}
+                  </button>
+                )}
+                {member.studentVerified ? (
+                  <button
+                    className="btn btn-outline"
+                    disabled={busy === member.uid}
+                    onClick={() => void setStudentVerification(member, false)}
+                  >
+                    <BadgeCheck size={14} aria-hidden="true"/>
+                    {isEn ? "Revoke student badge" : "Hủy xác minh SV"}
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-outline"
+                    disabled={busy === member.uid || !member.hasSelfDeclaredStudentId}
+                    title={!member.hasSelfDeclaredStudentId
+                      ? (isEn ? "Account uses a temporary fallback ID without a declared student ID." : "Tài khoản đang dùng mã tạm thời, chưa khai báo mã sinh viên.")
+                      : undefined}
+                    onClick={() => void setStudentVerification(member, true)}
+                  >
+                    <BadgeCheck size={14} aria-hidden="true"/>
+                    {isEn ? "Verify student" : "Xác minh SV"}
+                  </button>
+                )}
+                {member.memberId && (
+                  <Link className="btn btn-outline" href={`/profile/${member.memberId}`}>
+                    <ExternalLink size={14} aria-hidden="true"/>{isEn ? "Profile" : "Xem hồ sơ"}
+                  </Link>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </div>
     )}
   </>;

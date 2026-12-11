@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { buildSearchTokens } from "@/lib/search-index.mjs";
+import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 const SOURCES = {
@@ -32,6 +33,13 @@ export async function POST(request: Request) {
     const account = await auth.getUser(decoded.uid);
     if (account.disabled) return NextResponse.json({ message: "Account is disabled." }, { status: 403 });
     const db = adminDb();
+    const rate = await enforceSharedUserRateLimit(db, decoded.uid, "search-index", { limit: 25, windowMs: 60_000 });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { message: "Search index updates are rate limited. Please retry shortly." },
+        { status: 429, headers: { ...rateLimitHeaders(rate), "Cache-Control": "no-store" } },
+      );
+    }
     const [user, privateUser, admin] = await Promise.all([
       db.collection("users").doc(decoded.uid).get(),
       db.collection("privateUsers").doc(decoded.uid).get(),
@@ -41,7 +49,7 @@ export async function POST(request: Request) {
     const isAdmin = (admin.exists && ["admin", "super_admin"].includes(String(admin.get("role")))) || isBootstrappedSuper;
     const actorAllowed = isBootstrappedSuper
       ? (!user.exists || user.get("status") !== "suspended")
-      : (user.exists && user.get("status") === "active" && (isAdmin || (privateUser.exists && privateUser.get("verificationStatus") === "verified" && Boolean(privateUser.get("termsAcceptedAt")))));
+      : (user.exists && user.get("status") === "active" && (isAdmin || isActivePrivateUserData(privateUser.data())));
     if (!actorAllowed) {
       return NextResponse.json({ message: "An active verified member account is required." }, { status: 403 });
     }

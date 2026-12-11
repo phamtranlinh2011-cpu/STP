@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { normalizeSearchText, querySearchTerms } from "@/lib/search-index.mjs";
 
 export const runtime = "nodejs";
@@ -47,7 +47,7 @@ export async function GET(request: Request) {
     const isAdmin = (admin.exists && ["admin", "super_admin"].includes(String(admin.get("role")))) || isBootstrappedSuper;
     const actorAllowed = isBootstrappedSuper
       ? (!user.exists || user.get("status") !== "suspended")
-      : (user.exists && user.get("status") === "active" && (isAdmin || (privateUser.exists && privateUser.get("verificationStatus") === "verified" && Boolean(privateUser.get("termsAcceptedAt")))));
+      : (user.exists && user.get("status") === "active" && (isAdmin || isActivePrivateUserData(privateUser.data())));
     if (!actorAllowed) {
       return NextResponse.json({ message: "Member profile is not active." }, { status: 403 });
     }

@@ -11,6 +11,7 @@
         "studentIdMasked": { "type": "string", "maxLength": 20 },
         "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
         "status": { "type": "string", "enum": ["pending_email", "active", "suspended"] },
+        "studentVerified": { "type": "boolean" },
         "bio": { "type": "string", "maxLength": 500 },
         "avatarUrl": { "type": "string", "maxLength": 2048 },
         "coverUrl": { "type": "string", "maxLength": 2048 },
@@ -41,6 +42,7 @@
         "profileVisibility": { "type": "string", "enum": ["members", "private"] },
         "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
         "emailVerified": { "type": "boolean" },
+        "studentVerified": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -65,10 +67,12 @@
         "email": { "type": "string", "format": "email", "maxLength": 254 },
         "studentId": { "type": "string", "minLength": 5, "maxLength": 20 },
         "accountType": { "type": "string", "maxLength": 32 },
-        "verificationStatus": { "type": "string", "enum": ["pending", "pending_email", "verified"] },
+        "verificationStatus": { "type": "string", "enum": ["pending", "pending_email", "email_verified", "pending_review", "student_verified"] },
         "termsVersion": { "type": "string", "maxLength": 32 },
         "termsAcceptedAt": { "type": "string", "format": "date-time" },
-        "emailVerifiedAt": { "type": "string", "format": "date-time" }
+        "emailVerifiedAt": { "type": "string", "format": "date-time" },
+        "studentVerifiedAt": { "type": "string", "format": "date-time" },
+        "studentVerifiedBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["email", "verificationStatus"]
     },
@@ -107,7 +111,7 @@
     },
     "ClientIdentifierClaim": {
       "title": "ClientIdentifierClaim",
-      "description": "SHA-256 uniqueness claim for username or student ID usable in client-only onboarding mode.",
+      "description": "Legacy deprecated client claim collection locked against all client reads and writes (server uses HMAC claims only).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -387,6 +391,68 @@
         "reviewerUid": { "type": "string", "maxLength": 128 }
       },
       "required": ["uid", "email", "status", "createdAt"]
+    },
+    "RateLimitState": {
+      "title": "RateLimitState",
+      "description": "Server-only sliding window and progressive cooldown state shared across serverless instances.",
+      "type": "object",
+      "properties": {
+        "bucket": { "type": "string", "maxLength": 64 },
+        "windowStartedAt": { "type": "number" },
+        "count": { "type": "integer" },
+        "excessHits": { "type": "integer" },
+        "blockedUntil": { "type": "number" },
+        "lastSeenAt": { "type": "number" },
+        "ttlMs": { "type": "number" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bucket", "windowStartedAt", "count", "excessHits", "blockedUntil", "lastSeenAt", "ttlMs"]
+    },
+    "UsageCounter": {
+      "title": "UsageCounter",
+      "description": "Server-only daily or per-minute usage counters for AI chat, media uploads, media signing, and search.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16 },
+        "windowStartedAt": { "type": "number" },
+        "count": { "type": "integer" },
+        "bytes": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "count"]
+    },
+    "DonationTransparency": {
+      "title": "DonationTransparency",
+      "description": "Publicly auditable server hosting cost goal, monthly auto-reset counter, and cumulative received/spent donation totals managed by STP admins.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["published"] },
+        "purpose": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "monthlyTargetVnd": { "type": "integer" },
+        "activeMonthKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "monthlyReceivedVnd": { "type": "integer" },
+        "totalReceivedVnd": { "type": "integer" },
+        "totalUsedVnd": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status", "purpose", "monthlyTargetVnd", "activeMonthKey", "monthlyReceivedVnd", "totalReceivedVnd", "totalUsedVnd", "updatedAt"]
+    },
+    "DonationLedgerEntry": {
+      "title": "DonationLedgerEntry",
+      "description": "Immutable append-only public ledger entry for manual +/- donation receipts and server operating expenses.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["published"] },
+        "operation": { "type": "string", "enum": ["add_received", "add_spent", "subtract_received", "subtract_used"] },
+        "amountVnd": { "type": "integer" },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "note": { "type": "string", "maxLength": 200 },
+        "applyToMonth": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status", "operation", "amountVnd", "monthKey", "note", "createdAt"]
     }
   },
   "firestore": {
@@ -400,7 +466,7 @@
     },
     "/counters/{counterId}": {
       "schema": { "$ref": "#/entities/MemberCounter" },
-      "description": "Sequential counter for assigning 6-digit member IDs."
+      "description": "Server-managed sequential counter for assigning 6-digit member IDs via Firebase Admin SDK (client write-locked)."
     },
     "/privateUsers/{uid}": {
       "schema": { "$ref": "#/entities/PrivateUser" },
@@ -428,11 +494,11 @@
     },
     "/clientUsernameClaims/{claimId}": {
       "schema": { "$ref": "#/entities/ClientIdentifierClaim" },
-      "description": "SHA-256 username uniqueness claims enforced across client and server registration."
+      "description": "Deprecated client username claims, locked from client read/write (server HMAC claims used instead)."
     },
     "/clientStudentIdClaims/{claimId}": {
       "schema": { "$ref": "#/entities/ClientIdentifierClaim" },
-      "description": "SHA-256 student ID uniqueness claims enforced across client and server registration."
+      "description": "Deprecated client student ID claims, locked from client read/write (server HMAC claims used instead)."
     },
     "/forumPosts/{postId}": {
       "schema": { "$ref": "#/entities/ForumPost" },
@@ -440,11 +506,11 @@
     },
     "/forumComments/{commentId}": {
       "schema": { "$ref": "#/entities/ForumComment" },
-      "description": "Comments linked to published forum posts."
+      "description": "Comments linked to published forum posts (created server-side via /api/forum/comment)."
     },
     "/forumReactions/{reactionId}": {
       "schema": { "$ref": "#/entities/ForumReaction" },
-      "description": "Member likes on published forum posts."
+      "description": "Member likes on published forum posts (server-mediated via /api/forum/reaction)."
     },
     "/bookmarks/{bookmarkId}": {
       "schema": { "$ref": "#/entities/Bookmark" },
@@ -452,11 +518,11 @@
     },
     "/userBlocks/{blockId}": {
       "schema": { "$ref": "#/entities/UserBlock" },
-      "description": "Member block records."
+      "description": "Member block records (server-mediated via /api/social/block)."
     },
     "/follows/{followId}": {
       "schema": { "$ref": "#/entities/Follow" },
-      "description": "Member follow relationships."
+      "description": "Member follow relationships (server-mediated via /api/social/follow)."
     },
     "/news/{newsId}": {
       "schema": { "$ref": "#/entities/NewsItem" },
@@ -488,7 +554,7 @@
     },
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/NotificationItem" },
-      "description": "User notifications."
+      "description": "Server- or administrator-created user notifications."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/ReportItem" },
@@ -509,6 +575,34 @@
     "/accountDeletionRequests/{uid}": {
       "schema": { "$ref": "#/entities/AccountDeletionRequest" },
       "description": "Account deletion requests submitted by members."
+    },
+    "/rateLimits/{limitId}": {
+      "schema": { "$ref": "#/entities/RateLimitState" },
+      "description": "Server-only transactional rate-limit documents shared across instances."
+    },
+    "/mediaUploadUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageCounter" },
+      "description": "Server-only daily image upload quota counters."
+    },
+    "/mediaSignUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageCounter" },
+      "description": "Server-only per-minute signed URL request quota counters."
+    },
+    "/searchUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageCounter" },
+      "description": "Server-only per-minute global search quota counters."
+    },
+    "/aiChatUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageCounter" },
+      "description": "Server-only daily AI assistant quota counters."
+    },
+    "/donationTransparency/{docId}": {
+      "schema": { "$ref": "#/entities/DonationTransparency" },
+      "description": "Publicly readable donation transparency summary document ('summary') managed by STP administrators."
+    },
+    "/donationLedger/{entryId}": {
+      "schema": { "$ref": "#/entities/DonationLedgerEntry" },
+      "description": "Publicly readable immutable donation and server-expense ledger entries recorded by STP administrators."
     }
   }
 }

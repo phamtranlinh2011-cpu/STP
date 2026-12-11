@@ -3,7 +3,7 @@ import type { Content } from "@google/genai";
 import { getGeminiClient } from "@/lib/gemini/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -125,10 +125,15 @@ function vietnamDateKey(): string {
   return part("year") + "-" + part("month") + "-" + part("day");
 }
 
-const memoryQuota = new Map<string, number>();
-
 export async function POST(request: Request) {
   try {
+    if (!hasAdminCredentials) {
+      return NextResponse.json(
+        { message: "Trợ lý AI tạm thời không khả dụng vì máy chủ chưa cấu hình Firebase Admin." },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     const authorization = request.headers.get("authorization") || "";
     const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
     if (!token) return NextResponse.json({ message: "Vui lòng đăng nhập để sử dụng Trợ lý AI." }, { status: 401, headers: { "Cache-Control": "no-store" } });
@@ -156,69 +161,57 @@ export async function POST(request: Request) {
     }
 
     const auth = adminAuth();
-    const decoded = await auth.verifyIdToken(token, hasAdminCredentials);
-    if (decoded.email_verified !== true) {
+    const decoded = await auth.verifyIdToken(token, true);
+    if (decoded.email_verified !== true || decoded.mustChangePassword === true) {
       return NextResponse.json({ message: "Vui lòng xác minh email trước khi sử dụng Trợ lý AI." }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
 
-    const dateKey = vietnamDateKey();
     const ai = getGeminiClient();
     if (!ai) {
       return NextResponse.json({ message: "Trợ lý AI chưa sẵn sàng vì GEMINI_API_KEY chưa được cấu hình trên máy chủ." }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }
 
-    let usage: { allowed: boolean; used: number };
-    if (hasAdminCredentials) {
-      const account = await auth.getUser(decoded.uid);
-      if (account.disabled) {
-        return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
-      }
-      const db = adminDb();
-      const [profile, privateProfile, adminSnap] = await Promise.all([
-        db.collection("users").doc(decoded.uid).get(),
-        db.collection("privateUsers").doc(decoded.uid).get(),
-        db.collection("admins").doc(decoded.uid).get(),
-      ]);
-      const isBootstrappedSuper = decoded.mustChangePassword !== true
-        && isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
-      const isAdmin = (decoded.mustChangePassword !== true && adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role"))))
-        || isBootstrappedSuper;
-      const accountAllowed = isAdmin
-        ? (isBootstrappedSuper ? (!profile.exists || profile.get("status") !== "suspended") : (profile.exists && profile.get("status") === "active"))
-        : (
-          profile.exists && profile.get("status") === "active" &&
-          privateProfile.exists && privateProfile.get("verificationStatus") === "verified" &&
-          Boolean(privateProfile.get("termsAcceptedAt")) && typeof privateProfile.get("studentId") === "string"
-        );
-      if (!accountAllowed) {
-        return NextResponse.json({ message: "Tài khoản chưa hoàn tất xác minh thành viên hoặc đang bị khóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
-      }
-      const quotaRef = db.collection("aiChatUsage").doc(decoded.uid + "_" + dateKey);
-      usage = await db.runTransaction(async transaction => {
-        const snapshot = await transaction.get(quotaRef);
-        const used = Number(snapshot.data()?.count ?? 0);
-        if (!Number.isInteger(used) || used < 0) throw new Error("Invalid AI quota state");
-        if (used >= 3) return { allowed: false, used };
-        const nextUsed = used + 1;
-        transaction.set(quotaRef, {
-          uid: decoded.uid,
-          date: dateKey,
-          count: nextUsed,
-          updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
-        return { allowed: true, used: nextUsed };
-      });
-    } else {
-      const key = `${decoded.uid}_${dateKey}`;
-      const used = memoryQuota.get(key) ?? 0;
-      if (used >= 3) {
-        usage = { allowed: false, used };
-      } else {
-        const nextUsed = used + 1;
-        memoryQuota.set(key, nextUsed);
-        usage = { allowed: true, used: nextUsed };
-      }
+    const account = await auth.getUser(decoded.uid);
+    if (account.disabled) {
+      return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
+
+    const db = adminDb();
+    const [profile, privateProfile, adminSnap] = await Promise.all([
+      db.collection("users").doc(decoded.uid).get(),
+      db.collection("privateUsers").doc(decoded.uid).get(),
+      db.collection("admins").doc(decoded.uid).get(),
+    ]);
+    const isBootstrappedSuper = decoded.mustChangePassword !== true
+      && isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
+    const isAdmin = (decoded.mustChangePassword !== true && adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role"))))
+      || isBootstrappedSuper;
+    const accountAllowed = isAdmin
+      ? (isBootstrappedSuper ? (!profile.exists || profile.get("status") !== "suspended") : (profile.exists && profile.get("status") === "active"))
+      : (
+        profile.exists && profile.get("status") === "active" &&
+        isActivePrivateUserData(privateProfile.data())
+      );
+    if (!accountAllowed) {
+      return NextResponse.json({ message: "Tài khoản chưa hoàn tất xác minh thành viên hoặc đang bị khóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const dateKey = vietnamDateKey();
+    const quotaRef = db.collection("aiChatUsage").doc(decoded.uid + "_" + dateKey);
+    const usage = await db.runTransaction(async transaction => {
+      const snapshot = await transaction.get(quotaRef);
+      const used = Number(snapshot.data()?.count ?? 0);
+      if (!Number.isInteger(used) || used < 0) throw new Error("Invalid AI quota state");
+      if (used >= 3) return { allowed: false, used };
+      const nextUsed = used + 1;
+      transaction.set(quotaRef, {
+        uid: decoded.uid,
+        date: dateKey,
+        count: nextUsed,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      return { allowed: true, used: nextUsed };
+    });
 
     if (!usage.allowed) {
       return NextResponse.json({ message: "Bạn đã sử dụng hết 3 lượt hỏi AI hôm nay. Hãy quay lại vào ngày mai.", usage: { used: usage.used, limit: 3, remaining: 0 } }, { status: 429, headers: { "Cache-Control": "no-store" } });

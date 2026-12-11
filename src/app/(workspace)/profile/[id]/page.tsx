@@ -5,11 +5,10 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
-  addDoc, collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs,
-  limit, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
+  addDoc, collection, doc, getCountFromServer, getDoc, getDocs,
+  limit, orderBy, query, serverTimestamp, where, writeBatch,
   type DocumentData, type Query,
 } from "firebase/firestore";
-import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
 import {
   Award, Ban, CalendarDays, Check, Clipboard, Eye, FileText, Flag, Hash, Heart, ImagePlus,
   Mail, MessageCircle, PencilLine, ShieldCheck, ThumbsUp, UserRound, Users, X,
@@ -20,7 +19,7 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { useApp } from "@/components/providers/app-provider";
-import { db, storage } from "@/lib/firebase/client";
+import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import {
   ClientClaimConflictError,
@@ -39,7 +38,7 @@ import {
 
 type Profile = {
   memberId: string; uid: string; fullName: string; username: string; bio: string; role: string;
-  emailVerified: boolean; avatarUrl: string | null; coverUrl: string | null; avatarPath?: string | null; coverPath?: string | null;
+  emailVerified: boolean; studentVerified?: boolean; avatarUrl: string | null; coverUrl: string | null; avatarPath?: string | null; coverPath?: string | null;
   profileVisibility: "members" | "private"; createdAt: string | null;
 };
 type Stats = { followers: number; following: number; posts: number; comments: number; materials: number; likes: number };
@@ -102,16 +101,7 @@ export default function MemberProfilePage() {
     if (rawStr.startsWith("https://") && !isSignedGcsUrl(rawStr)) {
       return { url: rawStr, path: pathStr || null };
     }
-    if (pathStr && storage) {
-      try {
-        const url = await getDownloadURL(storageRef(storage, pathStr));
-        return { url, path: pathStr };
-      } catch {
-        return { url: rawStr.startsWith("https://") ? rawStr : null, path: pathStr };
-      }
-    }
-    if (rawStr.startsWith("https://")) return { url: rawStr, path: null };
-    return { url: null, path: null };
+    return { url: null, path: pathStr || null };
   }, []);
 
   const toIso = (val: unknown): string | null => {
@@ -227,6 +217,7 @@ export default function MemberProfilePage() {
           bio: String(data.bio || ""),
           role: String(data.role || "member"),
           emailVerified: data.emailVerified === true,
+          studentVerified: data.studentVerified === true,
           avatarUrl: avatarResolved.url,
           coverUrl: coverResolved.url,
           avatarPath: avatarResolved.path,
@@ -299,57 +290,16 @@ export default function MemberProfilePage() {
     setFeedback(null);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      let response: Response | null = null;
-      if (useServerApi) {
-        const token = await user.getIdToken();
-        response = await fetch("/api/social/follow", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ targetUid: profile.uid }),
-          cache: "no-store",
-        });
+      if (!useServerApi) {
+        throw new Error(isEn ? "Follow service requires server Admin configuration." : "Chức năng theo dõi yêu cầu dịch vụ máy chủ hoạt động.");
       }
-      if ((!response || response.status === 503) && db) {
-        const database = db;
-        const { memberId: actorMemberIdResolved, authorName: actorName } = await ensureVerifiedMemberActor(database, user, isEn);
-        const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
-        const blockSnap = await getDoc(doc(database, "userBlocks", `${user.uid}_${profile.uid}`)).catch(() => null);
-        if (blockSnap?.exists()) {
-          setBlockedByMe(true);
-          setFeedback({
-            type: "error",
-            text: isEn ? "Unblock this member before following." : "Bạn đang chặn thành viên này. Hãy bỏ chặn trước khi theo dõi.",
-          });
-          return;
-        }
-        const existingSnap = await getDoc(followRef).catch(() => null);
-        const currentlyFollowing = existingSnap ? existingSnap.exists() : isFollowing;
-        if (currentlyFollowing) {
-          await deleteDoc(followRef);
-          setIsFollowing(false);
-          setStats(current => ({ ...current, followers: Math.max(0, current.followers - 1) }));
-        } else {
-          await setDoc(followRef, { followerUid: user.uid, followingUid: profile.uid, createdAt: serverTimestamp() });
-          setIsFollowing(true);
-          setStats(current => ({ ...current, followers: current.followers + 1 }));
-          const actorMemberId = ownMemberId || actorMemberIdResolved;
-          void addDoc(collection(database, "notifications"), {
-            uid: profile.uid,
-            title: "New follower",
-            body: `${actorName} started following you.`.slice(0, 500),
-            isRead: false,
-            type: "follow",
-            actorUid: user.uid,
-            actorName,
-            targetType: "profile",
-            targetId: actorMemberId || user.uid,
-            href: actorMemberId ? `/profile/${actorMemberId}` : "/notifications",
-            createdAt: serverTimestamp(),
-          }).catch(() => {});
-        }
-        return;
-      }
-      if (!response) throw new Error("Follow failed");
+      const token = await user.getIdToken();
+      const response = await fetch("/api/social/follow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ targetUid: profile.uid }),
+        cache: "no-store",
+      });
       const result = await response.json() as { following?: boolean; message?: string };
       if (!response.ok || typeof result.following !== "boolean") throw new Error(result.message || "Follow failed");
       setIsFollowing(result.following);
@@ -374,36 +324,14 @@ export default function MemberProfilePage() {
     setBlockBusy(true);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      let response: Response | null = null;
-      if (useServerApi) {
-        const token = await user.getIdToken();
-        response = await fetch("/api/social/block", {
-          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }), cache: "no-store",
-        });
+      if (!useServerApi) {
+        throw new Error(isEn ? "Block service requires server Admin configuration." : "Chức năng chặn thành viên yêu cầu dịch vụ máy chủ hoạt động.");
       }
-      if ((!response || response.status === 503) && db) {
-        const database = db;
-        await ensureVerifiedMemberActor(database, user, isEn);
-        const blockRef = doc(database, "userBlocks", `${user.uid}_${profile.uid}`);
-        if (nextBlocked) {
-          const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
-          const followSnap = await getDoc(followRef).catch(() => null);
-          const batch = writeBatch(database);
-          batch.set(blockRef, { blockerUid: user.uid, blockedUid: profile.uid, createdAt: serverTimestamp() });
-          if (followSnap?.exists()) batch.delete(followRef);
-          await batch.commit();
-        } else {
-          await deleteDoc(blockRef);
-        }
-        setBlockedByMe(nextBlocked);
-        setIsFollowing(false);
-        setBlockConfirmOpen(false);
-        await loadProfile();
-        setFeedback({ type: "success", text: nextBlocked ? (isEn ? "Member blocked." : "Đã chặn thành viên.") : (isEn ? "Member unblocked." : "Đã bỏ chặn thành viên.") });
-        return;
-      }
-      if (!response) throw new Error("Block update failed");
+      const token = await user.getIdToken();
+      const response = await fetch("/api/social/block", {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }), cache: "no-store",
+      });
       const result = await response.json() as { blocked?: boolean; message?: string };
       if (!response.ok || typeof result.blocked !== "boolean") throw new Error(result.message || "Block update failed");
       setBlockedByMe(result.blocked);
@@ -428,34 +356,16 @@ export default function MemberProfilePage() {
     setSaving(true); setFeedback(null);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      let response: Response | null = null;
-      if (useServerApi) {
-        const token = await user.getIdToken();
-        response = await fetch("/api/profile/update", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ fullName: cleanName, username: cleanUsername, bio: cleanBio }),
-          cache: "no-store",
-        });
+      if (!useServerApi) {
+        throw new Error(isEn ? "Profile editing requires server Admin configuration." : "Chỉnh sửa hồ sơ yêu cầu dịch vụ máy chủ hoạt động.");
       }
-      if ((!response || response.status === 503) && db) {
-        await ensureVerifiedMemberActor(db, user, isEn);
-        const batch = writeBatch(db);
-        batch.update(doc(db, "users", user.uid), { fullName: cleanName, bio: cleanBio, updatedAt: serverTimestamp() });
-        batch.update(doc(db, "publicProfiles", profile.memberId), { fullName: cleanName, bio: cleanBio, updatedAt: serverTimestamp() });
-        await batch.commit();
-        const usernameChanged = cleanUsername !== profile.username;
-        setProfile(current => current ? { ...current, fullName: cleanName, bio: cleanBio } : current);
-        setEditing(false);
-        setFeedback({
-          type: "success",
-          text: usernameChanged
-            ? (isEn ? "Display name and bio saved. Changing username requires server Admin credentials." : "Đã lưu tên hiển thị và giới thiệu. Đổi username duy nhất cần cấu hình máy chủ Admin.")
-            : (isEn ? "Profile updated." : "Đã cập nhật hồ sơ thành công."),
-        });
-        return;
-      }
-      if (!response) throw new Error("Profile update failed");
+      const token = await user.getIdToken();
+      const response = await fetch("/api/profile/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ fullName: cleanName, username: cleanUsername, bio: cleanBio }),
+        cache: "no-store",
+      });
       const result = await response.json() as { message?: string; fullName?: string; username?: string; bio?: string };
       if (!response.ok) throw new Error(result.message || "Profile update failed");
       setProfile(current => current ? { ...current, fullName: cleanName, username: cleanUsername, bio: cleanBio } : current);
@@ -510,38 +420,13 @@ export default function MemberProfilePage() {
       const previousPath = profile[pathField] || null;
 
       if (!uploadResponse || uploadResponse.status === 503) {
-        let finalUrl = "";
-        let nextPath: string | null = null;
-        if (storage) {
-          try {
-            const ext = optimizedFile.type === "image/png" ? "png" : optimizedFile.type === "image/webp" ? "webp" : "jpg";
-            const folder = kind === "avatar" ? "avatars" : "profile-covers";
-            const clientPath = `${folder}/${user.uid}/${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`;
-            const fileRef = storageRef(storage, clientPath);
-            await uploadBytes(fileRef, optimizedFile, { contentType: optimizedFile.type });
-            const downloadUrl = await getDownloadURL(fileRef);
-            if (downloadUrl.length <= 2048) {
-              finalUrl = downloadUrl;
-              nextPath = clientPath;
-            }
-          } catch {
-            // Cloud Storage may be unprovisioned or denied; fall back to compact inline profile image.
-          }
-        }
-        if (!finalUrl) {
-          finalUrl = await encodeInlineProfileImage(file, kind);
-          nextPath = null;
-        }
-
+        const finalUrl = await encodeInlineProfileImage(file, kind);
         const batch = writeBatch(db);
         batch.update(doc(db, "users", user.uid), { [field]: finalUrl, updatedAt: serverTimestamp() });
         batch.update(doc(db, "publicProfiles", targetMemberId), { [field]: finalUrl, updatedAt: serverTimestamp() });
         await batch.commit();
 
-        if (previousPath && previousPath !== nextPath && !isSafeInlineImageDataUrl(previousPath) && storage) {
-          try { await deleteObject(storageRef(storage, previousPath)); } catch { /* best effort cleanup */ }
-        }
-        setProfile(current => current ? { ...current, [field]: finalUrl, [pathField]: nextPath } : current);
+        setProfile(current => current ? { ...current, [field]: finalUrl, [pathField]: null } : current);
         setFeedback({
           type: "success",
           text: kind === "avatar"
@@ -666,7 +551,7 @@ export default function MemberProfilePage() {
             {profile.avatarUrl ? <Image src={profile.avatarUrl} alt={profile.fullName} width={112} height={112} sizes="112px" loading="eager" decoding="async" unoptimized className="profile-avatar-image"/> : <div className="profile-avatar">{initials(profile.fullName)}</div>}
             {isOwnProfile && <label className="profile-avatar-edit" title={isEn ? "Change avatar" : "Đổi ảnh đại diện"}><ImagePlus size={15} aria-hidden="true"/><input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" aria-label={isEn ? "Upload avatar image" : "Tải ảnh đại diện"} disabled={Boolean(uploading)} onChange={event => void uploadProfileImage("avatar", event)}/></label>}
           </div>
-          <div className="profile-identity"><div className="profile-name-line"><h2>{profile.fullName}</h2><span className="badge badge-blue"><Hash size={11} aria-hidden="true"/>{profile.memberId}</span>{profile.emailVerified && <span className="badge badge-green"><ShieldCheck size={12} aria-hidden="true"/>{isEn ? "Verified" : "Đã xác minh"}</span>}</div><p>@{profile.username}</p><span className="profile-role-label">{profile.role === "admin" || profile.role === "super_admin" ? (isEn ? "Administrator" : "Quản trị viên") : (isEn ? "STP member" : "Thành viên STP")}</span></div>
+          <div className="profile-identity"><div className="profile-name-line"><h2>{profile.fullName}</h2><span className="badge badge-blue"><Hash size={11} aria-hidden="true"/>{profile.memberId}</span>{profile.studentVerified ? <span className="badge badge-green" title={isEn ? "Student ID verified by STP administration" : "Mã sinh viên đã được đối chiếu xác minh"}><ShieldCheck size={12} aria-hidden="true"/>{isEn ? "Verified student" : "Đã xác minh sinh viên"}</span> : profile.emailVerified ? <span className="badge" title={isEn ? "Email verified; student ID is self-declared unless verified by an admin" : "Email đã xác minh; mã sinh viên do thành viên tự khai báo"}><Mail size={12} aria-hidden="true"/>{isEn ? "Email verified" : "Đã xác minh email"}</span> : null}</div><p>@{profile.username}</p><span className="profile-role-label">{profile.role === "admin" || profile.role === "super_admin" ? (isEn ? "Administrator" : "Quản trị viên") : (isEn ? "STP member" : "Thành viên STP")}</span></div>
           <div className="profile-hero-actions">
             {!isOwnProfile && user && profile.uid !== user.uid && <button type="button" className={`btn ${isFollowing ? "btn-outline" : "btn-primary"}`} disabled={followBusy || blockedByMe} title={blockedByMe ? (isEn ? "Unblock this member before following." : "Hãy bỏ chặn trước khi theo dõi.") : undefined} aria-pressed={isFollowing} onClick={() => void toggleFollow()}>{followBusy ? (isEn ? "Updating..." : "Đang cập nhật...") : isFollowing ? (isEn ? "Following" : "Đang theo dõi") : (isEn ? "Follow" : "Theo dõi")}</button>}
             {isOwnProfile && <button type="button" className="btn btn-outline" aria-expanded={editing} onClick={() => { setEditFullName(profile.fullName); setEditBio(profile.bio); setEditUsername(profile.username); setEditing(value => !value); }}><PencilLine size={14} aria-hidden="true"/>{isEn ? "Edit profile" : "Chỉnh sửa hồ sơ"}</button>}

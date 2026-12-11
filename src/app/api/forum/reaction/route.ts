@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
-import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -14,7 +14,8 @@ export async function POST(request: Request) {
   try {
     const decoded = await adminAuth().verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403 });
-    const rate = enforceUserRateLimit(decoded.uid, "forum-reaction", { limit: 30, windowMs: 60_000 });
+    const db = adminDb();
+    const rate = await enforceSharedUserRateLimit(db, decoded.uid, "forum-reaction", { limit: 30, windowMs: 60_000 });
     if (!rate.allowed) {
       return NextResponse.json(
         { message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây." },
@@ -29,13 +30,12 @@ export async function POST(request: Request) {
     const postId = typeof body.postId === "string" ? body.postId.trim() : "";
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(postId)) return NextResponse.json({ message: "Bài viết không hợp lệ." }, { status: 400 });
 
-    const db = adminDb();
     const [actor, privateProfile, adminProfile] = await Promise.all([
       db.collection("users").doc(decoded.uid).get(), db.collection("privateUsers").doc(decoded.uid).get(), db.collection("admins").doc(decoded.uid).get(),
     ]);
     const isAdmin = (adminProfile.exists && ["admin", "super_admin"].includes(String(adminProfile.get("role"))))
       || isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
-    if (!actor.exists || actor.get("status") !== "active" || (!isAdmin && (!privateProfile.exists || privateProfile.get("verificationStatus") !== "verified" || !privateProfile.get("termsAcceptedAt")))) return NextResponse.json({ message: "Hồ sơ thành viên chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
+    if (!actor.exists || actor.get("status") !== "active" || (!isAdmin && !isActivePrivateUserData(privateProfile.data()))) return NextResponse.json({ message: "Hồ sơ thành viên chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
 
     const postRef = db.collection("forumPosts").doc(postId);
     const reactionRef = db.collection("forumReactions").doc(`${postId}_${decoded.uid}`);
