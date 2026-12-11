@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -12,6 +13,13 @@ export async function POST(request: Request) {
   try {
     const decoded = await adminAuth().verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403 });
+    const rate = enforceUserRateLimit(decoded.uid, "forum-comment", { limit: 10, windowMs: 60_000 });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { message: "Bạn gửi bình luận quá nhanh. Vui lòng thử lại sau ít giây." },
+        { status: 429, headers: { ...rateLimitHeaders(rate), "Cache-Control": "no-store" } },
+      );
+    }
     const raw = await request.text();
     if (Buffer.byteLength(raw, "utf8") > 8192) return NextResponse.json({ message: "Dữ liệu quá lớn." }, { status: 413 });
     const body = JSON.parse(raw) as { postId?: unknown; content?: unknown };

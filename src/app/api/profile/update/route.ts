@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference, type DocumentSnapshot } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 import { hashClientUsernameClaim } from "@/lib/firebase/onboarding-helpers.mjs";
+import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -21,6 +22,13 @@ export async function POST(request: Request) {
   try {
     const decoded = await adminAuth().verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) return NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403 });
+    const rate = enforceUserRateLimit(decoded.uid, "profile-update", { limit: 6, windowMs: 5 * 60_000 });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { message: "Bạn cập nhật hồ sơ quá nhiều lần. Vui lòng thử lại sau ít phút." },
+        { status: 429, headers: { ...rateLimitHeaders(rate), "Cache-Control": "no-store" } },
+      );
+    }
     const account = await adminAuth().getUser(decoded.uid);
     if (account.disabled) return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403 });
 

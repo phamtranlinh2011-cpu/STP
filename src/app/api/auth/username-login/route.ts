@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { extractClientIpFromHeaders } from "@/lib/security/rate-limit";
 import appletConfig from "../../../../../firebase-applet-config.json";
 
 export const runtime = "nodejs";
@@ -89,9 +90,7 @@ export async function POST(request: Request) {
     const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY || appletConfig.apiKey;
     if (!apiKey) return NextResponse.json({ message: "Dịch vụ đăng nhập chưa được cấu hình." }, { status: 503 });
 
-    const forwardedFor = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-    const realIp = request.headers.get("x-real-ip")?.trim();
-    const ip = (realIp || forwardedFor || "unknown").slice(0, 128);
+    const ip = extractClientIpFromHeaders(request.headers);
     const db = adminDb();
     const rate = await registerAttempt(db, ip, username);
     if (!rate.allowed) {

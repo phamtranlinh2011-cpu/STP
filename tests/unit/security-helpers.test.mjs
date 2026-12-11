@@ -118,4 +118,62 @@ test("onboarding permission error classification only flags permission-denied er
   assert.equal(isPermissionDeniedError(new Error("Failed to get document because the client is offline.")), false);
 });
 
+test("anti-DDoS rate limiter enforces route tiers, progressive penalties, and bounded memory", async () => {
+  const {
+    classifyApiPolicy,
+    createSlidingRateLimiter,
+    extractClientIpFromHeaders,
+    isAllowedApiMethod,
+  } = await import("../../src/lib/security/rate-limit-core.mjs");
+
+  assert.equal(
+    extractClientIpFromHeaders({ "x-forwarded-for": "203.0.113.10, 10.0.0.1", "user-agent": "Mozilla" }),
+    "203.0.113.10",
+  );
+  assert.equal(
+    extractClientIpFromHeaders({ "cf-connecting-ip": "2001:DB8::1", "x-forwarded-for": "1.2.3.4" }),
+    "2001:db8::1",
+  );
+  assert.match(extractClientIpFromHeaders({ "user-agent": "Bot/1.0" }), /^ua:[0-9a-f]{8}$/);
+
+  assert.equal(isAllowedApiMethod("POST"), true);
+  assert.equal(isAllowedApiMethod("TRACE"), false);
+  assert.equal(classifyApiPolicy("/api/auth/username-login", "POST").bucket, "auth");
+  assert.equal(classifyApiPolicy("/api/chat", "POST").bucket, "ai");
+  assert.equal(classifyApiPolicy("/api/public-stats", "GET").bucket, "public-read");
+
+  const limiter = createSlidingRateLimiter({ maxEntries: 100 });
+  const strictPolicy = {
+    bucket: "test",
+    limit: 2,
+    windowMs: 10_000,
+    penaltyThreshold: 2,
+    penaltyMs: 60_000,
+    maxBodyBytes: 1024,
+  };
+
+  assert.equal(limiter.consume("ip1", strictPolicy, 1000).allowed, true);
+  assert.equal(limiter.consume("ip1", strictPolicy, 2000).allowed, true);
+  const third = limiter.consume("ip1", strictPolicy, 3000);
+  assert.equal(third.allowed, false);
+  assert.equal(third.penalized, false);
+
+  const fourth = limiter.consume("ip1", strictPolicy, 4000);
+  assert.equal(fourth.allowed, false);
+  assert.equal(fourth.penalized, true);
+  assert.ok(fourth.retryAfterSeconds >= 59);
+
+  // Even after original window expires, progressive cooldown keeps abuser blocked.
+  assert.equal(limiter.consume("ip1", strictPolicy, 15_000).allowed, false);
+  // After cooldown ends, access recovers cleanly.
+  assert.equal(limiter.consume("ip1", strictPolicy, 70_000).allowed, true);
+
+  // Bounded capacity prevents memory exhaustion under IP-spray flood.
+  for (let i = 0; i < 150; i += 1) {
+    limiter.consume(`flood-${i}`, strictPolicy, 80_000 + i);
+  }
+  assert.ok(limiter.size() <= 100);
+});
+
+
 

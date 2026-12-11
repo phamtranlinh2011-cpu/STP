@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 import { hashClientStudentIdClaim, hashClientUsernameClaim } from "@/lib/firebase/onboarding-helpers.mjs";
+import { extractClientIpFromHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 const hash = (value: string) => {
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
     const auth = adminAuth();
     const db = adminDb();
     firestore = db;
-    const forwardedIp = request.headers.get("x-vercel-forwarded-for") || request.headers.get("x-real-ip") || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    const forwardedIp = extractClientIpFromHeaders(request.headers);
     const registrationLimitRef = db.collection("authRegistrationAttempts").doc(hash(`registration:${forwardedIp}`));
     const nowMs = Date.now();
     const isLimited = await db.runTransaction(async (tx) => {

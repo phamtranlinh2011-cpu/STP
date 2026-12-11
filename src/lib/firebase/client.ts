@@ -1,4 +1,5 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
+import { initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
@@ -49,6 +50,23 @@ async function testConnection() {
   }
 }
 
+const recaptchaSiteKey = (
+  process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY
+  || appletConfig.recaptchaSiteKey
+  || ""
+).trim();
+
 if (typeof window !== "undefined") {
+  if (firebaseApp && recaptchaSiteKey) {
+    try {
+      initializeAppCheck(firebaseApp, {
+        provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch {
+      // Ignore duplicate App Check initialization in browser re-renders.
+    }
+  }
   void testConnection();
 }
+
