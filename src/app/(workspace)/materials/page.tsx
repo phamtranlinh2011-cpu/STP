@@ -27,7 +27,6 @@ import {
   Plus,
   Search,
   Send,
-  SlidersHorizontal,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -37,6 +36,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
+import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
@@ -44,6 +44,7 @@ import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { getHashTargetPage, includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
+import { sortContentItems, toTimestampMs } from "@/lib/sort-items.mjs";
 
 type MaterialStatus = "pending" | "published" | "rejected" | "archived";
 
@@ -59,10 +60,10 @@ type MaterialItem = {
   reviewNote?: string;
   status: MaterialStatus;
   createdAt?: unknown;
+  updatedAt?: unknown;
 };
 
-const categories = [
-  "Tất cả",
+const submissionCategories = [
   "Giáo trình",
   "Đề thi & Ôn tập",
   "Slide & Ghi chú",
@@ -70,17 +71,7 @@ const categories = [
   "Kỹ năng",
   "Khác",
 ];
-
-const submissionCategories = categories.filter((c) => c !== "Tất cả");
 const formats = ["PDF / Drive", "Slide", "Ghi chú", "Source code", "Video / Tham khảo"];
-
-function toMillis(ts: unknown): number {
-  if (!ts) return 0;
-  if (typeof ts === "object" && ts !== null && "toMillis" in ts && typeof (ts as { toMillis?: unknown }).toMillis === "function") {
-    return (ts as { toMillis: () => number }).toMillis();
-  }
-  return 0;
-}
 
 function localizeMaterialLabel(value: string, isEn: boolean) {
   if (!isEn) return value;
@@ -113,7 +104,7 @@ export default function MaterialsPage() {
   const [myPage, setMyPage] = useState(1);
   const [loadingMine, setLoadingMine] = useState(false);
   const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("Tất cả");
+  const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -163,7 +154,7 @@ export default function MaterialsPage() {
           );
           rows = fallbackSnap.docs
             .map((d) => ({ id: d.id, ...d.data() } as MaterialItem))
-            .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+            .sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
         } else {
           throw indexErr;
         }
@@ -244,7 +235,7 @@ export default function MaterialsPage() {
         );
         const sorted = snap.docs
           .map((d) => ({ id: d.id, ...d.data() } as MaterialItem))
-          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          .sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
         if (active) setMyItems(sorted);
       } catch (err) {
         if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
@@ -376,15 +367,16 @@ export default function MaterialsPage() {
     }
   }
 
-  const filtered = useMemo(
-    () =>
-      items.filter(
-        (x) =>
-          (category === "Tất cả" || x.category === category) &&
-          normalizeSearchText(`${x.title} ${x.summary} ${x.category} ${x.format ?? ""} ${x.authorName}`).includes(normalizeSearchText(search)),
-      ),
-    [items, category, search],
-  );
+  const filtered = useMemo(() => {
+    const needle = normalizeSearchText(search);
+    const matched = items.filter((x) =>
+      normalizeSearchText(`${x.title} ${x.summary} ${x.category} ${x.format ?? ""} ${x.authorName}`).includes(needle),
+    );
+    return sortContentItems(matched, sortBy, {
+      getCreatedAt: (x) => x.createdAt,
+      getInteractionAt: (x, createdMs) => Math.max(toTimestampMs(x.updatedAt), createdMs),
+    });
+  }, [items, search, sortBy]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / MATERIALS_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pagedItems = useMemo(
@@ -412,6 +404,11 @@ export default function MaterialsPage() {
   function handlePageChange(nextPage: number) {
     setPage(nextPage);
     scrollToListAnchor(listTopRef.current);
+  }
+
+  function handleSortChange(nextSort: SortOption) {
+    setSortBy(nextSort);
+    setPage(1);
   }
 
   function handleMyPageChange(nextPage: number) {
@@ -535,34 +532,18 @@ export default function MaterialsPage() {
       {error && !(!loading && items.length === 0) && <div className="alert" role="status">{error}</div>}
       {notice && <div className="alert success" role="status">{notice}</div>}
 
-      <div ref={listTopRef} className="card card-pad pagination-anchor" style={{ marginBottom: 18 }}>
-        <div className="toolbar" role="search">
-          <div className="search-wrap">
-            <Search size={16} aria-hidden="true" />
-            <input
-              className="search-input"
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              placeholder={isEn ? "Search textbooks, outlines, slides or authors..." : "Tìm giáo trình, đề cương, slide, tác giả..."}
-              aria-label={isEn ? "Search learning materials" : "Tìm kiếm tài liệu học tập"}
-            />
-          </div>
-          <SlidersHorizontal size={17} color="var(--muted)" aria-hidden="true" />
+      <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 18 }} role="search">
+        <div className="search-wrap">
+          <Search size={16} aria-hidden="true" />
+          <input
+            className="search-input"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+            placeholder={isEn ? "Search textbooks, outlines, slides or authors..." : "Tìm giáo trình, đề cương, slide, tác giả..."}
+            aria-label={isEn ? "Search learning materials" : "Tìm kiếm tài liệu học tập"}
+          />
         </div>
-        <div className="toolbar" style={{ marginTop: 13 }} role="group" aria-label={isEn ? "Material categories" : "Danh mục tài liệu"}>
-          {categories.map((c) => (
-            <button
-              key={c}
-              type="button"
-              aria-pressed={category === c}
-              onClick={() => { setCategory(c); setPage(1); }}
-              className={`btn ${category === c ? "btn-primary" : "btn-outline"}`}
-              style={{ minHeight: 33, padding: "0 12px" }}
-            >
-              {isEn ? ({"Tất cả":"All","Giáo trình":"Textbooks","Đề thi & Ôn tập":"Exams & Revision","Slide & Ghi chú":"Slides & Notes","Lập trình":"Programming","Kỹ năng":"Skills","Khác":"Other"}[c] || c) : c}
-            </button>
-          ))}
-        </div>
+        <SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn} />
       </div>
 
       {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/> : error && !items.length ? <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={error} retryLabel={isEn ? "Try again" : "Thử lại"} retry={() => void loadPublished()}/> : filtered.length === 0 ? (
@@ -571,7 +552,7 @@ export default function MaterialsPage() {
         </section>
       ) : (
         <>
-          <div className="grid two-col">
+          <div className="grid two-col-equal">
             {pagedItems.map((item) => {
               const safeUrl = safeExternalUrl(item.sourceUrl);
               return (

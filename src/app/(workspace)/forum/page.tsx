@@ -17,12 +17,14 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
+import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { db, storage } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { syncSearchIndex } from "@/lib/search-client";
+import { sortContentItems, toTimestampMs } from "@/lib/sort-items.mjs";
 import { useApp } from "@/components/providers/app-provider";
 import { formatDate } from "@/lib/utils";
 import { optimizeImageFile } from "@/lib/image-optimizer";
@@ -44,14 +46,17 @@ type Comment = { id: string; postId: string; content: string; authorId: string; 
 
 function localizedCategory(category: string, isEn: boolean) {
   if (!isEn) return category;
-  const labels: Record<string, string> = { "Học tập": "Study", "Lập trình & công nghệ": "Programming & technology", "Kinh nghiệm sinh viên": "Student experience", "Hỏi đáp": "Q&A", "Học bổng & cơ hội": "Scholarships & opportunities" };
+  const labels: Record<string, string> = {
+    "Học tập": "Study",
+    "Lập trình & công nghệ": "Programming & technology",
+    "Kinh nghiệm sinh viên": "Student experience",
+    "Hỏi đáp": "Q&A",
+    "Học bổng & cơ hội": "Scholarships & opportunities",
+    "Bóc phốt": "Callout & Expose",
+    Review: "Review",
+    "Khác": "Other",
+  };
   return labels[category] || category;
-}
-
-function toMillis(ts: unknown): number {
-  if (ts && typeof ts === "object" && "toMillis" in ts && typeof (ts as { toMillis?: unknown }).toMillis === "function") return (ts as { toMillis: () => number }).toMillis();
-  if (typeof ts === "string") return Date.parse(ts) || 0;
-  return 0;
 }
 
 const FORUM_PAGE_SIZE = 8;
@@ -70,6 +75,8 @@ export default function ForumPage() {
   const [category, setCategory] = useState("Học tập");
   const [open, setOpen] = useState(false);
   const [queryText, setQueryText] = useState("");
+  const [sortBy, setSortBy] = useState<SortOption>("newest");
+  const [latestCommentAt, setLatestCommentAt] = useState<Record<string, number>>({});
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [comments, setComments] = useState<Record<string, Comment[]>>({});
@@ -83,6 +90,7 @@ export default function ForumPage() {
   const handledPostRef = useRef<string | null>(null);
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
+  const fetchedCommentPostsRef = useRef<Set<string>>(new Set());
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const writeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -144,8 +152,11 @@ export default function ForumPage() {
         rows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Comment));
       } catch {
         const snap = await getDocs(query(collection(db, "forumComments"), where("postId", "==", postId), limit(50)));
-        rows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Comment)).sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
+        rows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Comment)).sort((a, b) => toTimestampMs(a.createdAt) - toTimestampMs(b.createdAt));
       }
+      const latestMs = rows.reduce((max, item) => Math.max(max, toTimestampMs(item.createdAt)), 0);
+      fetchedCommentPostsRef.current.add(postId);
+      setLatestCommentAt((current) => ({ ...current, [postId]: Math.max(current[postId] ?? 0, latestMs) }));
       setComments((current) => ({ ...current, [postId]: rows }));
     } catch { setError(isEnRef.current ? "Unable to load comments." : "Không thể tải bình luận."); }
   }, [comments]);
@@ -234,6 +245,8 @@ export default function ForumPage() {
     setLoading(true);
     setError("");
     lastDocRef.current = null;
+    fetchedCommentPostsRef.current.clear();
+    setLatestCommentAt({});
     setHasMore(false);
     try {
       let rows: Post[] = [];
@@ -246,7 +259,7 @@ export default function ForumPage() {
         const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
         if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
           const snap = await getDocs(query(collection(db, "forumPosts"), where("status", "==", "published"), limit(FORUM_BATCH_SIZE)));
-          rows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Post)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          rows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Post)).sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
         } else throw indexErr;
       }
       const signedRows = await signPostMedia(rows);
@@ -301,6 +314,59 @@ export default function ForumPage() {
     });
     return () => { active = false; };
   }, [loadPosts]);
+
+  useEffect(() => {
+    if (sortBy !== "recent" || !db || !user?.emailVerified || posts.length === 0) return;
+    const database = db;
+    const pendingIds = posts
+      .map((post) => post.id)
+      .filter((id) => !fetchedCommentPostsRef.current.has(id));
+    if (pendingIds.length === 0) return;
+    pendingIds.forEach((id) => fetchedCommentPostsRef.current.add(id));
+
+    let active = true;
+    const fetchLatestForPost = async (postId: string): Promise<[string, number]> => {
+      try {
+        const snap = await getDocs(
+          query(collection(database, "forumComments"), where("postId", "==", postId), orderBy("createdAt", "desc"), limit(1)),
+        );
+        const latest = snap.docs.reduce((max, item) => Math.max(max, toTimestampMs(item.data()?.createdAt)), 0);
+        return [postId, latest];
+      } catch {
+        try {
+          const fallback = await getDocs(
+            query(collection(database, "forumComments"), where("postId", "==", postId), limit(50)),
+          );
+          const latest = fallback.docs.reduce((max, item) => Math.max(max, toTimestampMs(item.data()?.createdAt)), 0);
+          return [postId, latest];
+        } catch {
+          return [postId, 0];
+        }
+      }
+    };
+
+    void (async () => {
+      const updates: Record<string, number> = {};
+      for (let i = 0; i < pendingIds.length; i += 6) {
+        const chunk = pendingIds.slice(i, i + 6);
+        const pairs = await Promise.all(chunk.map((id) => fetchLatestForPost(id)));
+        if (!active) return;
+        for (const [id, ts] of pairs) {
+          updates[id] = ts;
+        }
+      }
+      if (!active || Object.keys(updates).length === 0) return;
+      setLatestCommentAt((current) => {
+        const next = { ...current };
+        for (const [id, ts] of Object.entries(updates)) {
+          next[id] = Math.max(current[id] ?? 0, ts);
+        }
+        return next;
+      });
+    })();
+
+    return () => { active = false; };
+  }, [sortBy, user, posts]);
 
   useEffect(() => {
     let active = true;
@@ -485,6 +551,9 @@ export default function ForumPage() {
             createdAt: serverTimestamp(),
           }).catch(() => {});
         }
+        const nowMs = Date.now();
+        fetchedCommentPostsRef.current.add(postId);
+        setLatestCommentAt((current) => ({ ...current, [postId]: Math.max(current[postId] ?? 0, nowMs) }));
         setComments((current) => ({ ...current, [postId]: [...(current[postId] || []), { id: commentRef.id, postId, authorId: user.uid, authorName, content: clean, createdAt: new Date() }] }));
         setCommentDrafts((current) => ({ ...current, [postId]: "" }));
         setError("");
@@ -492,6 +561,9 @@ export default function ForumPage() {
       }
       const result = await response.json() as Comment & { message?: string };
       if (!response.ok || !result.id) throw new Error(result.message || "Unable to submit comment");
+      const nowMs = Date.now();
+      fetchedCommentPostsRef.current.add(postId);
+      setLatestCommentAt((current) => ({ ...current, [postId]: Math.max(current[postId] ?? 0, nowMs) }));
       setComments((current) => ({ ...current, [postId]: [...(current[postId] || []), { id: result.id, postId, authorId: user.uid, authorName: result.authorName, content: clean, createdAt: new Date() }] }));
       setCommentDrafts((current) => ({ ...current, [postId]: "" }));
       setError("");
@@ -613,7 +685,29 @@ export default function ForumPage() {
     } catch { setError(isEn ? "Unable to delete this post." : "Không thể xóa bài viết."); }
   }
 
-  const filtered = useMemo(() => posts.filter((post) => `${post.title} ${post.content} ${post.category} ${post.authorName}`.toLocaleLowerCase().includes(queryText.toLocaleLowerCase())), [posts, queryText]);
+  const filtered = useMemo(() => {
+    const matched = posts.filter((post) =>
+      `${post.title} ${post.content} ${post.category} ${post.authorName}`
+        .toLocaleLowerCase()
+        .includes(queryText.toLocaleLowerCase()),
+    );
+    return sortContentItems(matched, sortBy, {
+      getCreatedAt: (post) => post.createdAt,
+      getInteractionAt: (post, createdMs) => {
+        const loadedCommentMs = (comments[post.id] || []).reduce(
+          (max, item) => Math.max(max, toTimestampMs(item.createdAt)),
+          0,
+        );
+        return Math.max(
+          latestCommentAt[post.id] ?? 0,
+          loadedCommentMs,
+          toTimestampMs(post.updatedAt),
+          createdMs,
+        );
+      },
+      getSecondaryScore: (post) => likeCounts[post.id] ?? Number(post.reactionCount) ?? 0,
+    });
+  }, [posts, queryText, sortBy, latestCommentAt, comments, likeCounts]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / FORUM_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pagedPosts = useMemo(
@@ -626,10 +720,15 @@ export default function ForumPage() {
     scrollToListAnchor(listTopRef.current);
   }
 
+  function handleSortChange(nextSort: SortOption) {
+    setSortBy(nextSort);
+    setPage(1);
+  }
+
   return <>
     <PageHeading eyebrow="COMMUNITY DISCUSSION" title="Forum" description={isEn ? "A space for STP members to discuss, ask questions and share knowledge." : "Không gian trao đổi, hỏi đáp và chia sẻ kiến thức dành cho thành viên STP."} action={<button ref={writeBtnRef} type="button" className="btn btn-primary" onClick={() => { setError(""); setOpen(true); }}><Plus size={15} aria-hidden="true"/>{isEn ? "Write a post" : "Viết bài"}</button>} />
     {error && !(!loading && posts.length === 0) && <div className="alert" role="status">{error}</div>}
-    <div ref={listTopRef} className="toolbar pagination-anchor" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => { setQueryText(event.target.value); setPage(1); }} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><span className="badge">{filtered.length}{hasMore ? "+" : ""} {isEn ? "posts" : "bài viết"}</span></div>
+    <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => { setQueryText(event.target.value); setPage(1); }} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
     <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : error && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={error} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : pagedPosts.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
       {user?.uid === post.authorId && <div className="forum-post-actions"><button type="button" className="forum-icon-action" aria-label={isEn ? "Edit post" : "Sửa bài viết"} title={isEn ? "Edit" : "Sửa"} onClick={() => void editPost(post)}><PencilLine size={16} aria-hidden="true"/></button><button type="button" className="forum-icon-action is-danger" aria-label={isEn ? "Delete post" : "Xóa bài viết"} title={isEn ? "Delete" : "Xóa"} onClick={() => void deletePost(post)}><Trash2 size={16} aria-hidden="true"/></button></div>}
       <div className="item-meta forum-post-meta"><span className="badge badge-blue">{localizedCategory(post.category, isEn)}</span><span aria-hidden="true">·</span><span>{post.authorName}</span><span aria-hidden="true">·</span><span>{formatDate(post.createdAt)}</span>{Boolean(post.updatedAt) && <span className="forum-edited">· {isEn ? "Edited" : "Đã chỉnh sửa"}</span>}</div>
@@ -664,7 +763,7 @@ export default function ForumPage() {
         <div className="forum-composer-head"><div><span className="eyebrow">STP COMMUNITY</span><h2 id="forum-composer-title">{isEn ? "Create a new post" : "Tạo bài viết mới"}</h2><p>{isEn ? "Share something useful with the community." : "Chia sẻ kiến thức và kinh nghiệm với cộng đồng."}</p></div><button type="button" className="forum-modal-close" onClick={resetComposer} disabled={publishing} aria-label={isEn ? "Close" : "Đóng"}><X size={19} aria-hidden="true"/></button></div>
         <form onSubmit={(event) => void submitPost(event)} className="forum-composer-form">
           <div className="field"><label htmlFor="forum-title">{isEn ? "Title" : "Tiêu đề"}</label><input ref={titleInputRef} id="forum-title" value={title} maxLength={120} minLength={6} onChange={(event) => setTitle(event.target.value)} placeholder={isEn ? "What would you like to share?" : "Bạn muốn chia sẻ điều gì?"} required/></div>
-          <div className="field"><label htmlFor="forum-category">{isEn ? "Category" : "Danh mục"}</label><select id="forum-category" value={category} onChange={(event) => setCategory(event.target.value)}><option value="Học tập">{isEn ? "Study" : "Học tập"}</option><option value="Lập trình & công nghệ">{isEn ? "Programming & technology" : "Lập trình & công nghệ"}</option><option value="Kinh nghiệm sinh viên">{isEn ? "Student experience" : "Kinh nghiệm sinh viên"}</option><option value="Hỏi đáp">{isEn ? "Q&A" : "Hỏi đáp"}</option><option value="Học bổng & cơ hội">{isEn ? "Scholarships & opportunities" : "Học bổng & cơ hội"}</option></select></div>
+          <div className="field"><label htmlFor="forum-category">{isEn ? "Category" : "Danh mục"}</label><select id="forum-category" value={category} onChange={(event) => setCategory(event.target.value)}><option value="Học tập">{isEn ? "Study" : "Học tập"}</option><option value="Lập trình & công nghệ">{isEn ? "Programming & technology" : "Lập trình & công nghệ"}</option><option value="Kinh nghiệm sinh viên">{isEn ? "Student experience" : "Kinh nghiệm sinh viên"}</option><option value="Hỏi đáp">{isEn ? "Q&A" : "Hỏi đáp"}</option><option value="Học bổng & cơ hội">{isEn ? "Scholarships & opportunities" : "Học bổng & cơ hội"}</option><option value="Bóc phốt">{isEn ? "Callout & Expose" : "Bóc phốt"}</option><option value="Review">Review</option><option value="Khác">{isEn ? "Other" : "Khác"}</option></select></div>
           <div className="field"><label htmlFor="forum-content">{isEn ? "Content" : "Nội dung"}</label><textarea id="forum-content" rows={6} maxLength={6000} minLength={15} value={content} onChange={(event) => setContent(event.target.value)} placeholder={isEn ? "Write clearly and respectfully..." : "Viết nội dung rõ ràng, tôn trọng cộng đồng STP..."} required/></div>
           <div className="forum-attachment-picker"><label className="btn btn-outline forum-attach-btn"><ImagePlus size={16} aria-hidden="true"/>{isEn ? "Attach image" : "Đính kèm ảnh"}<input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" onChange={onChooseImage}/></label><span>{isEn ? "JPG, PNG or WebP · up to 4 MB" : "JPG, PNG hoặc WebP · tối đa 4 MB"}</span></div>
           {imagePreview && <div className="forum-image-preview"><Image src={imagePreview} alt={isEn ? "Selected attachment preview" : "Xem trước ảnh đính kèm"} width={600} height={400} sizes="(max-width: 760px) 100vw, 560px" unoptimized/><button type="button" className="forum-preview-remove" onClick={() => { clearPreviewUrl(); setImageFile(null); }} aria-label={isEn ? "Remove image" : "Bỏ ảnh"}><X size={15} aria-hidden="true"/></button></div>}

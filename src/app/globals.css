@@ -426,3 +426,31 @@ html[data-reduced-motion="true"] .auth-locale-row .lang-button:hover{transform:n
   .pagination-load-more{min-height:33px;padding:0 11px;font-size:11px}
 }
 
+/* Search + Sort Dropdown */
+.search-sort-row{flex-wrap:nowrap;align-items:center}
+.search-sort-row .search-wrap{flex:1 1 auto;min-width:0}
+.sort-dropdown{position:relative;flex:none}
+.sort-dropdown-trigger{width:42px;height:42px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--muted);display:grid;place-items:center;padding:0;transition:transform .2s ease,color .2s ease,border-color .2s ease,background .2s ease,box-shadow .2s ease}
+.sort-dropdown-trigger:hover{color:var(--blue);border-color:rgba(21,72,157,.35);background:var(--surface-2);transform:translateY(-1px)}
+.sort-dropdown-trigger.is-active{color:var(--blue);border-color:rgba(21,72,157,.38);background:rgba(21,72,157,.08)}
+.sort-dropdown-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:45;min-width:184px;padding:6px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:0 18px 42px rgba(14,34,68,.18);display:grid;gap:3px}
+html[data-theme="dark"] .sort-dropdown-menu{box-shadow:0 20px 46px rgba(0,0,0,.46)}
+.sort-dropdown-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:9px 11px;border:0;border-radius:10px;background:transparent;color:var(--ink);font-size:12px;font-weight:600;text-align:left;transition:background .16s ease,color .16s ease}
+.sort-dropdown-item:hover{background:var(--surface-2);color:var(--blue)}
+.sort-dropdown-item.is-selected{background:rgba(21,72,157,.1);color:var(--blue);font-weight:700}
+html[data-theme="dark"] .sort-dropdown-item.is-selected{color:#8ab8ff;background:rgba(56,126,222,.18)}
+@media(max-width:480px){
+  .search-sort-row{align-items:center;flex-wrap:nowrap}
+  .search-sort-row .search-wrap{width:auto;min-width:0}
+  .sort-dropdown-trigger{width:40px;height:40px}
+}
+@media(prefers-reduced-motion:reduce){.sort-dropdown-trigger{transition:none!important;transform:none!important}}
+html[data-reduced-motion="true"] .sort-dropdown-trigger{transition:none!important;transform:none!important}
+
+/* Equal-width 2-column & aligned card grids */
+.two-col-equal{grid-template-columns:repeat(2,minmax(0,1fr))}
+.two-col-equal>.item-card,.three-col>.item-card,.bookmarks-grid>.item-card{display:flex;flex-direction:column;min-width:0}
+.two-col-equal>.item-card h3,.three-col>.item-card h3,.two-col-equal>.item-card p,.three-col>.item-card p{overflow-wrap:anywhere}
+.two-col-equal>.item-card>p,.three-col>.item-card>p{flex:1}
+@media(max-width:960px){.two-col-equal{grid-template-columns:1fr}}
+@media(max-width:480px){.two-col-equal{grid-template-columns:minmax(0,1fr)!important}}

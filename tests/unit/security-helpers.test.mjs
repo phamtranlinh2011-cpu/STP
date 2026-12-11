@@ -175,5 +175,32 @@ test("anti-DDoS rate limiter enforces route tiers, progressive penalties, and bo
   assert.ok(limiter.size() <= 100);
 });
 
+test("content sort helper orders by newest, oldest, and recent comment/interaction timestamps", async () => {
+  const { sortContentItems, toTimestampMs } = await import("../../src/lib/sort-items.mjs");
 
+  assert.equal(toTimestampMs({ seconds: 100, nanoseconds: 500_000_000 }), 100_500);
+  assert.equal(toTimestampMs({ toMillis: () => 42_000 }), 42_000);
+  assert.equal(toTimestampMs("invalid-date"), 0);
 
+  const posts = [
+    { id: "old-active", createdAt: 1000, lastCommentAt: 9000 },
+    { id: "mid", createdAt: 3000, lastCommentAt: 0 },
+    { id: "new-quiet", createdAt: 5000, lastCommentAt: 0 },
+  ];
+
+  assert.deepEqual(
+    sortContentItems(posts, "newest", { getCreatedAt: (p) => p.createdAt }).map((p) => p.id),
+    ["new-quiet", "mid", "old-active"],
+  );
+  assert.deepEqual(
+    sortContentItems(posts, "oldest", { getCreatedAt: (p) => p.createdAt }).map((p) => p.id),
+    ["old-active", "mid", "new-quiet"],
+  );
+  assert.deepEqual(
+    sortContentItems(posts, "recent", {
+      getCreatedAt: (p) => p.createdAt,
+      getInteractionAt: (p, createdMs) => Math.max(p.lastCommentAt, createdMs),
+    }).map((p) => p.id),
+    ["old-active", "new-quiet", "mid"],
+  );
+});

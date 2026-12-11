@@ -3,33 +3,25 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collection, getDocs, limit, orderBy, query, startAfter, where, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
-import { ArrowUpRight, CalendarClock, Search, SlidersHorizontal, Wrench } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Search, Wrench } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
+import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
+import { sortContentItems, toTimestampMs } from "@/lib/sort-items.mjs";
 import { getHashTargetPage, includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
 
-type ToolItem = { id: string; title: string; summary: string; category: string; pricing?: string; sourceUrl?: string; verified?: boolean; status?: string; createdAt?: unknown };
-const categories = [
-  { value: "all", stored: "Tất cả", vi: "Tất cả", en: "All" }, { value: "study", stored: "Học tập", vi: "Học tập", en: "Study" },
-  { value: "coding", stored: "Lập trình", vi: "Lập trình", en: "Coding" }, { value: "ai", stored: "AI & Tự động hóa", vi: "AI & Tự động hóa", en: "AI & Automation" },
-  { value: "design", stored: "Thiết kế", vi: "Thiết kế", en: "Design" }, { value: "utility", stored: "Tiện ích", vi: "Tiện ích", en: "Utilities" },
-];
+type ToolItem = { id: string; title: string; summary: string; category: string; pricing?: string; sourceUrl?: string; verified?: boolean; status?: string; createdAt?: unknown; updatedAt?: unknown };
 const TOOLS_PAGE_SIZE = 8;
 const TOOLS_BATCH_SIZE = 40;
-
-function toMillis(value: unknown): number {
-  if (!value || typeof value !== "object" || !("toMillis" in value) || typeof (value as { toMillis?: unknown }).toMillis !== "function") return 0;
-  return (value as { toMillis: () => number }).toMillis();
-}
 
 export default function ToolsPage() {
   const { userRole, locale } = useApp();
@@ -42,7 +34,7 @@ export default function ToolsPage() {
   const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("all");
+  const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [error, setError] = useState("");
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
@@ -67,7 +59,7 @@ export default function ToolsPage() {
         const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
         if (code !== "failed-precondition" && !(indexErr instanceof Error && /index/i.test(indexErr.message))) throw indexErr;
         const fallback = await getDocs(query(collection(db, "tools"), where("status", "==", "published"), limit(TOOLS_BATCH_SIZE)));
-        rows = fallback.docs.map(document => ({ id: document.id, ...document.data() } as ToolItem)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        rows = fallback.docs.map(document => ({ id: document.id, ...document.data() } as ToolItem)).sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
       }
       try { rows = await includeSearchTarget(db, "tools", rows); } catch { /* Keep the feed usable if a selected search result is unavailable. */ }
       setItems(rows);
@@ -107,8 +99,12 @@ export default function ToolsPage() {
 
   const filtered = useMemo(() => {
     const needle = normalizeSearchText(search);
-    return items.filter(item => (category === "all" || item.category === categories.find(option => option.value === category)?.stored) && normalizeSearchText(`${item.title} ${item.summary} ${item.category} ${item.pricing ?? ""}`).includes(needle));
-  }, [items, category, search]);
+    const matched = items.filter(item => normalizeSearchText(`${item.title} ${item.summary} ${item.category} ${item.pricing ?? ""}`).includes(needle));
+    return sortContentItems(matched, sortBy, {
+      getCreatedAt: item => item.createdAt,
+      getInteractionAt: (item, createdMs) => Math.max(toTimestampMs(item.updatedAt), createdMs),
+    });
+  }, [items, search, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / TOOLS_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -133,12 +129,17 @@ export default function ToolsPage() {
     scrollToListAnchor(listTopRef.current);
   }
 
+  function handleSortChange(nextSort: SortOption) {
+    setSortBy(nextSort);
+    setPage(1);
+  }
+
   return <>
     <PageHeading eyebrow="STUDENT TOOLKIT" title={isEn ? "Student tools" : "Tool hỗ trợ sinh viên"} description={isEn ? "A curated collection of study, coding, design, AI and productivity tools for students." : "Tổng hợp công cụ học tập, lập trình, thiết kế, AI và tiện ích hữu ích đã được chọn lọc cho sinh viên."} action={isAdmin ? <Link href="/admin?tab=tools" className="btn btn-primary">{isEn ? "Manage tools" : "Quản lý Tool"}</Link> : undefined}/>
-    <div ref={listTopRef} className="card card-pad pagination-anchor" style={{marginBottom:18}}><div className="toolbar" role="search"><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={isEn ? "Search study, coding or AI tools..." : "Tìm công cụ học tập, lập trình, AI..."} aria-label={isEn ? "Search tools" : "Tìm công cụ"}/></div><SlidersHorizontal size={17} color="var(--muted)" aria-hidden="true"/></div><div className="toolbar" style={{marginTop:13}} aria-label={isEn ? "Tool categories" : "Danh mục công cụ"}>{categories.map(item => <button key={item.value} type="button" aria-pressed={category === item.value} onClick={() => { setCategory(item.value); setPage(1); }} className={`btn ${category === item.value ? "btn-primary" : "btn-outline"}`} style={{minHeight:33,padding:"0 12px"}}>{isEn ? item.en : item.vi}</button>)}</div></div>
+    <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{marginBottom:18}} role="search"><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={isEn ? "Search study, coding or AI tools..." : "Tìm công cụ học tập, lập trình, AI..."} aria-label={isEn ? "Search tools" : "Tìm công cụ"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
     {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading tools" : "Đang tải công cụ"}/> : error && items.length === 0 ? <ErrorState title={isEn ? "Tools could not be loaded" : "Không thể tải công cụ"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={Wrench} title={isEn ? "No matching tools" : "Chưa có tool phù hợp"} description={isEn ? "Verified study and productivity tools published by STP will appear here." : "Ban quản trị STP sẽ cập nhật các công cụ học tập và tiện ích đã kiểm tra nguồn tại đây."}/></section> : <>
       {error && <div className="alert" role="status">{error}</div>}
-      <div className="grid two-col">{pagedItems.map(item => { const safeUrl = safeExternalUrl(item.sourceUrl); return <article className="card item-card" key={item.id} id={item.id}><div className="item-meta"><span className="badge badge-blue">{item.category}</span>{item.verified && <span className="badge badge-green">{isEn ? "Source verified" : "Đã xác minh nguồn"}</span>}</div><h3>{item.title}</h3><p>{item.summary}</p><div className="item-footer"><span>{item.pricing || (isEn ? "View details" : "Xem chi tiết")}</span><span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatDate(item.createdAt)}</span></div><div className="toolbar" style={{marginTop:14}}><BookmarkButton itemId={item.id} itemType="tool" title={item.title} path="/tools" category={item.category}/>{safeUrl && <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link" style={{display:"inline-block",marginTop:14}}>{isEn ? "Open tool" : "Truy cập công cụ"} <ArrowUpRight size={13} style={{verticalAlign:"middle"}}/></a>}</div></article>; })}</div>
+      <div className="grid two-col-equal">{pagedItems.map(item => { const safeUrl = safeExternalUrl(item.sourceUrl); return <article className="card item-card" key={item.id} id={item.id}><div className="item-meta"><span className="badge badge-blue">{item.category}</span>{item.verified && <span className="badge badge-green">{isEn ? "Source verified" : "Đã xác minh nguồn"}</span>}</div><h3>{item.title}</h3><p>{item.summary}</p><div className="item-footer"><span>{item.pricing || (isEn ? "View details" : "Xem chi tiết")}</span><span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatDate(item.createdAt)}</span></div><div className="toolbar" style={{marginTop:14}}><BookmarkButton itemId={item.id} itemType="tool" title={item.title} path="/tools" category={item.category}/>{safeUrl && <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">{isEn ? "Open tool" : "Truy cập công cụ"} <ArrowUpRight size={13} style={{verticalAlign:"middle"}}/></a>}</div></article>; })}</div>
       <Pagination
         currentPage={currentPage}
         totalPages={totalPages}
