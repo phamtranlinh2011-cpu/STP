@@ -15,7 +15,7 @@ import {
 import { ArrowLeft, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { auth, db, googleProvider } from "@/lib/firebase/client";
 import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
-import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
+import { getServerCapabilities, isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { doc, getDoc } from "firebase/firestore";
 import { Brand } from "@/components/brand";
 import { useApp } from "@/components/providers/app-provider";
@@ -34,9 +34,9 @@ export default function LoginPage() {
 
   useEffect(() => {
     let active = true;
-    void isFirebaseAdminAvailable()
-      .then((available) => {
-        if (active) setUsernameLoginAvailable(available);
+    void getServerCapabilities()
+      .then((caps) => {
+        if (active) setUsernameLoginAvailable(caps.serverAuthReady);
       })
       .catch(() => {
         if (active) setUsernameLoginAvailable(false);
@@ -98,6 +98,12 @@ export default function LoginPage() {
             cache: "no-store",
           });
           syncStatus = syncResponse.status;
+          if (!syncResponse.ok && syncStatus !== 503) {
+            const syncBody = (await syncResponse.json().catch(() => null)) as { message?: string } | null;
+            if (syncBody?.message) {
+              throw new Error(syncBody.message);
+            }
+          }
         }
         if (syncStatus === 503) {
           await ensureClientMemberOnboarding(db, credential.user);
@@ -148,6 +154,7 @@ export default function LoginPage() {
       const isNewGoogleAccount = getAdditionalUserInfo(credential)?.isNewUser === true;
       const useServerApi = await isFirebaseAdminAvailable();
       let syncStatus = 503;
+      let syncErrorMessage = "";
       if (useServerApi) {
         const idToken = await credential.user.getIdToken();
         const syncResponse = await fetch("/api/account/sync", {
@@ -156,6 +163,12 @@ export default function LoginPage() {
           cache: "no-store",
         });
         syncStatus = syncResponse.status;
+        if (!syncResponse.ok && syncStatus !== 503) {
+          const syncBody = (await syncResponse.json().catch(() => null)) as { message?: string } | null;
+          if (syncBody?.message) {
+            syncErrorMessage = syncBody.message;
+          }
+        }
       }
       let hasActiveProfile = false;
       let isSuspended = false;
@@ -180,14 +193,14 @@ export default function LoginPage() {
         }
       }
       if (!hasActiveProfile) {
-        if (isNewGoogleAccount && !isSuspended && syncStatus !== 503) {
+        if (isNewGoogleAccount && !isSuspended) {
           try { await deleteUser(credential.user); } catch { await signOut(auth); }
         } else {
           await signOut(auth);
         }
         setError(isSuspended
           ? tr("Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.", "Your STP account is suspended. Contact an administrator.")
-          : onboardingErrorMessage || tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
+          : syncErrorMessage || onboardingErrorMessage || tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
         return;
       }
       const tokenResult = await credential.user.getIdTokenResult(syncStatus !== 503);

@@ -53,6 +53,28 @@ export function formatMemberId(counter) {
   return String(Math.max(1, Math.floor(Number(counter) || 1))).padStart(6, "0");
 }
 
+export function deriveCandidateMemberIds(uid, attemptCount = 8) {
+  const source = String(uid || "stp-member");
+  let hash = 2166136261;
+  for (let i = 0; i < source.length; i += 1) {
+    hash ^= source.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const candidates = [];
+  const seen = new Set();
+  const count = Math.max(1, Math.min(20, Math.floor(Number(attemptCount) || 8)));
+  for (let step = 0; step < count; step += 1) {
+    const mixed = Math.imul((hash >>> 0) + step * 2654435761, 2246822519) >>> 0;
+    const numeric = 100_000 + (mixed % 900_000);
+    const formatted = String(numeric).padStart(6, "0");
+    if (!seen.has(formatted)) {
+      seen.add(formatted);
+      candidates.push(formatted);
+    }
+  }
+  return candidates;
+}
+
 export function isFallbackStudentId(studentId) {
   return /^EXT-/i.test(String(studentId || "").trim());
 }

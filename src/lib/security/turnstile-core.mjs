@@ -25,6 +25,7 @@ export function getAllowedTurnstileHostnames(env = {}) {
 
   const candidateValues = [
     env.NEXT_PUBLIC_APP_URL,
+    env.APP_URL,
     env.VERCEL_PROJECT_PRODUCTION_URL,
     env.VERCEL_URL,
     ...String(env.TURNSTILE_ALLOWED_HOSTNAMES || "")

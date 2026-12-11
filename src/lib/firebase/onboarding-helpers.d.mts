@@ -40,6 +40,7 @@ export declare function resolveAdminRole(params: {
 }): "admin" | "super_admin" | null;
 
 export declare function formatMemberId(counter: number): string;
+export declare function deriveCandidateMemberIds(uid: string, attemptCount?: number): string[];
 export declare function isFallbackStudentId(studentId?: string | null): boolean;
 export declare function isCommunityVerifiedStatus(status: unknown): boolean;
 export declare function isOfficialStudentVerifiedStatus(status: unknown): boolean;

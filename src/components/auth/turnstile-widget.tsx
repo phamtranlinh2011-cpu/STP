@@ -54,17 +54,23 @@ function loadTurnstileScript(): Promise<TurnstileApi> {
 
     if (existing) {
       if (checkReady()) return;
-      existing.addEventListener("load", () => {
-        if (!checkReady()) {
+      if (existing.dataset.stpTurnstileFailed === "true") {
+        existing.remove();
+      } else {
+        existing.addEventListener("load", () => {
+          if (!checkReady()) {
+            existing.dataset.stpTurnstileFailed = "true";
+            turnstileScriptPromise = null;
+            reject(new Error("Turnstile API unavailable after script load."));
+          }
+        }, { once: true });
+        existing.addEventListener("error", () => {
+          existing.dataset.stpTurnstileFailed = "true";
           turnstileScriptPromise = null;
-          reject(new Error("Turnstile API unavailable after script load."));
-        }
-      });
-      existing.addEventListener("error", () => {
-        turnstileScriptPromise = null;
-        reject(new Error("Failed to load Cloudflare Turnstile."));
-      });
-      return;
+          reject(new Error("Failed to load Cloudflare Turnstile."));
+        }, { once: true });
+        return;
+      }
     }
 
     const script = document.createElement("script");
@@ -74,11 +80,14 @@ function loadTurnstileScript(): Promise<TurnstileApi> {
     script.dataset.stpTurnstile = "true";
     script.onload = () => {
       if (!checkReady()) {
+        script.dataset.stpTurnstileFailed = "true";
         turnstileScriptPromise = null;
         reject(new Error("Turnstile API unavailable after script load."));
       }
     };
     script.onerror = () => {
+      script.dataset.stpTurnstileFailed = "true";
+      script.remove();
       turnstileScriptPromise = null;
       reject(new Error("Failed to load Cloudflare Turnstile."));
     };

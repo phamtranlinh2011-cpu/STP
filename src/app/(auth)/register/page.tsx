@@ -57,16 +57,22 @@ export default function RegisterPage() {
   const [agree, setAgree] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [serverTurnstileSiteKey, setServerTurnstileSiteKey] = useState("");
   const [turnstileRequired, setTurnstileRequired] = useState(Boolean(TURNSTILE_SITE_KEY));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
 
+  const activeTurnstileSiteKey = TURNSTILE_SITE_KEY || serverTurnstileSiteKey;
+
   useEffect(() => {
     let active = true;
     void getServerCapabilities().then((caps) => {
       if (!active) return;
-      setTurnstileRequired(Boolean(TURNSTILE_SITE_KEY) || caps.turnstileRequired);
+      if (caps.turnstileSiteKey) {
+        setServerTurnstileSiteKey(caps.turnstileSiteKey);
+      }
+      setTurnstileRequired(Boolean(TURNSTILE_SITE_KEY || caps.turnstileSiteKey) || caps.turnstileRequired);
     });
     return () => {
       active = false;
@@ -88,15 +94,6 @@ export default function RegisterPage() {
       setError(tr("Vui lòng đồng ý với quy định và chính sách STP.", "Please accept the STP terms and privacy policy." ));
       return;
     }
-    const mustPassTurnstile = Boolean(TURNSTILE_SITE_KEY) || turnstileRequired;
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
-      setError(tr("Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile.", "Please complete the Cloudflare Turnstile security check."));
-      return;
-    }
-    if (!TURNSTILE_SITE_KEY && turnstileRequired) {
-      setError(tr("Hệ thống đang yêu cầu xác minh Turnstile nhưng chưa cấu hình Site Key.", "Cloudflare Turnstile is required but NEXT_PUBLIC_TURNSTILE_SITE_KEY is not configured."));
-      return;
-    }
 
     setBusy(true);
     let attemptedTurnstileRequest = false;
@@ -112,11 +109,24 @@ export default function RegisterPage() {
       if (password.length < 10) throw new Error(tr("Mật khẩu cần tối thiểu 10 ký tự.", "Password must be at least 10 characters."));
 
       const caps = await getServerCapabilities();
-      const useServerApi = caps.firebaseAdmin;
-      const effectiveTurnstileRequired = mustPassTurnstile || caps.turnstileRequired;
+      const resolvedSiteKey = TURNSTILE_SITE_KEY || caps.turnstileSiteKey || serverTurnstileSiteKey;
+      if (caps.turnstileSiteKey && !serverTurnstileSiteKey) {
+        setServerTurnstileSiteKey(caps.turnstileSiteKey);
+      }
+      const effectiveTurnstileRequired = Boolean(resolvedSiteKey) || turnstileRequired || caps.turnstileRequired;
+      setTurnstileRequired(effectiveTurnstileRequired);
+
+      if (resolvedSiteKey && !turnstileToken) {
+        throw new Error(tr("Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile.", "Please complete the Cloudflare Turnstile security check."));
+      }
+      if (!resolvedSiteKey && effectiveTurnstileRequired) {
+        throw new Error(tr("Hệ thống đang yêu cầu xác minh Turnstile nhưng chưa cấu hình Site Key.", "Cloudflare Turnstile is required but NEXT_PUBLIC_TURNSTILE_SITE_KEY is not configured."));
+      }
+
+      const useServerApi = caps.serverAuthReady;
       let response: Response | null = null;
       if (useServerApi || effectiveTurnstileRequired) {
-        attemptedTurnstileRequest = Boolean(TURNSTILE_SITE_KEY);
+        attemptedTurnstileRequest = Boolean(resolvedSiteKey);
         response = await fetch("/api/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -137,16 +147,19 @@ export default function RegisterPage() {
           throw new Error(tr("Dịch vụ đăng ký máy chủ hiện chưa sẵn sàng. Vui lòng thử lại sau.", "Server registration service is currently unavailable. Please try again later."));
         }
         const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        if (db) {
-          await savePendingRegistrationDraft(db, credential.user.uid, {
-            fullName: cleanFullName,
-            username: cleanUsername,
-            studentId: cleanStudentId,
-          });
+        try {
+          if (db) {
+            await savePendingRegistrationDraft(db, credential.user.uid, {
+              fullName: cleanFullName,
+              username: cleanUsername,
+              studentId: cleanStudentId,
+            });
+          }
+          await updateProfile(credential.user, { displayName: cleanFullName });
+          await sendEmailVerification(credential.user);
+        } finally {
+          await signOut(auth).catch(() => undefined);
         }
-        await updateProfile(credential.user, { displayName: cleanFullName });
-        await sendEmailVerification(credential.user);
-        await signOut(auth);
         setDone(true);
         return;
       }
@@ -159,8 +172,11 @@ export default function RegisterPage() {
 
       if (typeof data.customToken === "string" && data.customToken.length > 0) {
         const credential = await signInWithCustomToken(auth, data.customToken);
-        await sendEmailVerification(credential.user);
-        await signOut(auth);
+        try {
+          await sendEmailVerification(credential.user);
+        } finally {
+          await signOut(auth).catch(() => undefined);
+        }
         setDone(true);
         return;
       }
@@ -266,9 +282,9 @@ export default function RegisterPage() {
                 <span>{tr("Tôi đã đọc và đồng ý với", "I have read and agree to the")} <Link className="text-link" href="/terms">{tr("Quy định sử dụng STP", "STP Terms of Use")}</Link> {tr("và", "and")} <Link className="text-link" href="/privacy">{tr("Chính sách quyền riêng tư", "Privacy Policy")}</Link>.</span>
               </label>
 
-              {TURNSTILE_SITE_KEY ? (
+              {activeTurnstileSiteKey ? (
                 <TurnstileWidget
-                  siteKey={TURNSTILE_SITE_KEY}
+                  siteKey={activeTurnstileSiteKey}
                   action="register"
                   theme={theme === "dark" ? "dark" : "light"}
                   language={isEn ? "en" : "vi"}

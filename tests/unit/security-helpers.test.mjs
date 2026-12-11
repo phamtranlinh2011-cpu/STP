@@ -330,9 +330,11 @@ test("Cloudflare Turnstile validator enforces hostname, environment, and action 
 
   const prodHosts = getAllowedTurnstileHostnames({
     NODE_ENV: "production",
+    APP_URL: "https://ais-pre-demo.run.app",
     TURNSTILE_ALLOWED_HOSTNAMES: "localhost,preview.example.com",
   });
   assert.ok(prodHosts.includes("tdtu-phi.vercel.app"));
+  assert.ok(prodHosts.includes("ais-pre-demo.run.app"));
   assert.ok(prodHosts.includes("preview.example.com"));
   assert.equal(prodHosts.includes("localhost"), false);
   assert.equal(prodHosts.includes("127.0.0.1"), false);

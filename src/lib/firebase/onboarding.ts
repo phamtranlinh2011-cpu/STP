@@ -12,6 +12,7 @@ import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
   DEFAULT_USER_PREFERENCES,
   TERMS_VERSION,
+  deriveCandidateMemberIds,
   deriveFallbackStudentId,
   deriveFallbackUsername,
   formatMemberId,
@@ -265,6 +266,13 @@ async function runOnboardingRepairTransaction(
     }
 
     const pendingData = pendingSnap.exists() ? pendingSnap.data() : null;
+    if (!existingUser && !pendingData && !isBootstrappedSuper && !extra) {
+      throw new MemberAccountGateError(
+        "incomplete_profile",
+        "Tài khoản này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.",
+      );
+    }
+
     const rawFullName =
       extra?.fullName ||
       (typeof pendingData?.fullName === "string" ? pendingData.fullName : undefined) ||
@@ -296,12 +304,23 @@ async function runOnboardingRepairTransaction(
     const studentId = existingVerbatimStudentId
       ?? (hasExplicitStudentId ? rawStudentId!.trim().toUpperCase() : deriveFallbackStudentId(uid));
 
-    // Client code never reads or writes counters/memberId or claim docs; only reuse an already-assigned memberId.
-    const assignedMemberId = existingMemberId;
+    // Probe unused 6-digit publicProfiles slots before writes when no memberId is assigned yet.
+    let assignedMemberId = existingMemberId;
+    let resolvedPublicSnap = existingPublicSnap;
+    if (!assignedMemberId) {
+      for (const candidateId of deriveCandidateMemberIds(uid, 8)) {
+        const candidateSnap = await transaction.get(doc(db, "publicProfiles", candidateId));
+        if (!candidateSnap.exists() || candidateSnap.data()?.uid === uid) {
+          assignedMemberId = candidateId;
+          resolvedPublicSnap = candidateSnap;
+          break;
+        }
+      }
+    }
     if (!assignedMemberId) {
       throw new MemberAccountGateError(
         "incomplete_profile",
-        "Việc cấp mã thành viên mới được xử lý qua Firebase Admin API trên máy chủ (FIREBASE_SERVICE_ACCOUNT_JSON). Vui lòng liên hệ quản trị viên.",
+        "Không thể cấp mã thành viên mới lúc này. Vui lòng thử lại sau giây lát.",
       );
     }
 
@@ -344,7 +363,7 @@ async function runOnboardingRepairTransaction(
       });
     }
 
-    if (!existingPublicSnap?.exists()) {
+    if (!resolvedPublicSnap?.exists()) {
       transaction.set(doc(db, "publicProfiles", assignedMemberId), {
         memberId: assignedMemberId,
         uid,
@@ -358,8 +377,8 @@ async function runOnboardingRepairTransaction(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else if (existingPublicSnap.data()?.uid === uid) {
-      const publicData = existingPublicSnap.data();
+    } else if (resolvedPublicSnap.data()?.uid === uid) {
+      const publicData = resolvedPublicSnap.data();
       const needsPublicEmailRepair = publicData?.emailVerified !== true;
       const needsPublicNameRepair = !hasValidStoredFullName && publicData?.fullName !== canonicalFullName;
       if (needsPublicEmailRepair || needsPublicNameRepair) {

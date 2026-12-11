@@ -1,8 +1,10 @@
 type Capabilities = {
   firebaseAdmin: boolean;
+  serverAuthReady: boolean;
   gemini: boolean;
   turnstile: boolean;
   turnstileRequired: boolean;
+  turnstileSiteKey: string;
 };
 
 let cached: { fetchedAt: number; value: Capabilities } | null = null;
@@ -25,21 +27,34 @@ export async function getServerCapabilities(): Promise<Capabilities> {
       const data = (await response.json()) as {
         configuration?: {
           firebaseAdmin?: boolean;
+          serverAuthReady?: boolean;
           gemini?: boolean;
           turnstile?: boolean;
           turnstileRequired?: boolean;
+          turnstileSiteKey?: string;
         };
       };
       const value: Capabilities = {
         firebaseAdmin: Boolean(data?.configuration?.firebaseAdmin),
+        serverAuthReady: Boolean(data?.configuration?.serverAuthReady),
         gemini: Boolean(data?.configuration?.gemini),
         turnstile: Boolean(data?.configuration?.turnstile),
         turnstileRequired: Boolean(data?.configuration?.turnstileRequired),
+        turnstileSiteKey: typeof data?.configuration?.turnstileSiteKey === "string"
+          ? data.configuration.turnstileSiteKey.trim()
+          : "",
       };
       cached = { fetchedAt: Date.now(), value };
       return value;
     } catch {
-      return { firebaseAdmin: false, gemini: false, turnstile: false, turnstileRequired: false };
+      return {
+        firebaseAdmin: false,
+        serverAuthReady: false,
+        gemini: false,
+        turnstile: false,
+        turnstileRequired: false,
+        turnstileSiteKey: "",
+      };
     } finally {
       inFlight = null;
     }

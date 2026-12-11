@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
   VERIFICATION_STATUS,
+  deriveCandidateMemberIds,
   deriveFallbackStudentId,
   deriveFallbackUsername,
   formatMemberId,
@@ -57,6 +58,14 @@ test("resolveAdminRole prioritizes verified claims, admin doc, and bootstrapped 
 test("member ID, student ID masking, and fallback identity helpers obey Firestore rules constraints", () => {
   assert.equal(formatMemberId(1), "000001");
   assert.equal(formatMemberId(42), "000042");
+  const candidateIds = deriveCandidateMemberIds("uid-test-123456", 8);
+  assert.equal(candidateIds.length, 8);
+  assert.equal(new Set(candidateIds).size, 8);
+  for (const id of candidateIds) {
+    assert.match(id, /^[0-9]{6}$/);
+    assert.notEqual(id, "000000");
+    assert.ok(Number(id) >= 100_000);
+  }
   assert.equal(maskStudentId("52200012"), "52****12");
   assert.equal(maskStudentId("1234"), "****");
 
