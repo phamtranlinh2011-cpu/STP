@@ -22,7 +22,11 @@ import {
   BriefcaseBusiness,
   CheckCircle2,
   Clock3,
+  Coins,
+  Minus,
   Plus,
+  RefreshCw,
+  Server,
   ShieldAlert,
   Trash2,
   Wrench,
@@ -39,8 +43,22 @@ import { resolveAdminRole } from "@/lib/firebase/onboarding";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { logAdminAction } from "@/lib/audit-client";
 import { syncSearchIndex } from "@/lib/search-client";
+import {
+  fetchDonationTransparency,
+  recordAdminDonationAdjustment,
+  type DonationLedgerItem,
+} from "@/lib/donate/client";
+import {
+  DEFAULT_DONATE_PURPOSE_EN,
+  DEFAULT_DONATE_PURPOSE_VI,
+  formatMonthLabel,
+  formatVnd,
+  resolveEffectiveDonationSummary,
+  type DonationOperation,
+  type EffectiveDonationSummary,
+} from "@/lib/donate/transparency-core.mjs";
 
-type AdminTab = "materials" | "tools" | "opportunities";
+type AdminTab = "materials" | "tools" | "opportunities" | "donate";
 type MaterialStatus = "pending" | "published" | "rejected" | "archived";
 
 type MaterialRecord = {
@@ -123,8 +141,20 @@ function AdminPageInner() {
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [role, setRole] = useState<string | undefined>();
   const [checkingRole, setCheckingRole] = useState(true);
-  const [activeTab, setActiveTab] = useState<AdminTab>(
-    initialTab === "tools" || initialTab === "opportunities" || initialTab === "materials" ? initialTab : "materials",
+  const urlTab: AdminTab =
+    initialTab === "tools" ||
+    initialTab === "opportunities" ||
+    initialTab === "materials" ||
+    initialTab === "donate"
+      ? initialTab
+      : "materials";
+  const [manualTab, setManualTab] = useState<{ forUrlTab: AdminTab; tab: AdminTab } | null>(null);
+  const activeTab = manualTab && manualTab.forUrlTab === urlTab ? manualTab.tab : urlTab;
+  const setActiveTab = useCallback(
+    (tab: AdminTab) => {
+      setManualTab({ forUrlTab: urlTab, tab });
+    },
+    [urlTab],
   );
   const [materialFilter, setMaterialFilter] = useState<"all" | MaterialStatus>("pending");
 
@@ -153,6 +183,19 @@ function AdminPageInner() {
   const [oppUrl, setOppUrl] = useState("");
   const [oppSummary, setOppSummary] = useState("");
   const [creatingOpp, setCreatingOpp] = useState(false);
+
+  // Donate transparency & manual adjustment state
+  const [donateSummary, setDonateSummary] = useState<EffectiveDonationSummary>(() =>
+    resolveEffectiveDonationSummary(null),
+  );
+  const [donateLedger, setDonateLedger] = useState<DonationLedgerItem[]>([]);
+  const [donateError, setDonateError] = useState("");
+  const [donateOperation, setDonateOperation] = useState<DonationOperation>("add_received");
+  const [donateAmountInput, setDonateAmountInput] = useState("");
+  const [donateNoteInput, setDonateNoteInput] = useState("");
+  const [donatePurposeInput, setDonatePurposeInput] = useState(DEFAULT_DONATE_PURPOSE_VI);
+  const [donateApplyToMonth, setDonateApplyToMonth] = useState(true);
+  const [savingDonate, setSavingDonate] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -231,14 +274,29 @@ function AdminPageInner() {
         }
       };
 
-      const [matRows, toolRows, oppRows] = await Promise.all([
+      const [matRows, toolRows, oppRows, donateResult] = await Promise.all([
         fetchList<MaterialRecord>("materials"),
         fetchList<ToolRecord>("tools"),
         fetchList<OpportunityRecord>("opportunities"),
+        fetchDonationTransparency().catch((donErr) => {
+          setDonateError(
+            isEnRef.current
+              ? "Unable to load donation transparency data."
+              : "Không thể tải dữ liệu minh bạch đóng góp.",
+          );
+          void donErr;
+          return null;
+        }),
       ]);
       setMaterials(matRows);
       setTools(toolRows);
       setOpportunities(oppRows);
+      if (donateResult) {
+        setDonateSummary(donateResult.summary);
+        setDonateLedger(donateResult.ledger);
+        setDonatePurposeInput(donateResult.summary.purpose);
+        setDonateError("");
+      }
     } catch (err) {
       setLoadError(isEnRef.current ? "Unable to load admin data from Firestore." : "Không thể tải dữ liệu quản trị từ Firestore.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
@@ -444,6 +502,96 @@ function AdminPageInner() {
     }
   }
 
+  async function handleDonationAdjustment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setMessage("");
+    setDonateError("");
+
+    const normalizedDigits = donateAmountInput.replace(/[.,\s_]/g, "");
+    const amountVnd = Number(normalizedDigits);
+    if (!Number.isInteger(amountVnd) || amountVnd < 1 || amountVnd > 1000000000) {
+      setError(
+        isEn
+          ? "Please enter a valid whole VND amount between 1 and 1,000,000,000."
+          : "Vui lòng nhập số tiền VNĐ nguyên hợp lệ từ 1 đến 1.000.000.000.",
+      );
+      return;
+    }
+
+    const cleanPurpose = donatePurposeInput.trim().slice(0, 300);
+    if (cleanPurpose && cleanPurpose.length < 3) {
+      setError(
+        isEn
+          ? "Purpose must be at least 3 characters long."
+          : "Mục đích sử dụng cần ít nhất 3 ký tự.",
+      );
+      return;
+    }
+
+    setSavingDonate(true);
+    try {
+      const result = await recordAdminDonationAdjustment({
+        operation: donateOperation,
+        amountVnd,
+        note: donateNoteInput,
+        applyToMonth: donateOperation === "subtract_received" ? donateApplyToMonth : undefined,
+        purpose: cleanPurpose || undefined,
+      });
+      setDonateSummary(result.summary);
+      setDonateLedger((prev) => [result.ledgerEntry, ...prev].slice(0, 30));
+      setDonatePurposeInput(result.summary.purpose);
+      setDonateAmountInput("");
+      setDonateNoteInput("");
+      await logAdminAction(
+        `donate.${donateOperation}`,
+        "donation",
+        result.ledgerEntry.id,
+        `${donateOperation}: ${formatVnd(amountVnd)}${result.ledgerEntry.note ? ` (${result.ledgerEntry.note})` : ""}`,
+      );
+      setMessage(
+        isEn
+          ? `Recorded ${formatVnd(amountVnd)} adjustment and updated public donation transparency.`
+          : `Đã ghi nhận điều chỉnh ${formatVnd(amountVnd)} và cập nhật bảng minh bạch công khai.`,
+      );
+    } catch (err) {
+      const code = err instanceof Error ? err.message : "";
+      if (code === "AMOUNT_EXCEEDS_TOTAL_RECEIVED") {
+        setError(
+          isEn
+            ? "Cannot subtract more than total received funds."
+            : "Không thể trừ vượt quá tổng số tiền đã nhận.",
+        );
+      } else if (code === "AMOUNT_EXCEEDS_TOTAL_USED") {
+        setError(
+          isEn
+            ? "Cannot subtract more than total used funds."
+            : "Không thể trừ vượt quá tổng số tiền đã sử dụng.",
+        );
+      } else if (code === "DONATION_LIMIT_EXCEEDED") {
+        setError(
+          isEn
+            ? "Resulting amount exceeds the allowed ceiling."
+            : "Số tiền sau điều chỉnh vượt quá giới hạn cho phép.",
+        );
+      } else if (code === "INVALID_DONATION_AMOUNT") {
+        setError(
+          isEn
+            ? "Invalid VND amount."
+            : "Số tiền VNĐ không hợp lệ.",
+        );
+      } else {
+        setError(
+          isEn
+            ? "Unable to update donation transparency record."
+            : "Không thể cập nhật dữ liệu minh bạch đóng góp.",
+        );
+      }
+    } finally {
+      setSavingDonate(false);
+    }
+  }
+
   const pendingCount = useMemo(() => materials.filter((m) => m.status === "pending").length, [materials]);
   const filteredMaterials = useMemo(
     () => (materialFilter === "all" ? materials : materials.filter((m) => m.status === materialFilter)),
@@ -503,7 +651,7 @@ function AdminPageInner() {
             <Link className="btn btn-outline" href="/admin/monitoring">{isEn ? "Monitoring" : "Giám sát"}</Link>
             {effectiveRole === "super_admin" && <Link className="btn btn-outline" href="/admin/users">{isEn ? "Members" : "Thành viên"}</Link>}
           </div>
-          <div className="toolbar" style={{ marginBottom: 18 }} role="tablist" aria-label={isEn ? "Admin management sections" : "Các mục quản trị"}>
+          <div className="toolbar" style={{ marginBottom: 18, flexWrap: "wrap" }} role="tablist" aria-label={isEn ? "Admin management sections" : "Các mục quản trị"}>
             <button
               type="button"
               role="tab"
@@ -533,6 +681,16 @@ function AdminPageInner() {
             >
               <BriefcaseBusiness size={15} aria-hidden="true" />
               {isEn ? "Manage opportunities" : "Quản lý cơ hội"}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "donate"}
+              className={`btn ${activeTab === "donate" ? "btn-primary" : "btn-outline"}`}
+              onClick={() => setActiveTab("donate")}
+            >
+              <Coins size={15} aria-hidden="true" />
+              {isEn ? "Manage Donate" : "Quản lý Donate"}
             </button>
           </div>
 
@@ -925,6 +1083,353 @@ function AdminPageInner() {
                     {creatingOpp ? (isEn ? "Publishing..." : "Đang đăng...") : (isEn ? "Publish opportunity" : "Đăng cơ hội")}
                   </button>
                 </form>
+              </section>
+            </div>
+          )}
+
+          {activeTab === "donate" && (
+            <div className="grid two-col">
+              <section className="card card-pad">
+                <div className="panel-head">
+                  <div>
+                    <h2 className="section-title">
+                      {isEn ? "Manual Donate & Expense Controls (+ / −)" : "Điều chỉnh Quỹ Donate (+ / −)"}
+                    </h2>
+                    <p className="section-subtitle">
+                      {isEn
+                        ? "Manually add or subtract received donations and operational expenses. All changes update /about immediately and append an immutable ledger entry."
+                        : "Cộng hoặc trừ thủ công tiền đóng góp nhận được và chi phí máy chủ đã dùng. Mọi thay đổi cập nhật ngay sang trang Giới thiệu và lưu vào sổ thu chi."}
+                    </p>
+                  </div>
+                  <Link href="/about#donate-transparency" className="btn btn-outline">
+                    {isEn ? "View public board" : "Xem bảng công khai"}
+                    <ArrowUpRight size={14} aria-hidden="true" />
+                  </Link>
+                </div>
+
+                {donateError && (
+                  <div className="alert" role="status" style={{ marginBottom: 14 }}>
+                    {donateError}
+                  </div>
+                )}
+
+                <form onSubmit={handleDonationAdjustment}>
+                  <div className="field">
+                    <label>{isEn ? "Adjustment type" : "Loại thao tác (+ / −)"}</label>
+                    <div className="donate-op-grid">
+                      <button
+                        type="button"
+                        className={`donate-op-btn ${donateOperation === "add_received" ? "is-selected" : ""}`}
+                        onClick={() => setDonateOperation("add_received")}
+                      >
+                        <strong>+ {isEn ? "Add received donation" : "Cộng tiền nhận được (+)"}</strong>
+                        <span>
+                          {isEn
+                            ? "Increases cumulative received and current month server progress."
+                            : "Tăng tổng tiền đã nhận và tiến độ máy chủ tháng hiện tại."}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`donate-op-btn ${donateOperation === "add_spent" ? "is-selected" : ""}`}
+                        onClick={() => setDonateOperation("add_spent")}
+                      >
+                        <strong>+ {isEn ? "Record operational spending" : "Cộng chi phí đã sử dụng (+)"}</strong>
+                        <span>
+                          {isEn
+                            ? "Increases total used funds for server, DB & maintenance."
+                            : "Tăng tổng tiền đã chi cho máy chủ, cơ sở dữ liệu và vận hành."}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`donate-op-btn ${donateOperation === "subtract_received" ? "is-selected" : ""}`}
+                        onClick={() => setDonateOperation("subtract_received")}
+                      >
+                        <strong>− {isEn ? "Subtract received total" : "Trừ tổng tiền đã nhận (−)"}</strong>
+                        <span>
+                          {isEn
+                            ? "Corrects over-counted received donations on the total."
+                            : "Điều chỉnh giảm trên tổng tiền đã nhận nếu nhập nhầm."}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`donate-op-btn ${donateOperation === "subtract_used" ? "is-selected" : ""}`}
+                        onClick={() => setDonateOperation("subtract_used")}
+                      >
+                        <strong>− {isEn ? "Subtract used total" : "Trừ tổng tiền đã sử dụng (−)"}</strong>
+                        <span>
+                          {isEn
+                            ? "Corrects over-counted operational expenses."
+                            : "Điều chỉnh giảm trên tổng chi phí đã sử dụng."}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="donate-amount">
+                      {isEn ? "Amount (VND)" : "Số tiền (VNĐ)"}
+                    </label>
+                    <input
+                      id="donate-amount"
+                      inputMode="numeric"
+                      required
+                      value={donateAmountInput}
+                      onChange={(e) => setDonateAmountInput(e.target.value)}
+                      placeholder={isEn ? "Example: 100000 or 550.000" : "Ví dụ: 100000 hoặc 550.000"}
+                    />
+                    <div className="toolbar" style={{ marginTop: 8, flexWrap: "wrap" }}>
+                      {[20000, 50000, 100000, 200000, 550000].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className="btn btn-outline"
+                          style={{ minHeight: 30, padding: "0 10px", fontSize: 12 }}
+                          onClick={() => setDonateAmountInput(String(preset))}
+                        >
+                          {formatVnd(preset)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {donateOperation === "subtract_received" && (
+                    <div className="field">
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+                        <input
+                          type="checkbox"
+                          checked={donateApplyToMonth}
+                          onChange={(e) => setDonateApplyToMonth(e.target.checked)}
+                          style={{ width: "auto" }}
+                        />
+                        {isEn
+                          ? `Also subtract from current month (${formatMonthLabel(donateSummary.activeMonthKey, "en")})`
+                          : `Đồng thời trừ khỏi tiến độ ${formatMonthLabel(donateSummary.activeMonthKey, "vi")}`}
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="field">
+                    <label htmlFor="donate-note">
+                      {isEn ? "Transaction note (shown in public ledger)" : "Ghi chú giao dịch (hiển thị trong sổ công khai)"}
+                    </label>
+                    <input
+                      id="donate-note"
+                      maxLength={200}
+                      value={donateNoteInput}
+                      onChange={(e) => setDonateNoteInput(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? "Example: MoMo donation from TDTU student / VPS & Firestore renewal"
+                          : "Ví dụ: Đóng góp qua MoMo / Thanh toán VPS & hạ tầng tháng này"
+                      }
+                    />
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="donate-purpose">
+                      {isEn ? "Purpose of donations" : "Mục đích sử dụng tiền đóng góp"}
+                    </label>
+                    <textarea
+                      id="donate-purpose"
+                      rows={2}
+                      minLength={3}
+                      maxLength={300}
+                      value={donatePurposeInput}
+                      onChange={(e) => setDonatePurposeInput(e.target.value)}
+                      placeholder={isEn ? DEFAULT_DONATE_PURPOSE_EN : DEFAULT_DONATE_PURPOSE_VI}
+                    />
+                  </div>
+
+                  <button
+                    className="btn btn-primary"
+                    type="submit"
+                    style={{ width: "100%" }}
+                    disabled={savingDonate}
+                  >
+                    {donateOperation === "subtract_received" || donateOperation === "subtract_used" ? (
+                      <Minus size={15} aria-hidden="true" />
+                    ) : (
+                      <Plus size={15} aria-hidden="true" />
+                    )}
+                    {savingDonate
+                      ? isEn
+                        ? "Updating fund..."
+                        : "Đang cập nhật quỹ..."
+                      : isEn
+                        ? "Apply adjustment & save ledger"
+                        : "Xác nhận điều chỉnh & lưu sổ thu chi"}
+                  </button>
+                </form>
+              </section>
+
+              <section className="card card-pad" style={{ display: "grid", gap: 16, alignContent: "start" }}>
+                <div className="panel-head" style={{ marginBottom: 0 }}>
+                  <div>
+                    <h2 className="section-title">
+                      {isEn ? "Live fund snapshot" : "Tổng quan quỹ hiện tại"}
+                    </h2>
+                    <p className="section-subtitle">
+                      {isEn
+                        ? `${formatMonthLabel(donateSummary.activeMonthKey, "en")} · Auto-resets to 0 đ monthly`
+                        : `${formatMonthLabel(donateSummary.activeMonthKey, "vi")} · Tự động reset về 0 đ mỗi đầu tháng`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => void loadAdminData()}
+                    disabled={loadingData}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    {isEn ? "Refresh" : "Làm mới"}
+                  </button>
+                </div>
+
+                <div className="donate-purpose-box">
+                  <Server size={18} color="var(--blue)" style={{ flex: "none", marginTop: 2 }} aria-hidden="true" />
+                  <div>
+                    <strong style={{ display: "block", fontSize: 13 }}>
+                      {isEn ? "Purpose of donations" : "Mục đích sử dụng tiền đóng góp"}
+                    </strong>
+                    <p className="muted" style={{ margin: "4px 0 0", fontSize: 13, lineHeight: 1.55 }}>
+                      {donateSummary.purpose || (isEn ? DEFAULT_DONATE_PURPOSE_EN : DEFAULT_DONATE_PURPOSE_VI)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="donate-monthly-panel">
+                  <div className="donate-monthly-head">
+                    <div>
+                      <span className="donate-metric-label">
+                        {isEn
+                          ? `Monthly server & operations cost (${formatMonthLabel(donateSummary.activeMonthKey, "en")})`
+                          : `Chi phí máy chủ & vận hành (${formatMonthLabel(donateSummary.activeMonthKey, "vi")})`}
+                      </span>
+                      <div className="donate-monthly-figures">
+                        <strong>{formatVnd(donateSummary.monthlyReceivedVnd)}</strong>
+                        <span>/ {formatVnd(donateSummary.monthlyTargetVnd)}</span>
+                      </div>
+                    </div>
+                    <div className="donate-monthly-pct">
+                      <strong>{donateSummary.monthlyProgressPct}%</strong>
+                      <span>
+                        {isEn
+                          ? `${formatVnd(donateSummary.monthlyRemainingVnd)} remaining`
+                          : `Còn thiếu ${formatVnd(donateSummary.monthlyRemainingVnd)}`}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className="progress"
+                    role="progressbar"
+                    aria-valuenow={donateSummary.monthlyProgressPct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    style={{ marginTop: 10 }}
+                  >
+                    <span style={{ width: `${donateSummary.monthlyProgressPct}%` }} />
+                  </div>
+                </div>
+
+                <div className="donate-totals-grid">
+                  <div className="donate-metric-card">
+                    <span className="donate-metric-label">{isEn ? "Total received" : "Tổng đã nhận"}</span>
+                    <strong className="donate-metric-value" style={{ color: "var(--green)" }}>
+                      {formatVnd(donateSummary.totalReceivedVnd)}
+                    </strong>
+                  </div>
+                  <div className="donate-metric-card">
+                    <span className="donate-metric-label">{isEn ? "Total used" : "Tổng đã sử dụng"}</span>
+                    <strong className="donate-metric-value" style={{ color: "var(--red)" }}>
+                      {formatVnd(donateSummary.totalUsedVnd)}
+                    </strong>
+                  </div>
+                  <div className="donate-metric-card">
+                    <span className="donate-metric-label">{isEn ? "Current balance" : "Số dư quỹ"}</span>
+                    <strong
+                      className="donate-metric-value"
+                      style={{ color: donateSummary.balanceVnd < 0 ? "var(--red)" : "var(--blue)" }}
+                    >
+                      {formatVnd(donateSummary.balanceVnd)}
+                    </strong>
+                  </div>
+                </div>
+
+                <div>
+                  <h3 style={{ fontSize: 15, marginBottom: 8 }}>
+                    {isEn ? `Recent adjustments (${donateLedger.length})` : `Lịch sử ghi nhận gần đây (${donateLedger.length})`}
+                  </h3>
+                  {donateLedger.length === 0 ? (
+                    <p className="muted" style={{ fontSize: 13 }}>
+                      {isEn
+                        ? "No manual adjustments recorded yet."
+                        : "Chưa có giao dịch điều chỉnh nào được ghi nhận."}
+                    </p>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>{isEn ? "Type" : "Loại"}</th>
+                            <th>{isEn ? "Amount" : "Số tiền"}</th>
+                            <th>{isEn ? "Note" : "Ghi chú"}</th>
+                            <th>{isEn ? "Time" : "Thời gian"}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {donateLedger.map((entry) => {
+                            const isSub =
+                              entry.operation === "subtract_received" ||
+                              entry.operation === "subtract_used";
+                            const isSpent =
+                              entry.operation === "add_spent" ||
+                              entry.operation === "subtract_used";
+                            const opLabel =
+                              entry.operation === "add_received"
+                                ? isEn
+                                  ? "+ Received"
+                                  : "+ Nhận"
+                                : entry.operation === "add_spent"
+                                  ? isEn
+                                    ? "+ Used"
+                                    : "+ Chi"
+                                  : entry.operation === "subtract_received"
+                                    ? isEn
+                                      ? "− Received"
+                                      : "− Nhận"
+                                    : isEn
+                                      ? "− Used"
+                                      : "− Chi";
+                            return (
+                              <tr key={entry.id}>
+                                <td>
+                                  <span
+                                    className={`badge ${
+                                      isSpent ? "badge-red" : isSub ? "badge-blue" : "badge-green"
+                                    }`}
+                                  >
+                                    {opLabel}
+                                  </span>
+                                </td>
+                                <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
+                                  {isSub ? "−" : "+"}
+                                  {formatVnd(entry.amountVnd)}
+                                </td>
+                                <td>{entry.note || "—"}</td>
+                                <td className="muted" style={{ whiteSpace: "nowrap" }}>
+                                  {entry.createdAt ? formatDate(entry.createdAt) : entry.monthKey}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </section>
             </div>
           )}

@@ -193,9 +193,18 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidSearchMeta(data) {
+      return (!('searchTokens' in data) || (
+          data.searchTokens is list
+          && data.searchTokens.size() <= 1200
+          && (data.searchTokens.size() == 0 || data.searchTokens[0] is string)
+        ))
+        && (!('searchIndexedAt' in data) || data.searchIndexedAt is timestamp);
+    }
+
     function isValidForumPostUpdate(data) {
       return data.keys().hasAll(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount'])
-        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'updatedAt', 'imageUrl', 'imagePath'])
+        && data.keys().hasOnly(['title', 'content', 'category', 'authorId', 'authorName', 'createdAt', 'status', 'reactionCount', 'updatedAt', 'imageUrl', 'imagePath', 'searchTokens', 'searchIndexedAt'])
         && data.authorId is string && isValidId(data.authorId)
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.title is string && data.title.size() >= 6 && data.title.size() <= 120
@@ -206,7 +215,8 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && data.imageUrl.matches('^https://.*$')))
         && (!('imagePath' in data) || (data.imagePath is string && data.imagePath.size() <= 256 && data.imagePath.matches('^forum-images/' + data.authorId + '/[A-Za-z0-9._-]{1,160}$')))
-        && (!('updatedAt' in data) || data.updatedAt == request.time);
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && isValidSearchMeta(data);
     }
 
     function isValidForumCommentUpdate(data) {
@@ -220,7 +230,7 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt == request.time);
     }
 
-    function isValidNews(data) {
+    function isValidNewsCreate(data) {
       return data.keys().hasAll(['title', 'summary', 'category', 'status', 'publishedAt'])
         && data.keys().hasOnly(['title', 'summary', 'category', 'status', 'publishedAt', 'authorName'])
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
@@ -229,6 +239,18 @@ service cloud.firestore {
         && data.status in ['draft', 'published', 'archived']
         && data.publishedAt is timestamp
         && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 60));
+    }
+
+    function isValidNewsUpdate(data) {
+      return data.keys().hasAll(['title', 'summary', 'category', 'status', 'publishedAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'status', 'publishedAt', 'authorName', 'searchTokens', 'searchIndexedAt'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.status in ['draft', 'published', 'archived']
+        && data.publishedAt is timestamp
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 60))
+        && isValidSearchMeta(data);
     }
 
     function isValidDonationSummary(data) {
@@ -256,7 +278,7 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
-    function isValidOpportunity(data) {
+    function isValidOpportunityCreate(data) {
       return data.keys().hasAll(['title', 'summary', 'category', 'status', 'createdAt'])
         && data.keys().hasOnly(['title', 'summary', 'category', 'reward', 'deadline', 'sourceUrl', 'verified', 'status', 'createdAt'])
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
@@ -268,6 +290,21 @@ service cloud.firestore {
         && (!('verified' in data) || data.verified is bool)
         && data.status in ['draft', 'published', 'archived']
         && data.createdAt is timestamp;
+    }
+
+    function isValidOpportunityUpdate(data) {
+      return data.keys().hasAll(['title', 'summary', 'category', 'status', 'createdAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'reward', 'deadline', 'sourceUrl', 'verified', 'status', 'createdAt', 'searchTokens', 'searchIndexedAt'])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && (!('reward' in data) || (data.reward is string && data.reward.size() <= 120))
+        && (!('deadline' in data) || data.deadline is timestamp)
+        && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
+        && (!('verified' in data) || data.verified is bool)
+        && data.status in ['draft', 'published', 'archived']
+        && data.createdAt is timestamp
+        && isValidSearchMeta(data);
     }
 
     function isValidToolCreate(data) {
@@ -285,7 +322,7 @@ service cloud.firestore {
 
     function isValidToolUpdate(data) {
       return data.keys().hasAll(['title', 'summary', 'category', 'status', 'createdAt'])
-        && data.keys().hasOnly(['title', 'summary', 'category', 'pricing', 'sourceUrl', 'verified', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'pricing', 'sourceUrl', 'verified', 'status', 'createdAt', 'updatedAt', 'searchTokens', 'searchIndexedAt'])
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
         && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
@@ -294,7 +331,8 @@ service cloud.firestore {
         && (!('verified' in data) || data.verified is bool)
         && data.status in ['draft', 'published', 'archived']
         && data.createdAt is timestamp
-        && (!('updatedAt' in data) || data.updatedAt == request.time);
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && isValidSearchMeta(data);
     }
 
     function isValidMaterialCreate(data) {
@@ -313,7 +351,7 @@ service cloud.firestore {
 
     function isValidMaterialUpdate(data) {
       return data.keys().hasAll(['title', 'summary', 'category', 'authorId', 'authorName', 'status', 'createdAt'])
-        && data.keys().hasOnly(['title', 'summary', 'category', 'format', 'sourceUrl', 'authorId', 'authorName', 'reviewNote', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'summary', 'category', 'format', 'sourceUrl', 'authorId', 'authorName', 'reviewNote', 'status', 'createdAt', 'updatedAt', 'searchTokens', 'searchIndexedAt'])
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
         && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
@@ -324,7 +362,8 @@ service cloud.firestore {
         && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500))
         && data.status in ['pending', 'published', 'rejected', 'archived']
         && data.createdAt is timestamp
-        && (!('updatedAt' in data) || data.updatedAt == request.time);
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && isValidSearchMeta(data);
     }
 
     function isValidDrlScore(val, maxVal) {
@@ -636,6 +675,7 @@ service cloud.firestore {
       allow update: if isValidId(postId)
         && isVerifiedUser()
         && isValidForumPostUpdate(incoming())
+        && !incoming().diff(existing()).affectedKeys().hasAny(['searchTokens', 'searchIndexedAt'])
         && (
           isAdmin() ||
           (
@@ -695,8 +735,8 @@ service cloud.firestore {
     match /news/{newsId} {
       allow get: if isValidId(newsId) && (('status' in existing() && existing().status == 'published') || isAdmin());
       allow list: if ('status' in existing() && existing().status == 'published') || isAdmin();
-      allow create: if isValidId(newsId) && isAdmin() && isValidNews(incoming()) && incoming().publishedAt == request.time;
-      allow update: if isValidId(newsId) && isAdmin() && isValidNews(incoming()) && existing().status != 'archived'
+      allow create: if isValidId(newsId) && isAdmin() && isValidNewsCreate(incoming()) && incoming().publishedAt == request.time;
+      allow update: if isValidId(newsId) && isAdmin() && isValidNewsUpdate(incoming()) && existing().status != 'archived'
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'status', 'authorName', 'publishedAt']);
       allow delete: if isValidId(newsId) && isAdmin();
     }
@@ -704,8 +744,8 @@ service cloud.firestore {
     match /opportunities/{opportunityId} {
       allow get: if isValidId(opportunityId) && (('status' in existing() && existing().status == 'published') || isAdmin());
       allow list: if ('status' in existing() && existing().status == 'published') || isAdmin();
-      allow create: if isValidId(opportunityId) && isAdmin() && isValidOpportunity(incoming()) && incoming().createdAt == request.time;
-      allow update: if isValidId(opportunityId) && isAdmin() && isValidOpportunity(incoming()) && existing().status != 'archived'
+      allow create: if isValidId(opportunityId) && isAdmin() && isValidOpportunityCreate(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(opportunityId) && isAdmin() && isValidOpportunityUpdate(incoming()) && existing().status != 'archived'
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'reward', 'deadline', 'sourceUrl', 'verified', 'status']);
       allow delete: if isValidId(opportunityId) && isAdmin();
@@ -736,6 +776,7 @@ service cloud.firestore {
       allow update: if isValidId(materialId)
         && isVerifiedUser()
         && isValidMaterialUpdate(incoming())
+        && !incoming().diff(existing()).affectedKeys().hasAny(['searchTokens', 'searchIndexedAt'])
         && (
           isAdmin() ||
           (

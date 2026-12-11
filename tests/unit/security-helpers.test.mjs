@@ -383,3 +383,24 @@ test("server routes fail closed on missing Firebase Admin and rules lock direct 
     assert.match(rules, new RegExp(`match \\/${serverOnly}\\/\\{[A-Za-z]+\\}\\s*\\{\\s*allow read, write: if false;\\s*\\}`));
   }
 });
+
+test("firestore.rules permits server-indexed search metadata on updates while keeping search fields server-immutable", async () => {
+  const fs = await import("node:fs");
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  assert.match(rules, /function isValidSearchMeta\(data\)/);
+  for (const fn of [
+    "isValidForumPostUpdate",
+    "isValidNewsUpdate",
+    "isValidOpportunityUpdate",
+    "isValidToolUpdate",
+    "isValidMaterialUpdate",
+  ]) {
+    const fnMatch = rules.match(new RegExp(`function ${fn}\\(data\\)\\s*\\{([\\s\\S]*?)\\n\\s*\\}`));
+    assert.ok(fnMatch, `${fn} must exist in firestore.rules`);
+    assert.match(fnMatch[1], /'searchTokens'/);
+    assert.match(fnMatch[1], /'searchIndexedAt'/);
+    assert.match(fnMatch[1], /isValidSearchMeta\(data\)/);
+  }
+  assert.match(rules, /match \/forumPosts\/\{postId\}[\s\S]*?!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['searchTokens', 'searchIndexedAt'\]\)/);
+  assert.match(rules, /match \/materials\/\{materialId\}[\s\S]*?!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['searchTokens', 'searchIndexedAt'\]\)/);
+});
