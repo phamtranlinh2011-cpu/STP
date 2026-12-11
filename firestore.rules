@@ -959,7 +959,12 @@ service cloud.firestore {
 
     match /forumReactions/{reactionId} {
       // Members may inspect only their own reaction documents; never expose the global like graph.
-      allow get, list: if isVerifiedUser() && 'uid' in existing() && existing().uid == request.auth.uid;
+      allow get: if isVerifiedUser()
+        && (
+          resource == null
+          || ('uid' in existing() && existing().uid == request.auth.uid)
+        );
+      allow list: if isVerifiedUser() && 'uid' in existing() && existing().uid == request.auth.uid;
       allow create: if isValidId(reactionId)
         && isVerifiedUser()
         && isValidForumReaction(incoming())

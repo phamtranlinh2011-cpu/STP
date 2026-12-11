@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, House, Info, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench, Bookmark, Trophy } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { GlobalSearch } from "@/components/layout/global-search";
 import { StpAiChat } from "@/components/chat/stp-ai-chat";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { useApp } from "@/components/providers/app-provider";
-import { collection, limit, onSnapshot, query, where } from "firebase/firestore";
+import { Timestamp, collection, getDocs, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase/client";
 import { initials } from "@/lib/utils";
 import { motion } from "motion/react";
@@ -26,6 +26,69 @@ const nav = [
   { href: "/ranking", key: "ranking" as const, icon: Trophy },
 ];
 
+type FeedSectionKey = "forum" | "news" | "opportunities" | "tools";
+
+const FEED_SECTIONS: ReadonlyArray<{
+  key: FeedSectionKey;
+  href: string;
+  collectionName: string;
+  timestampField: "createdAt" | "publishedAt";
+  excludeOwnAuthor?: boolean;
+}> = [
+  { key: "forum", href: "/forum", collectionName: "forumPosts", timestampField: "createdAt", excludeOwnAuthor: true },
+  { key: "news", href: "/news", collectionName: "news", timestampField: "publishedAt" },
+  { key: "opportunities", href: "/opportunities", collectionName: "opportunities", timestampField: "createdAt" },
+  { key: "tools", href: "/tools", collectionName: "tools", timestampField: "createdAt" },
+];
+
+const DEFAULT_UNSEEN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const EMPTY_FEED_COUNTS: Record<FeedSectionKey, number> = { forum: 0, news: 0, opportunities: 0, tools: 0 };
+
+function sectionSeenStorageKey(uid: string): string {
+  return `stp-section-seen:${uid}`;
+}
+
+function readSeenTimestamps(uid: string): Partial<Record<FeedSectionKey, number>> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(sectionSeenStorageKey(uid));
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object") return {};
+    const record = parsed as Record<string, unknown>;
+    const out: Partial<Record<FeedSectionKey, number>> = {};
+    for (const section of FEED_SECTIONS) {
+      const value = Number(record[section.key]);
+      if (Number.isFinite(value) && value > 0) {
+        out[section.key] = value;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeSeenTimestamp(uid: string, key: FeedSectionKey, timestampMs: number) {
+  if (typeof window === "undefined") return;
+  try {
+    const current = readSeenTimestamps(uid);
+    current[key] = Math.max(current[key] ?? 0, timestampMs);
+    window.localStorage.setItem(sectionSeenStorageKey(uid), JSON.stringify(current));
+  } catch {
+    // Ignore storage quota/privacy mode errors.
+  }
+}
+
+function docTimestampMs(value: unknown): number {
+  if (value && typeof value === "object" && "toMillis" in value && typeof (value as { toMillis?: unknown }).toMillis === "function") {
+    try { return (value as { toMillis: () => number }).toMillis(); } catch { return 0; }
+  }
+  if (value && typeof value === "object" && "toDate" in value && typeof (value as { toDate?: unknown }).toDate === "function") {
+    try { return (value as { toDate: () => Date }).toDate().getTime(); } catch { return 0; }
+  }
+  return 0;
+}
+
 const GUEST_OPEN_PATHS = new Set(["/", "/about", "/terms", "/privacy"]);
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
@@ -33,8 +96,12 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, authLoading, accountReady, userRole, memberId, mustChangePassword, theme, locale, preferences, setTheme, setLocale, t } = useApp();
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [newPostCounts, setNewPostCounts] = useState<Record<FeedSectionKey, number>>(EMPTY_FEED_COUNTS);
   const [preferenceError, setPreferenceError] = useState("");
-
+  const seenMapRef = useRef<Partial<Record<FeedSectionKey, number>>>({});
+  const latestPostMsRef = useRef<Partial<Record<FeedSectionKey, number>>>({});
+  const pathnameRef = useRef(pathname);
+  useEffect(() => { pathnameRef.current = pathname; }, [pathname]);
 
   useEffect(() => {
     if (!db || !user || !user.emailVerified || !accountReady) { return; }
@@ -43,10 +110,114 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   }, [user, accountReady]);
 
   useEffect(() => {
+    if (!db || !user || !user.emailVerified || !accountReady) {
+      seenMapRef.current = {};
+      latestPostMsRef.current = {};
+      Promise.resolve().then(() => setNewPostCounts(EMPTY_FEED_COUNTS));
+      return;
+    }
+
+    const database = db;
+    const uid = user.uid;
+    const stored = readSeenTimestamps(uid);
+    const now = Date.now();
+    const initialBaseline = now - DEFAULT_UNSEEN_WINDOW_MS;
+    const activeSeen: Record<FeedSectionKey, number> = {
+      forum: stored.forum ?? initialBaseline,
+      news: stored.news ?? initialBaseline,
+      opportunities: stored.opportunities ?? initialBaseline,
+      tools: stored.tools ?? initialBaseline,
+    };
+    seenMapRef.current = activeSeen;
+
+    let active = true;
+    const unsubscribes: Array<() => void> = [];
+
+    for (const section of FEED_SECTIONS) {
+      const sinceMs = activeSeen[section.key];
+      const liveQuery = query(
+        collection(database, section.collectionName),
+        where("status", "==", "published"),
+        where(section.timestampField, ">", Timestamp.fromMillis(sinceMs)),
+        orderBy(section.timestampField, "desc"),
+        limit(100),
+      );
+
+      const applyDocs = (docs: Array<{ data: () => Record<string, unknown> }>) => {
+        if (!active) return;
+        let maxMs = latestPostMsRef.current[section.key] ?? 0;
+        let count = 0;
+        const currentThreshold = seenMapRef.current[section.key] ?? sinceMs;
+        for (const entry of docs) {
+          const data = entry.data();
+          const tsMs = docTimestampMs(data[section.timestampField]);
+          if (tsMs > maxMs) maxMs = tsMs;
+          if (tsMs <= currentThreshold) continue;
+          if (section.excludeOwnAuthor && data.authorId === uid) continue;
+          count += 1;
+        }
+        latestPostMsRef.current[section.key] = maxMs;
+
+        if (pathnameRef.current.startsWith(section.href)) {
+          const stamped = Math.max(Date.now(), maxMs);
+          seenMapRef.current[section.key] = stamped;
+          writeSeenTimestamp(uid, section.key, stamped);
+          setNewPostCounts(current => current[section.key] === 0 ? current : { ...current, [section.key]: 0 });
+          return;
+        }
+
+        setNewPostCounts(current => current[section.key] === count ? current : { ...current, [section.key]: count });
+      };
+
+      const unsub = onSnapshot(
+        liveQuery,
+        (snapshot) => {
+          applyDocs(snapshot.docs);
+        },
+        () => {
+          void getDocs(query(collection(database, section.collectionName), where("status", "==", "published"), limit(50)))
+            .then((fallbackSnap) => applyDocs(fallbackSnap.docs))
+            .catch(() => {
+              if (active) {
+                setNewPostCounts(current => current[section.key] === 0 ? current : { ...current, [section.key]: 0 });
+              }
+            });
+        },
+      );
+      unsubscribes.push(unsub);
+    }
+
+    return () => {
+      active = false;
+      for (const unsub of unsubscribes) unsub();
+    };
+  }, [user, accountReady]);
+
+  useEffect(() => {
+    if (!user || !user.emailVerified || !accountReady) return;
+    const matched = FEED_SECTIONS.find(section => pathname.startsWith(section.href));
+    if (!matched) return;
+    const stamped = Math.max(Date.now(), latestPostMsRef.current[matched.key] ?? 0);
+    seenMapRef.current[matched.key] = stamped;
+    writeSeenTimestamp(user.uid, matched.key, stamped);
+    Promise.resolve().then(() => {
+      setNewPostCounts(current => current[matched.key] === 0 ? current : { ...current, [matched.key]: 0 });
+    });
+  }, [pathname, user, accountReady]);
+
+  useEffect(() => {
     if (user && mustChangePassword && pathname !== "/settings") router.replace("/settings?forcePasswordChange=1");
   }, [user, mustChangePassword, pathname, router]);
 
   const effectiveUnreadNotifications = user && user.emailVerified ? unreadNotifications : 0;
+  const getSectionBadgeCount = (key: (typeof nav)[number]["key"]) => {
+    if (!user || !user.emailVerified) return 0;
+    if (key === "forum" || key === "news" || key === "opportunities" || key === "tools") {
+      return pathname.startsWith(`/${key}`) ? 0 : (newPostCounts[key] || 0);
+    }
+    return 0;
+  };
+
   const profileHref = memberId ? `/profile/${memberId}` : "/profile";
   const secondary = [
     { href: profileHref, matchPrefix: "/profile", key: "profile" as const, icon: UserRound },
@@ -71,7 +242,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     <aside className="sidebar">
       <Brand />
       <div className="nav-label">{locale === "en" ? "Workspace" : "Không gian làm việc"}</div>
-      <nav className="nav-list" aria-label={locale === "en" ? "Workspace navigation" : "Điều hướng không gian làm việc"}>{nav.map(item => { const Icon = item.icon; const active = isActive(item.href); return <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={`nav-link ${active ? "active" : ""}`}><Icon size={18} aria-hidden="true"/>{t(item.key)}</Link>; })}</nav>
+      <nav className="nav-list" aria-label={locale === "en" ? "Workspace navigation" : "Điều hướng không gian làm việc"}>{nav.map(item => { const Icon = item.icon; const active = isActive(item.href); const badgeCount = getSectionBadgeCount(item.key); return <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={`nav-link ${active ? "active" : ""}`}><Icon size={18} aria-hidden="true"/><span>{t(item.key)}</span>{badgeCount > 0 && <span className="nav-count" aria-label={locale === "en" ? `${badgeCount} new posts` : `${badgeCount} bài mới`}>{badgeCount > 99 ? "99+" : badgeCount}</span>}</Link>; })}</nav>
       <div className="nav-label">{locale === "en" ? "Personal" : "Cá nhân"}</div>
       <nav className="nav-list" aria-label={locale === "en" ? "Personal navigation" : "Điều hướng cá nhân"}>{secondary.map(item => { const Icon = item.icon; const active = pathname.startsWith(item.matchPrefix); return <Link key={item.key} href={item.href} aria-current={active ? "page" : undefined} className={`nav-link ${active ? "active" : ""}`}><Icon size={18} aria-hidden="true"/><span>{t(item.key)}</span>{item.key === "notifications" && effectiveUnreadNotifications > 0 && <span className="nav-count">{effectiveUnreadNotifications > 99 ? "99+" : effectiveUnreadNotifications}</span>}</Link>; })}
         {user && (userRole === "admin" || userRole === "super_admin") && <Link href="/admin" aria-current={isActive("/admin") ? "page" : undefined} className={`nav-link ${isActive("/admin") ? "active" : ""}`}><ShieldCheck size={18} aria-hidden="true"/>{t("admin")}</Link>}
@@ -117,8 +288,9 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         )}
         <div className="footer">STP — Share Training Points · {locale === "en" ? "A student community project. Not an official TDTU website." : "Dự án cộng đồng sinh viên, không phải website chính thức của TDTU."} · <Link href="/about">{locale === "en" ? "About" : "Giới thiệu"}</Link></div>
       </motion.div>
-      <nav className="mobile-bottom" aria-label={locale === "en" ? "Primary navigation" : "Điều hướng chính"}>{nav.map(item => { const Icon=item.icon; const active = isActive(item.href); return <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={active?"active":""}><Icon aria-hidden="true"/><span>{t(item.key)}</span></Link>; })}</nav>
+      <nav className="mobile-bottom" aria-label={locale === "en" ? "Primary navigation" : "Điều hướng chính"}>{nav.map(item => { const Icon = item.icon; const active = isActive(item.href); const badgeCount = getSectionBadgeCount(item.key); return <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={active?"active":""}><Icon aria-hidden="true"/><span>{t(item.key)}</span>{badgeCount > 0 && <span className="mobile-nav-count" aria-hidden="true">{badgeCount > 99 ? "99+" : badgeCount}</span>}</Link>; })}</nav>
     </main>
     <StpAiChat />
   </div>;
 }
+

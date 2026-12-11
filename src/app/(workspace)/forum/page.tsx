@@ -98,6 +98,7 @@ export default function ForumPage() {
   const [publishing, setPublishing] = useState(false);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState("");
+  const [imageLink, setImageLink] = useState("");
   const [notice, setNotice] = useState("");
   const [editingPost, setEditingPost] = useState<Post | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -455,14 +456,26 @@ export default function ForumPage() {
 
   function resetComposer() {
     clearPreviewUrl();
-    setTitle(""); setContent(""); setCategory("Học tập"); setImageFile(null); setError(""); setOpen(false);
+    setTitle(""); setContent(""); setCategory("Học tập"); setImageFile(null); setImageLink(""); setError(""); setOpen(false);
+  }
+
+  function parseHttpsImageLink(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (trimmed.length > 2048 || /\s/.test(trimmed)) return null;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "https:" ? trimmed : null;
+    } catch {
+      return null;
+    }
   }
 
   function onChooseImage(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0] || null;
     event.target.value = "";
     if (!file) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    if (!["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(file.type.toLowerCase())) {
       setError(isEn ? "Only JPG, PNG or WebP images are supported." : "Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.");
       return;
     }
@@ -478,6 +491,7 @@ export default function ForumPage() {
         const url = URL.createObjectURL(chosen);
         imagePreviewRef.current = url;
         setImageFile(chosen);
+        setImageLink("");
         setImagePreview(url);
       });
   }
@@ -490,13 +504,17 @@ export default function ForumPage() {
     const cleanContent = content.trim().slice(0, 6000);
     const cleanCategory = category.trim().slice(0, 60);
     if (cleanTitle.length < 6 || cleanContent.length < 15) return setError(isEn ? "Title must contain at least 6 characters and content at least 15." : "Tiêu đề cần ít nhất 6 ký tự và nội dung ít nhất 15 ký tự.");
+    const parsedImageLink = imageFile ? "" : parseHttpsImageLink(imageLink);
+    if (parsedImageLink === null) {
+      return setError(isEn ? "Image link must be a valid https:// URL (max 2048 characters)." : "Liên kết ảnh phải bắt đầu bằng https:// và hợp lệ (tối đa 2048 ký tự).");
+    }
     setPublishing(true); setError("");
     let uploadedPath: string | null = null;
     let uploadedViaClient = false;
     let phase: "actor" | "upload" | "publish" = "actor";
     try {
       const { authorName } = await ensureVerifiedMemberActor(db, user, isEn);
-      let imageUrl: string | undefined;
+      let imageUrl: string | undefined = parsedImageLink || undefined;
       if (imageFile) {
         phase = "upload";
         const useServerApi = await isFirebaseAdminAvailable();
@@ -534,7 +552,7 @@ export default function ForumPage() {
       const safeImagePath = uploadedPath && /^forum-images\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9._-]{1,160}$/.test(uploadedPath)
         ? uploadedPath
         : undefined;
-      const safeImageUrl = uploadedViaClient && imageUrl && imageUrl.startsWith("https://") && imageUrl.length <= 2048
+      const safeImageUrl = (uploadedViaClient || Boolean(parsedImageLink)) && imageUrl && imageUrl.startsWith("https://") && imageUrl.length <= 2048
         ? imageUrl
         : undefined;
       const ref = await addDoc(collection(db, "forumPosts"), {
@@ -563,7 +581,7 @@ export default function ForumPage() {
         if (errCode === "storage/unauthorized") {
           setError(isEn ? "Permission denied when uploading image to Firebase Storage. Verify your session or Storage Rules." : "Không có quyền tải ảnh lên Firebase Storage. Hãy kiểm tra phiên đăng nhập hoặc Storage Rules.");
         } else if (errCode === "storage/unknown" || errCode === "storage/bucket-not-found" || errCode === "storage/retry-limit-exceeded") {
-          setError(isEn ? "Firebase Storage is not activated on this project yet, so post image attachments are temporarily unavailable. You can still publish text posts without an image." : "Firebase Storage chưa được kích hoạt trên dự án này nên tạm thời chưa thể đính kèm ảnh vào bài Forum. Bạn vẫn có thể đăng bài viết không kèm ảnh.");
+          setError(isEn ? "Firebase Storage is not activated on this project yet, so file uploads cannot run. Remove the selected file to paste an https:// image link below or publish without an image." : "Firebase Storage chưa được kích hoạt trên dự án này nên chưa thể tải tệp ảnh lên. Bạn hãy bỏ tệp vừa chọn để dán liên kết ảnh https:// bên dưới hoặc đăng bài không kèm ảnh.");
         } else {
           setError(err instanceof Error && err.message ? err.message : (isEn ? "Image upload failed. Please try again." : "Không tải được ảnh. Vui lòng thử lại."));
         }
@@ -673,17 +691,38 @@ export default function ForumPage() {
         const { authorName } = await ensureVerifiedMemberActor(database, user, isEn);
         const postRef = doc(database, "forumPosts", postId);
         const reactionRef = doc(database, "forumReactions", `${postId}_${user.uid}`);
+
+        let isCurrentlyLiked = Boolean(liked[postId]);
+        try {
+          const exactSnap = await getDocs(
+            query(collection(database, "forumReactions"), where("uid", "==", user.uid), where("postId", "==", postId), limit(1)),
+          );
+          isCurrentlyLiked = !exactSnap.empty;
+        } catch {
+          try {
+            const allSnap = await getDocs(
+              query(collection(database, "forumReactions"), where("uid", "==", user.uid), limit(500)),
+            );
+            isCurrentlyLiked = allSnap.docs.some((entry) => entry.data()?.postId === postId);
+          } catch {
+            // Keep existing local reaction state if list query fails transiently.
+          }
+        }
+
         const outcome = await runTransaction(database, async (tx) => {
-          const [postSnap, reactionSnap] = await Promise.all([tx.get(postRef), tx.get(reactionRef)]);
+          const postSnap = await tx.get(postRef);
           if (!postSnap.exists() || postSnap.data()?.status !== "published") {
             throw new Error(isEn ? "Post not found." : "Không tìm thấy bài viết.");
           }
           const currentCount = Math.max(0, Number(postSnap.data()?.reactionCount) || 0);
-          if (reactionSnap.exists()) {
-            const nextCount = Math.max(0, currentCount - 1);
+          if (isCurrentlyLiked) {
             tx.delete(reactionRef);
-            tx.update(postRef, { reactionCount: nextCount });
-            return { liked: false, count: nextCount };
+            if (currentCount > 0) {
+              const nextCount = currentCount - 1;
+              tx.update(postRef, { reactionCount: nextCount });
+              return { liked: false, count: nextCount };
+            }
+            return { liked: false, count: 0 };
           }
           const nextCount = currentCount + 1;
           tx.set(reactionRef, { postId, uid: user.uid, createdAt: serverTimestamp() });
@@ -721,7 +760,14 @@ export default function ForumPage() {
       setPosts(current => current.map(post => post.id === postId ? { ...post, reactionCount: payload.count } : post));
       setError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : (isEn ? "Unable to update reaction." : "Không thể cập nhật lượt thích."));
+      if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
+        setError(err.message);
+      } else if (isPermissionDeniedError(err)) {
+        logFirestoreError(err, OperationType.UPDATE, `forumPosts/${postId}`);
+        setError(isEn ? "Unable to update like: please make sure your email is verified and refresh the page." : "Không thể cập nhật lượt thích: vui lòng đảm bảo tài khoản đã xác minh email và tải lại trang.");
+      } else {
+        setError(err instanceof Error ? err.message : (isEn ? "Unable to update reaction." : "Không thể cập nhật lượt thích."));
+      }
     } finally { setBusyId(null); }
   }
 
@@ -992,7 +1038,8 @@ export default function ForumPage() {
           <div className="field"><label htmlFor="forum-category">{isEn ? "Category" : "Danh mục"}</label><select id="forum-category" value={category} onChange={(event) => setCategory(event.target.value)}><option value="Học tập">{isEn ? "Study" : "Học tập"}</option><option value="Lập trình & công nghệ">{isEn ? "Programming & technology" : "Lập trình & công nghệ"}</option><option value="Kinh nghiệm sinh viên">{isEn ? "Student experience" : "Kinh nghiệm sinh viên"}</option><option value="Hỏi đáp">{isEn ? "Q&A" : "Hỏi đáp"}</option><option value="Học bổng & cơ hội">{isEn ? "Scholarships & opportunities" : "Học bổng & cơ hội"}</option><option value="Bóc phốt">{isEn ? "Callout & Expose" : "Bóc phốt"}</option><option value="Review">Review</option><option value="Khác">{isEn ? "Other" : "Khác"}</option></select></div>
           <div className="field"><label htmlFor="forum-content">{isEn ? "Content" : "Nội dung"}</label><textarea id="forum-content" rows={6} maxLength={6000} minLength={15} value={content} onChange={(event) => setContent(event.target.value)} placeholder={isEn ? "Write clearly and respectfully..." : "Viết nội dung rõ ràng, tôn trọng cộng đồng STP..."} required/></div>
           <div className="forum-attachment-picker"><label className="btn btn-outline forum-attach-btn"><ImagePlus size={16} aria-hidden="true"/>{isEn ? "Attach image" : "Đính kèm ảnh"}<input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" onChange={onChooseImage}/></label><span>{isEn ? "JPG, PNG or WebP · up to 4 MB" : "JPG, PNG hoặc WebP · tối đa 4 MB"}</span></div>
-          {imagePreview && <div className="forum-image-preview"><Image src={imagePreview} alt={isEn ? "Selected attachment preview" : "Xem trước ảnh đính kèm"} width={600} height={400} sizes="(max-width: 760px) 100vw, 560px" unoptimized/><button type="button" className="forum-preview-remove" onClick={() => { clearPreviewUrl(); setImageFile(null); }} aria-label={isEn ? "Remove image" : "Bỏ ảnh"}><X size={15} aria-hidden="true"/></button></div>}
+          {!imageFile && <div className="field"><label htmlFor="forum-image-link">{isEn ? "Or paste an HTTPS image link (optional)" : "Hoặc dán liên kết ảnh HTTPS (tùy chọn)"}</label><input id="forum-image-link" type="url" value={imageLink} maxLength={2048} onChange={(event) => setImageLink(event.target.value)} placeholder="https://example.com/photo.jpg"/></div>}
+          {(imagePreview || parseHttpsImageLink(imageLink)) && <div className="forum-image-preview"><Image src={imagePreview || parseHttpsImageLink(imageLink) || ""} alt={isEn ? "Selected attachment preview" : "Xem trước ảnh đính kèm"} width={600} height={400} sizes="(max-width: 760px) 100vw, 560px" unoptimized/><button type="button" className="forum-preview-remove" onClick={() => { clearPreviewUrl(); setImageFile(null); setImageLink(""); }} aria-label={isEn ? "Remove image" : "Bỏ ảnh"}><X size={15} aria-hidden="true"/></button></div>}
           {error && <div className="alert" role="status">{error}</div>}
           <div className="forum-composer-actions"><button type="button" className="btn btn-outline" onClick={resetComposer} disabled={publishing}>{isEn ? "Cancel" : "Hủy"}</button><button type="submit" className="btn btn-primary" disabled={publishing || title.trim().length < 6 || content.trim().length < 15}>{publishing ? (isEn ? "Publishing..." : "Đang đăng...") : <><Send size={14} aria-hidden="true"/>{isEn ? "Publish post" : "Đăng bài"}</>}</button></div>
         </form>
