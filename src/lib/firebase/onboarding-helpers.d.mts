@@ -34,3 +34,5 @@ export declare function maskStudentId(raw: string): string;
 export declare function deriveFallbackUsername(email?: string | null, uid?: string): string;
 export declare function deriveFallbackStudentId(uid: string): string;
 export declare function normalizeDisplayName(raw?: string | null, email?: string | null): string;
+export declare function hashClientUsernameClaim(username: string): Promise<string>;
+export declare function hashClientStudentIdClaim(studentId: string): Promise<string>;

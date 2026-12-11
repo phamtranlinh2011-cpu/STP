@@ -5,6 +5,8 @@ import {
   deriveFallbackStudentId,
   deriveFallbackUsername,
   formatMemberId,
+  hashClientStudentIdClaim,
+  hashClientUsernameClaim,
   isBootstrappedSuperAdminIdentity,
   maskStudentId,
   normalizeDisplayName,
@@ -66,4 +68,20 @@ test("member ID, student ID masking, and fallback identity helpers obey Firestor
 
   assert.equal(normalizeDisplayName("  Nguyen   Van   A  ", "a@b.com"), "Nguyen Van A");
   assert.equal(normalizeDisplayName("", "student@tdtu.edu.vn"), "student");
+});
+
+test("client claim hashes produce normalized domain-separated 64-char SHA-256 hex IDs", async () => {
+  const userHash1 = await hashClientUsernameClaim("  Student_01 ");
+  const userHash2 = await hashClientUsernameClaim("student_01");
+  const studentHash1 = await hashClientStudentIdClaim(" 522h0001 ");
+  const studentHash2 = await hashClientStudentIdClaim("522H0001");
+
+  assert.equal(userHash1, userHash2);
+  assert.equal(studentHash1, studentHash2);
+  assert.match(userHash1, /^[a-f0-9]{64}$/);
+  assert.match(studentHash1, /^[a-f0-9]{64}$/);
+  assert.notEqual(
+    await hashClientUsernameClaim("522h0001"),
+    await hashClientStudentIdClaim("522h0001"),
+  );
 });

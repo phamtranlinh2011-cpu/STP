@@ -13,7 +13,10 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  startAfter,
   where,
+  type DocumentData,
+  type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import {
   ArrowUpRight,
@@ -33,12 +36,13 @@ import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
+import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
-import { includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
+import { getHashTargetPage, includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
 
 type MaterialStatus = "pending" | "published" | "rejected" | "archived";
@@ -91,6 +95,10 @@ function statusBadge(status: MaterialStatus, isEn: boolean) {
   return { label: isEn ? "Pending review" : "Chờ admin duyệt", className: "badge badge-blue", Icon: Clock3 };
 }
 
+const MATERIALS_PAGE_SIZE = 8;
+const MATERIALS_BATCH_SIZE = 40;
+const MY_MATERIALS_PAGE_SIZE = 5;
+
 export default function MaterialsPage() {
   const { user, userRole, locale } = useApp();
   const isEn = locale === "en";
@@ -99,6 +107,10 @@ export default function MaterialsPage() {
   const [items, setItems] = useState<MaterialItem[]>([]);
   const [myItems, setMyItems] = useState<MaterialItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [page, setPage] = useState(1);
+  const [myPage, setMyPage] = useState(1);
   const [loadingMine, setLoadingMine] = useState(false);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("Tất cả");
@@ -113,6 +125,9 @@ export default function MaterialsPage() {
   const [summary, setSummary] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const listTopRef = useRef<HTMLDivElement | null>(null);
+  const myListTopRef = useRef<HTMLElement | null>(null);
 
   const isAdmin = userRole === "admin" || userRole === "super_admin";
 
@@ -129,29 +144,38 @@ export default function MaterialsPage() {
     }
     setLoading(true);
     setError("");
+    lastDocRef.current = null;
+    setHasMore(false);
     try {
+      let rows: MaterialItem[];
       try {
         const snap = await getDocs(
-          query(collection(db, "materials"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(40)),
+          query(collection(db, "materials"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(MATERIALS_BATCH_SIZE)),
         );
-        const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MaterialItem));
-        const withTarget = await includeSearchTarget(db, "materials", rows);
-        setItems(withTarget);
+        rows = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MaterialItem));
+        lastDocRef.current = snap.docs[snap.docs.length - 1] ?? null;
+        setHasMore(snap.docs.length === MATERIALS_BATCH_SIZE);
       } catch (indexErr) {
         const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
         if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
           const fallbackSnap = await getDocs(
-            query(collection(db, "materials"), where("status", "==", "published"), limit(40)),
+            query(collection(db, "materials"), where("status", "==", "published"), limit(MATERIALS_BATCH_SIZE)),
           );
-          const sorted = fallbackSnap.docs
+          rows = fallbackSnap.docs
             .map((d) => ({ id: d.id, ...d.data() } as MaterialItem))
             .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-          const withTarget = await includeSearchTarget(db, "materials", sorted);
-          setItems(withTarget);
         } else {
           throw indexErr;
         }
       }
+      try {
+        rows = await includeSearchTarget(db, "materials", rows);
+      } catch {
+        /* Search result target is optional; keep the feed usable. */
+      }
+      setItems(rows);
+      const targetPage = getHashTargetPage(rows, MATERIALS_PAGE_SIZE);
+      if (targetPage) setPage(targetPage);
     } catch (err) {
       setError(isEnRef.current ? "Unable to load materials from Firestore." : "Không thể tải danh sách tài liệu từ Firestore.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
@@ -161,6 +185,40 @@ export default function MaterialsPage() {
       setLoading(false);
     }
   }, []);
+
+  const loadMorePublished = useCallback(async () => {
+    if (!db || !lastDocRef.current || loadingMore) return;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, "materials"),
+          where("status", "==", "published"),
+          orderBy("createdAt", "desc"),
+          startAfter(lastDocRef.current),
+          limit(MATERIALS_BATCH_SIZE),
+        ),
+      );
+      lastDocRef.current = snap.docs[snap.docs.length - 1] ?? lastDocRef.current;
+      setHasMore(snap.docs.length === MATERIALS_BATCH_SIZE);
+      const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MaterialItem));
+      if (rows.length > 0) {
+        setItems((current) => {
+          const seen = new Set(current.map((item) => item.id));
+          const appended = rows.filter((item) => !seen.has(item.id));
+          return appended.length > 0 ? [...current, ...appended] : current;
+        });
+      }
+    } catch (err) {
+      setError(isEnRef.current ? "Unable to load more materials." : "Không thể tải thêm tài liệu cũ hơn.");
+      if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
+        logFirestoreError(err, OperationType.LIST, "materials");
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore]);
 
   useEffect(() => {
     let active = true;
@@ -285,6 +343,7 @@ export default function MaterialsPage() {
       };
 
       setMyItems((prev) => [createdItem, ...prev]);
+      setMyPage(1);
       setTitle("");
       setSummary("");
       setSourceUrl("");
@@ -317,7 +376,6 @@ export default function MaterialsPage() {
     }
   }
 
-  useSearchTargetHighlight(items);
   const filtered = useMemo(
     () =>
       items.filter(
@@ -327,6 +385,39 @@ export default function MaterialsPage() {
       ),
     [items, category, search],
   );
+  const totalPages = Math.max(1, Math.ceil(filtered.length / MATERIALS_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pagedItems = useMemo(
+    () => filtered.slice((currentPage - 1) * MATERIALS_PAGE_SIZE, currentPage * MATERIALS_PAGE_SIZE),
+    [filtered, currentPage],
+  );
+  const myTotalPages = Math.max(1, Math.ceil(myItems.length / MY_MATERIALS_PAGE_SIZE));
+  const currentMyPage = Math.min(myPage, myTotalPages);
+  const pagedMyItems = useMemo(
+    () => myItems.slice((currentMyPage - 1) * MY_MATERIALS_PAGE_SIZE, currentMyPage * MY_MATERIALS_PAGE_SIZE),
+    [myItems, currentMyPage],
+  );
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const targetPage = getHashTargetPage(filtered, MATERIALS_PAGE_SIZE);
+      if (targetPage) setPage(targetPage);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [filtered]);
+
+  useSearchTargetHighlight(pagedItems);
+
+  function handlePageChange(nextPage: number) {
+    setPage(nextPage);
+    scrollToListAnchor(listTopRef.current);
+  }
+
+  function handleMyPageChange(nextPage: number) {
+    setMyPage(nextPage);
+    scrollToListAnchor(myListTopRef.current);
+  }
 
   return (
     <>
@@ -444,14 +535,14 @@ export default function MaterialsPage() {
       {error && !(!loading && items.length === 0) && <div className="alert" role="status">{error}</div>}
       {notice && <div className="alert success" role="status">{notice}</div>}
 
-      <div className="card card-pad" style={{ marginBottom: 18 }}>
+      <div ref={listTopRef} className="card card-pad pagination-anchor" style={{ marginBottom: 18 }}>
         <div className="toolbar" role="search">
           <div className="search-wrap">
             <Search size={16} aria-hidden="true" />
             <input
               className="search-input"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
               placeholder={isEn ? "Search textbooks, outlines, slides or authors..." : "Tìm giáo trình, đề cương, slide, tác giả..."}
               aria-label={isEn ? "Search learning materials" : "Tìm kiếm tài liệu học tập"}
             />
@@ -464,7 +555,7 @@ export default function MaterialsPage() {
               key={c}
               type="button"
               aria-pressed={category === c}
-              onClick={() => setCategory(c)}
+              onClick={() => { setCategory(c); setPage(1); }}
               className={`btn ${category === c ? "btn-primary" : "btn-outline"}`}
               style={{ minHeight: 33, padding: "0 12px" }}
             >
@@ -479,42 +570,56 @@ export default function MaterialsPage() {
           <EmptyState icon={BookOpen} title={isEn ? "No approved materials" : "Chưa có tài liệu được duyệt"} description={isEn ? "Use Submit material to contribute a useful resource. It will appear after review." : "Hãy đóng góp tài liệu hữu ích bằng nút Đăng tài liệu. Tài liệu sẽ hiển thị tại đây sau khi quản trị viên duyệt."}/>
         </section>
       ) : (
-        <div className="grid two-col">
-          {filtered.map((item) => {
-            const safeUrl = safeExternalUrl(item.sourceUrl);
-            return (
-              <article className="card item-card" key={item.id} id={item.id}>
-                <div className="item-meta">
-                  <span className="badge badge-blue">{localizeMaterialLabel(item.category, isEn)}</span>
-                  <span className="badge badge-green">{isEn ? "Approved" : "Đã duyệt"}</span>
-                  <span>·</span>
-                  <span>{item.authorName}</span>
-                </div>
-                <h3>{item.title}</h3>
-                <p>{item.summary}</p>
-                <div className="item-footer">
-                  <span>{localizeMaterialLabel(item.format || "Tài liệu tham khảo", isEn)}</span>
-                  <span>
-                    <CalendarClock size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                    {formatDate(item.createdAt)}
-                  </span>
-                </div>
-                <div className="toolbar" style={{ marginTop: 14 }}>
-                  <BookmarkButton itemId={item.id} itemType="material" title={item.title} path="/materials" category={item.category} />
-                  {safeUrl && (
-                    <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
-                      {isEn ? "Open material" : "Mở tài liệu"} <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
-                    </a>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-        </div>
+        <>
+          <div className="grid two-col">
+            {pagedItems.map((item) => {
+              const safeUrl = safeExternalUrl(item.sourceUrl);
+              return (
+                <article className="card item-card" key={item.id} id={item.id}>
+                  <div className="item-meta">
+                    <span className="badge badge-blue">{localizeMaterialLabel(item.category, isEn)}</span>
+                    <span className="badge badge-green">{isEn ? "Approved" : "Đã duyệt"}</span>
+                    <span>·</span>
+                    <span>{item.authorName}</span>
+                  </div>
+                  <h3>{item.title}</h3>
+                  <p>{item.summary}</p>
+                  <div className="item-footer">
+                    <span>{localizeMaterialLabel(item.format || "Tài liệu tham khảo", isEn)}</span>
+                    <span>
+                      <CalendarClock size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
+                      {formatDate(item.createdAt)}
+                    </span>
+                  </div>
+                  <div className="toolbar" style={{ marginTop: 14 }}>
+                    <BookmarkButton itemId={item.id} itemType="material" title={item.title} path="/materials" category={item.category} />
+                    {safeUrl && (
+                      <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
+                        {isEn ? "Open material" : "Mở tài liệu"} <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
+                      </a>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          <Pagination
+            currentPage={currentPage}
+            totalPages={totalPages}
+            totalItems={filtered.length}
+            pageSize={MATERIALS_PAGE_SIZE}
+            onPageChange={handlePageChange}
+            isEn={isEn}
+            itemLabel={isEn ? "materials" : "tài liệu"}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={() => void loadMorePublished()}
+          />
+        </>
       )}
 
       {user && user.emailVerified && (myItems.length > 0 || loadingMine) && (
-        <section className="card card-pad" style={{ marginTop: 22 }}>
+        <section ref={myListTopRef} className="card card-pad pagination-anchor" style={{ marginTop: 22 }}>
           <div className="panel-head">
             <div>
               <h2 className="section-title">{isEn ? "Your submissions" : "Tài liệu bạn đã gửi"}</h2>
@@ -526,53 +631,64 @@ export default function MaterialsPage() {
           {loadingMine ? (
             <LoadingSkeleton rows={3} label={isEn ? "Loading your submissions" : "Đang tải tài liệu đã gửi"}/>
           ) : (
-            <div className="list">
-              {myItems.map((item) => {
-                const badge = statusBadge(item.status, isEn);
-                const StatusIcon = badge.Icon;
-                const safeUrl = safeExternalUrl(item.sourceUrl);
-                const canDelete = item.status === "pending" || item.status === "rejected";
-                return (
-                  <div className="list-row" key={item.id}>
-                    <div className="list-icon">
-                      <StatusIcon size={17} />
-                    </div>
-                    <div className="list-main">
-                      <div className="toolbar" style={{ justifyContent: "space-between", gap: 8 }}>
-                        <strong>{item.title}</strong>
-                        <span className={badge.className}>{badge.label}</span>
+            <>
+              <div className="list">
+                {pagedMyItems.map((item) => {
+                  const badge = statusBadge(item.status, isEn);
+                  const StatusIcon = badge.Icon;
+                  const safeUrl = safeExternalUrl(item.sourceUrl);
+                  const canDelete = item.status === "pending" || item.status === "rejected";
+                  return (
+                    <div className="list-row" key={item.id}>
+                      <div className="list-icon">
+                        <StatusIcon size={17} />
                       </div>
-                      <p>
-                        {item.category}
-                        {item.format ? ` · ${item.format}` : ""} · {isEn ? "Submitted" : "Gửi ngày"} {formatDate(item.createdAt)}
-                      </p>
-                      {item.reviewNote && (
-                        <p style={{ color: "var(--red)", marginTop: 4 }}>{isEn ? "Review note:" : "Ghi chú duyệt:"} {item.reviewNote}</p>
-                      )}
-                      <div className="toolbar" style={{ marginTop: 8 }}>
-                        {safeUrl && (
-                          <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
-                            {isEn ? "View link" : "Xem liên kết"} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
-                          </a>
+                      <div className="list-main">
+                        <div className="toolbar" style={{ justifyContent: "space-between", gap: 8 }}>
+                          <strong>{item.title}</strong>
+                          <span className={badge.className}>{badge.label}</span>
+                        </div>
+                        <p>
+                          {item.category}
+                          {item.format ? ` · ${item.format}` : ""} · {isEn ? "Submitted" : "Gửi ngày"} {formatDate(item.createdAt)}
+                        </p>
+                        {item.reviewNote && (
+                          <p style={{ color: "var(--red)", marginTop: 4 }}>{isEn ? "Review note:" : "Ghi chú duyệt:"} {item.reviewNote}</p>
                         )}
-                        {canDelete && (
-                          <button
-                            type="button"
-                            className="btn btn-danger"
-                            style={{ minHeight: 28, padding: "0 10px", fontSize: 11 }}
-                            disabled={deletingId === item.id}
-                            onClick={() => void removeMySubmission(item)}
-                          >
-                            <Trash2 size={12} />
-                            {deletingId === item.id ? (isEn ? "Removing..." : "Đang xóa...") : (isEn ? "Withdraw" : "Rút lại")}
-                          </button>
-                        )}
+                        <div className="toolbar" style={{ marginTop: 8 }}>
+                          {safeUrl && (
+                            <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
+                              {isEn ? "View link" : "Xem liên kết"} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
+                            </a>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              className="btn btn-danger"
+                              style={{ minHeight: 28, padding: "0 10px", fontSize: 11 }}
+                              disabled={deletingId === item.id}
+                              onClick={() => void removeMySubmission(item)}
+                            >
+                              <Trash2 size={12} />
+                              {deletingId === item.id ? (isEn ? "Removing..." : "Đang xóa...") : (isEn ? "Withdraw" : "Rút lại")}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+              <Pagination
+                currentPage={currentMyPage}
+                totalPages={myTotalPages}
+                totalItems={myItems.length}
+                pageSize={MY_MATERIALS_PAGE_SIZE}
+                onPageChange={handleMyPageChange}
+                isEn={isEn}
+                itemLabel={isEn ? "submissions" : "tài liệu"}
+              />
+            </>
           )}
         </section>
       )}

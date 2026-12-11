@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import Image from "next/image";
 import {
   addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy,
-  query, runTransaction, serverTimestamp, updateDoc, where,
+  query, runTransaction, serverTimestamp, startAfter, updateDoc, where,
+  type DocumentData, type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from "firebase/storage";
 import {
@@ -15,6 +16,7 @@ import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
+import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { db, storage } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
@@ -52,11 +54,17 @@ function toMillis(ts: unknown): number {
   return 0;
 }
 
+const FORUM_PAGE_SIZE = 8;
+const FORUM_BATCH_SIZE = 40;
+
 export default function ForumPage() {
   const { user, locale } = useApp();
   const isEn = locale === "en";
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [page, setPage] = useState(1);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [category, setCategory] = useState("Học tập");
@@ -73,6 +81,8 @@ export default function ForumPage() {
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState("");
   const handledPostRef = useRef<string | null>(null);
+  const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const listTopRef = useRef<HTMLDivElement | null>(null);
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const writeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -151,10 +161,12 @@ export default function ForumPage() {
   useEffect(() => {
     const postId = new URLSearchParams(window.location.search).get("post");
     if (!postId || !db || handledPostRef.current === postId) return;
-    const target = posts.find(post => post.id === postId);
-    if (target) {
+    const targetIndex = posts.findIndex(post => post.id === postId);
+    if (targetIndex >= 0) {
       handledPostRef.current = postId;
+      const targetPage = Math.floor(targetIndex / FORUM_PAGE_SIZE) + 1;
       Promise.resolve().then(() => {
+        setPage(targetPage);
         setExpanded(current => current[postId] ? current : ({ ...current, [postId]: true }));
         void loadComments(postId);
       });
@@ -167,6 +179,7 @@ export default function ForumPage() {
       const data = snap.data() as Omit<Post, "id">;
       const [signedPost] = await signPostMedia([{ id: postId, ...data }]);
       setPosts(current => current.some(post => post.id === postId) ? current : [signedPost, ...current]);
+      setPage(1);
       setExpanded(current => ({ ...current, [postId]: true }));
       void loadComments(postId);
     }).catch(() => setError(isEnRef.current ? "Unable to open the requested post." : "Không thể mở bài viết được yêu cầu."));
@@ -220,15 +233,19 @@ export default function ForumPage() {
     if (!db) { setLoading(false); return; }
     setLoading(true);
     setError("");
+    lastDocRef.current = null;
+    setHasMore(false);
     try {
       let rows: Post[] = [];
       try {
-        const snap = await getDocs(query(collection(db, "forumPosts"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(40)));
+        const snap = await getDocs(query(collection(db, "forumPosts"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(FORUM_BATCH_SIZE)));
         rows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Post));
+        lastDocRef.current = snap.docs[snap.docs.length - 1] ?? null;
+        setHasMore(snap.docs.length === FORUM_BATCH_SIZE);
       } catch (indexErr) {
         const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
         if (code === "failed-precondition" || (indexErr instanceof Error && /index/i.test(indexErr.message))) {
-          const snap = await getDocs(query(collection(db, "forumPosts"), where("status", "==", "published"), limit(40)));
+          const snap = await getDocs(query(collection(db, "forumPosts"), where("status", "==", "published"), limit(FORUM_BATCH_SIZE)));
           rows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Post)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
         } else throw indexErr;
       }
@@ -240,6 +257,42 @@ export default function ForumPage() {
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) logFirestoreError(err, OperationType.LIST, "forumPosts");
     } finally { setLoading(false); }
   }, [signPostMedia]);
+
+  const loadMorePosts = useCallback(async () => {
+    if (!db || !lastDocRef.current || loadingMore) return;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, "forumPosts"),
+          where("status", "==", "published"),
+          orderBy("createdAt", "desc"),
+          startAfter(lastDocRef.current),
+          limit(FORUM_BATCH_SIZE),
+        ),
+      );
+      lastDocRef.current = snap.docs[snap.docs.length - 1] ?? lastDocRef.current;
+      setHasMore(snap.docs.length === FORUM_BATCH_SIZE);
+      const rawRows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Post));
+      if (rawRows.length === 0) return;
+      const signedRows = await signPostMedia(rawRows);
+      setPosts((current) => {
+        const seen = new Set(current.map((item) => item.id));
+        const appended = signedRows.filter((item) => !seen.has(item.id));
+        return appended.length > 0 ? [...current, ...appended] : current;
+      });
+      setLikeCounts((current) => ({
+        ...current,
+        ...Object.fromEntries(rawRows.map((post) => [post.id, Math.max(0, Number(post.reactionCount) || 0)])),
+      }));
+    } catch (err) {
+      setError(isEnRef.current ? "Unable to load older posts." : "Không thể tải thêm bài viết cũ hơn.");
+      if (err instanceof Error && /permission|insufficient/i.test(err.message)) logFirestoreError(err, OperationType.LIST, "forumPosts");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, signPostMedia]);
 
   useEffect(() => {
     let active = true;
@@ -362,6 +415,7 @@ export default function ForumPage() {
       void syncSearchIndex(user, "forumPosts", ref.id).catch(() => setError(isEn ? "Post published, but search indexing is delayed. Please retry later." : "Bài viết đã đăng nhưng chỉ mục tìm kiếm chưa cập nhật. Vui lòng thử lại sau."));
       setPosts((current) => [{ id: ref.id, title: cleanTitle, content: cleanContent, category: cleanCategory, authorId: user.uid, authorName, createdAt: new Date(), ...(uploadedPath ? { imagePath: uploadedPath } : {}), ...(imageUrl ? { imageUrl } : {}), reactionCount: 0 }, ...current]);
       setLikeCounts(current => ({ ...current, [ref.id]: 0 }));
+      setPage(1);
       resetComposer();
     } catch (err) {
       if (uploadedPath && user) {
@@ -560,12 +614,23 @@ export default function ForumPage() {
   }
 
   const filtered = useMemo(() => posts.filter((post) => `${post.title} ${post.content} ${post.category} ${post.authorName}`.toLocaleLowerCase().includes(queryText.toLocaleLowerCase())), [posts, queryText]);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / FORUM_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pagedPosts = useMemo(
+    () => filtered.slice((currentPage - 1) * FORUM_PAGE_SIZE, currentPage * FORUM_PAGE_SIZE),
+    [filtered, currentPage],
+  );
+
+  function handlePageChange(nextPage: number) {
+    setPage(nextPage);
+    scrollToListAnchor(listTopRef.current);
+  }
 
   return <>
     <PageHeading eyebrow="COMMUNITY DISCUSSION" title="Forum" description={isEn ? "A space for STP members to discuss, ask questions and share knowledge." : "Không gian trao đổi, hỏi đáp và chia sẻ kiến thức dành cho thành viên STP."} action={<button ref={writeBtnRef} type="button" className="btn btn-primary" onClick={() => { setError(""); setOpen(true); }}><Plus size={15} aria-hidden="true"/>{isEn ? "Write a post" : "Viết bài"}</button>} />
     {error && !(!loading && posts.length === 0) && <div className="alert" role="status">{error}</div>}
-    <div className="toolbar" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => setQueryText(event.target.value)} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><span className="badge">{posts.length} {isEn ? "posts" : "bài viết"}</span></div>
-    <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : error && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={error} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : filtered.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
+    <div ref={listTopRef} className="toolbar pagination-anchor" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => { setQueryText(event.target.value); setPage(1); }} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><span className="badge">{filtered.length}{hasMore ? "+" : ""} {isEn ? "posts" : "bài viết"}</span></div>
+    <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : error && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={error} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : pagedPosts.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
       {user?.uid === post.authorId && <div className="forum-post-actions"><button type="button" className="forum-icon-action" aria-label={isEn ? "Edit post" : "Sửa bài viết"} title={isEn ? "Edit" : "Sửa"} onClick={() => void editPost(post)}><PencilLine size={16} aria-hidden="true"/></button><button type="button" className="forum-icon-action is-danger" aria-label={isEn ? "Delete post" : "Xóa bài viết"} title={isEn ? "Delete" : "Xóa"} onClick={() => void deletePost(post)}><Trash2 size={16} aria-hidden="true"/></button></div>}
       <div className="item-meta forum-post-meta"><span className="badge badge-blue">{localizedCategory(post.category, isEn)}</span><span aria-hidden="true">·</span><span>{post.authorName}</span><span aria-hidden="true">·</span><span>{formatDate(post.createdAt)}</span>{Boolean(post.updatedAt) && <span className="forum-edited">· {isEn ? "Edited" : "Đã chỉnh sửa"}</span>}</div>
       <h3 className="forum-post-title">{post.title}</h3>
@@ -579,6 +644,20 @@ export default function ForumPage() {
       </div></div>
       {expanded[post.id] && <div className="comment-thread"><h4>{isEn ? "Discussion" : "Thảo luận"}</h4>{!comments[post.id] ? <LoadingSkeleton rows={2} label={isEn ? "Loading comments" : "Đang tải bình luận"}/> : comments[post.id].length === 0 ? <p className="muted">{isEn ? "No comments yet." : "Chưa có bình luận."}</p> : comments[post.id].map((comment) => <div className="comment-row" key={comment.id}><strong>{comment.authorName}</strong><p>{comment.content}</p><span>{formatDate(comment.createdAt)}</span></div>)}{user && <div className="comment-compose"><textarea rows={2} maxLength={2000} value={commentDrafts[post.id] || ""} onChange={(event) => setCommentDrafts((current) => ({ ...current, [post.id]: event.target.value }))} placeholder={isEn ? "Write a comment..." : "Viết bình luận..."} aria-label={isEn ? "Write a comment" : "Viết bình luận"}/><button type="button" className="btn btn-primary" disabled={busyId === post.id || !(commentDrafts[post.id] || "").trim()} onClick={() => void submitComment(post.id)}><Send size={14} aria-hidden="true"/>{isEn ? "Send" : "Gửi"}</button></div>}</div>}
     </article>)}</div>
+    {!loading && !(error && posts.length === 0) && (
+      <Pagination
+        currentPage={currentPage}
+        totalPages={totalPages}
+        totalItems={filtered.length}
+        pageSize={FORUM_PAGE_SIZE}
+        onPageChange={handlePageChange}
+        isEn={isEn}
+        itemLabel={isEn ? "posts" : "bài viết"}
+        hasMore={hasMore}
+        loadingMore={loadingMore}
+        onLoadMore={() => void loadMorePosts()}
+      />
+    )}
 
     {open && <div className="forum-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !publishing) resetComposer(); }}>
       <section ref={modalRef} className="forum-composer-modal" role="dialog" aria-modal="true" aria-labelledby="forum-composer-title">

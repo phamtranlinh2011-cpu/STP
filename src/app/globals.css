@@ -409,3 +409,20 @@ html[data-reduced-motion="true"] .report-action-btn:hover,
 html[data-reduced-motion="true"] .forum-attachment-link:hover .forum-attachment-image,
 html[data-reduced-motion="true"] .auth-locale-row .lang-button:hover{transform:none!important}
 
+/* Pagination */
+.pagination-anchor{scroll-margin-top:94px}
+.pagination-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:20px;padding:13px 16px;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:0 8px 24px rgba(20,48,88,.045)}
+.pagination-meta{font-size:12px;color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
+.pagination-meta strong{color:var(--ink);font-weight:800}
+.pagination-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+.pagination-controls{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.pagination-btn{min-width:36px;min-height:36px;padding:0 10px;border-radius:10px;font-size:12px;font-variant-numeric:tabular-nums}
+.pagination-ellipsis{display:inline-grid;place-items:center;min-width:24px;height:36px;color:var(--muted);font-size:12px;font-weight:700;user-select:none}
+.pagination-load-more{min-height:36px;padding:0 13px;border-radius:10px;font-size:12px}
+@media(max-width:640px){
+  .pagination-bar{padding:12px 13px;gap:10px}
+  .pagination-actions{width:100%;margin-left:0;justify-content:space-between}
+  .pagination-btn{min-width:33px;min-height:33px;padding:0 8px}
+  .pagination-load-more{min-height:33px;padding:0 11px;font-size:11px}
+}
+

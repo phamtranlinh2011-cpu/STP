@@ -312,22 +312,31 @@ service cloud.firestore {
       return (val is int || val is float) && val >= 0 && val <= maxVal;
     }
 
+    function isValidDrlTotal(score, rawSum) {
+      return (rawSum <= 100 && score >= rawSum - 0.01 && score <= rawSum + 0.01)
+        || (rawSum > 100 && score == 100);
+    }
+
     function isValidDrlRecord(data) {
       return data.keys().hasAll(['uid', 'semester', 'score', 'syncedAt'])
-        && data.keys().hasOnly(['uid', 'semester', 'score', 'studyScore', 'disciplineScore', 'activityScore', 'citizenScore', 'leadershipScore', 'note', 'syncedAt'])
+        && data.keys().hasOnly(['uid', 'semester', 'score', 'studyScore', 'disciplineScore', 'activityScore', 'citizenScore', 'leadershipScore', 'bonusScore', 'note', 'syncedAt'])
         && data.uid is string && isValidId(data.uid)
         && data.semester is string && data.semester.size() >= 2 && data.semester.size() <= 32
         && isValidDrlScore(data.score, 100)
         && (!('studyScore' in data) || isValidDrlScore(data.studyScore, 20))
-        && (!('disciplineScore' in data) || isValidDrlScore(data.disciplineScore, 25))
+        && (!('disciplineScore' in data) || isValidDrlScore(data.disciplineScore, 20))
         && (!('activityScore' in data) || isValidDrlScore(data.activityScore, 20))
-        && (!('citizenScore' in data) || isValidDrlScore(data.citizenScore, 25))
-        && (!('leadershipScore' in data) || isValidDrlScore(data.leadershipScore, 10))
+        && (!('citizenScore' in data) || isValidDrlScore(data.citizenScore, 20))
+        && (!('leadershipScore' in data) || isValidDrlScore(data.leadershipScore, 20))
+        && (!('bonusScore' in data) || isValidDrlScore(data.bonusScore, 20))
         && (
-          (!('studyScore' in data) && !('disciplineScore' in data) && !('activityScore' in data) && !('citizenScore' in data) && !('leadershipScore' in data))
+          (!('studyScore' in data) && !('disciplineScore' in data) && !('activityScore' in data) && !('citizenScore' in data) && !('leadershipScore' in data) && !('bonusScore' in data))
           || (
-            data.keys().hasAll(['studyScore', 'disciplineScore', 'activityScore', 'citizenScore', 'leadershipScore'])
-            && data.score == data.studyScore + data.disciplineScore + data.activityScore + data.citizenScore + data.leadershipScore
+            data.keys().hasAll(['studyScore', 'disciplineScore', 'activityScore', 'citizenScore', 'leadershipScore', 'bonusScore'])
+            && isValidDrlTotal(
+              data.score,
+              data.studyScore + data.disciplineScore + data.activityScore + data.citizenScore + data.leadershipScore + data.bonusScore
+            )
           )
         )
         && (!('note' in data) || (data.note is string && data.note.size() <= 500))
@@ -433,6 +442,19 @@ service cloud.firestore {
         && (!('emailVerifiedAt' in data) || data.emailVerifiedAt == request.time);
     }
 
+    function isValidSha256ClaimId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidClientClaimCreate(data) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'createdAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
     match /users/{uid} {
       allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
       allow list: if isSuperAdmin();
@@ -475,7 +497,18 @@ service cloud.firestore {
     }
 
     match /publicProfiles/{memberId} {
-      allow get: if isValidMemberId(memberId) && isVerifiedUser() && 'uid' in existing() && (existing().uid == request.auth.uid || ((!('profileVisibility' in existing()) || existing().profileVisibility != 'private') && !exists(/databases/$(database)/documents/userBlocks/$(existing().uid + '_' + request.auth.uid))));
+      allow get: if isValidMemberId(memberId)
+        && hasVerifiedEmail()
+        && (
+          resource == null
+          || ('uid' in existing() && existing().uid == request.auth.uid)
+          || (
+            isVerifiedUser()
+            && 'uid' in existing()
+            && (!('profileVisibility' in existing()) || existing().profileVisibility != 'private')
+            && !exists(/databases/$(database)/documents/userBlocks/$(existing().uid + '_' + request.auth.uid))
+          )
+        );
       allow list: if false;
       allow create: if isValidMemberId(memberId)
         && hasVerifiedEmail()
@@ -561,6 +594,84 @@ service cloud.firestore {
     match /emailClaims/{claimId} { allow read, write: if false; }
     match /usernameClaims/{claimId} { allow read, write: if false; }
     match /studentIdClaims/{claimId} { allow read, write: if false; }
+
+    match /clientUsernameClaims/{claimId} {
+      allow get: if isValidSha256ClaimId(claimId)
+        && isSignedIn()
+        && (
+          resource == null
+          || ('uid' in existing() && existing().uid == request.auth.uid)
+          || isAdmin()
+        );
+      allow list: if false;
+      allow create: if isValidSha256ClaimId(claimId)
+        && isSignedIn()
+        && isValidClientClaimCreate(incoming())
+        && (
+          isAdmin() ||
+          (
+            !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && (
+              !exists(/databases/$(database)/documents/pendingRegistrations/$(request.auth.uid))
+              || existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            )
+            && (
+              existsAfter(/databases/$(database)/documents/pendingRegistrations/$(request.auth.uid))
+              || existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            )
+          )
+        );
+      allow update: if false;
+      allow delete: if isValidSha256ClaimId(claimId) && (
+        isAdmin() ||
+        (
+          isSignedIn()
+          && !hasVerifiedEmail()
+          && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && 'uid' in existing()
+          && existing().uid == request.auth.uid
+        )
+      );
+    }
+
+    match /clientStudentIdClaims/{claimId} {
+      allow get: if isValidSha256ClaimId(claimId)
+        && isSignedIn()
+        && (
+          resource == null
+          || ('uid' in existing() && existing().uid == request.auth.uid)
+          || isAdmin()
+        );
+      allow list: if false;
+      allow create: if isValidSha256ClaimId(claimId)
+        && isSignedIn()
+        && isValidClientClaimCreate(incoming())
+        && (
+          isAdmin() ||
+          (
+            !exists(/databases/$(database)/documents/privateUsers/$(request.auth.uid))
+            && (
+              !exists(/databases/$(database)/documents/pendingRegistrations/$(request.auth.uid))
+              || existsAfter(/databases/$(database)/documents/privateUsers/$(request.auth.uid))
+            )
+            && (
+              existsAfter(/databases/$(database)/documents/pendingRegistrations/$(request.auth.uid))
+              || existsAfter(/databases/$(database)/documents/privateUsers/$(request.auth.uid))
+            )
+          )
+        );
+      allow update: if false;
+      allow delete: if isValidSha256ClaimId(claimId) && (
+        isAdmin() ||
+        (
+          isSignedIn()
+          && !hasVerifiedEmail()
+          && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && 'uid' in existing()
+          && existing().uid == request.auth.uid
+        )
+      );
+    }
 
     match /forumPosts/{postId} {
       allow get: if isValidId(postId) && (existing().status == 'published' || isAdmin());
@@ -742,7 +853,7 @@ service cloud.firestore {
           (
             existing().uid == request.auth.uid
             && incoming().uid == existing().uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['semester', 'score', 'studyScore', 'disciplineScore', 'activityScore', 'citizenScore', 'leadershipScore', 'note', 'syncedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['semester', 'score', 'studyScore', 'disciplineScore', 'activityScore', 'citizenScore', 'leadershipScore', 'bonusScore', 'note', 'syncedAt'])
           )
         );
       allow delete: if isValidId(recordId) && (isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid));

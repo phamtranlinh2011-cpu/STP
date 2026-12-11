@@ -44,16 +44,60 @@ type DrlRecord = {
   activityScore?: number;
   citizenScore?: number;
   leadershipScore?: number;
+  bonusScore?: number;
   note?: string;
   syncedAt?: unknown;
 };
 
 const CRITERIA = [
-  { key: "studyScore" as const, label: "1. Ý thức tham gia học tập", max: 20 },
-  { key: "disciplineScore" as const, label: "2. Ý thức chấp hành nội quy, quy chế", max: 25 },
-  { key: "activityScore" as const, label: "3. Hoạt động chính trị, xã hội, văn hóa, thể thao", max: 20 },
-  { key: "citizenScore" as const, label: "4. Ý thức công dân trong quan hệ cộng đồng", max: 25 },
-  { key: "leadershipScore" as const, label: "5. Công tác cán bộ lớp, đoàn thể & thành tích", max: 10 },
+  {
+    key: "studyScore" as const,
+    labelVi: "1. Học tập / Học thuật",
+    labelEn: "1. Study / Academics",
+    shortVi: "1. Học tập / Học thuật (tối đa 20)",
+    shortEn: "1. Study / Academics (max 20)",
+    max: 20,
+  },
+  {
+    key: "disciplineScore" as const,
+    labelVi: "2. Chấp hành nội quy, quy chế, quy định của trường",
+    labelEn: "2. Compliance with university rules & regulations",
+    shortVi: "2. Chấp hành nội quy, quy chế (tối đa 20)",
+    shortEn: "2. Rules & regulations compliance (max 20)",
+    max: 20,
+  },
+  {
+    key: "activityScore" as const,
+    labelVi: "3. Chính trị – xã hội, văn hóa, văn nghệ, thể thao",
+    labelEn: "3. Political, social, cultural & sports activities",
+    shortVi: "3. Chính trị – xã hội, văn nghệ, thể thao (tối đa 20)",
+    shortEn: "3. Political, cultural & sports (max 20)",
+    max: 20,
+  },
+  {
+    key: "citizenScore" as const,
+    labelVi: "4. Hoạt động cộng đồng, công tác xã hội, tình nguyện",
+    labelEn: "4. Community, social work & volunteering",
+    shortVi: "4. Cộng đồng, công tác xã hội, tình nguyện (tối đa 20)",
+    shortEn: "4. Community & volunteering (max 20)",
+    max: 20,
+  },
+  {
+    key: "leadershipScore" as const,
+    labelVi: "5. Tinh thần tiên phong, gương mẫu",
+    labelEn: "5. Pioneering & exemplary spirit",
+    shortVi: "5. Tinh thần tiên phong, gương mẫu (tối đa 20)",
+    shortEn: "5. Pioneering & exemplary spirit (max 20)",
+    max: 20,
+  },
+  {
+    key: "bonusScore" as const,
+    labelVi: "6. Điểm thưởng",
+    labelEn: "6. Bonus points",
+    shortVi: "6. Điểm thưởng (tối đa 20)",
+    shortEn: "6. Bonus points (max 20)",
+    max: 20,
+  },
 ];
 
 function toMillis(ts: unknown): number {
@@ -93,10 +137,11 @@ export default function DrlPage() {
 
   const [semester, setSemester] = useState("HK1 2026-2027");
   const [studyScore, setStudyScore] = useState("18");
-  const [disciplineScore, setDisciplineScore] = useState("25");
+  const [disciplineScore, setDisciplineScore] = useState("20");
   const [activityScore, setActivityScore] = useState("16");
-  const [citizenScore, setCitizenScore] = useState("25");
-  const [leadershipScore, setLeadershipScore] = useState("4");
+  const [citizenScore, setCitizenScore] = useState("16");
+  const [leadershipScore, setLeadershipScore] = useState("14");
+  const [bonusScore, setBonusScore] = useState("4");
   const [note, setNote] = useState("");
 
   const [saving, setSaving] = useState(false);
@@ -146,24 +191,28 @@ export default function DrlPage() {
     [records, selectedId],
   );
 
-  const computedTotal = useMemo(() => {
+  const rawTotal = useMemo(() => {
     const sum =
       clampNumber(studyScore, 20) +
-      clampNumber(disciplineScore, 25) +
+      clampNumber(disciplineScore, 20) +
       clampNumber(activityScore, 20) +
-      clampNumber(citizenScore, 25) +
-      clampNumber(leadershipScore, 10);
-    return Math.min(100, Math.round(sum * 10) / 10);
-  }, [studyScore, disciplineScore, activityScore, citizenScore, leadershipScore]);
+      clampNumber(citizenScore, 20) +
+      clampNumber(leadershipScore, 20) +
+      clampNumber(bonusScore, 20);
+    return Math.round(sum * 10) / 10;
+  }, [studyScore, disciplineScore, activityScore, citizenScore, leadershipScore, bonusScore]);
+
+  const computedTotal = useMemo(() => Math.min(100, rawTotal), [rawTotal]);
 
   function startNew() {
     setEditingId(null);
     setSemester("HK1 2026-2027");
     setStudyScore("18");
-    setDisciplineScore("25");
+    setDisciplineScore("20");
     setActivityScore("16");
-    setCitizenScore("25");
-    setLeadershipScore("4");
+    setCitizenScore("16");
+    setLeadershipScore("14");
+    setBonusScore("4");
     setNote("");
     setOpenForm(true);
     setMessage("");
@@ -172,11 +221,12 @@ export default function DrlPage() {
   function startEdit(rec: DrlRecord) {
     setEditingId(rec.id);
     setSemester(rec.semester);
-    setStudyScore(String(rec.studyScore ?? 0));
-    setDisciplineScore(String(rec.disciplineScore ?? 0));
-    setActivityScore(String(rec.activityScore ?? 0));
-    setCitizenScore(String(rec.citizenScore ?? 0));
-    setLeadershipScore(String(rec.leadershipScore ?? 0));
+    setStudyScore(String(Math.min(20, Math.max(0, Number(rec.studyScore ?? 0)))));
+    setDisciplineScore(String(Math.min(20, Math.max(0, Number(rec.disciplineScore ?? 0)))));
+    setActivityScore(String(Math.min(20, Math.max(0, Number(rec.activityScore ?? 0)))));
+    setCitizenScore(String(Math.min(20, Math.max(0, Number(rec.citizenScore ?? 0)))));
+    setLeadershipScore(String(Math.min(20, Math.max(0, Number(rec.leadershipScore ?? 0)))));
+    setBonusScore(String(Math.min(20, Math.max(0, Number(rec.bonusScore ?? 0)))));
     setNote(rec.note ?? "");
     setOpenForm(true);
     setMessage("");
@@ -206,11 +256,12 @@ export default function DrlPage() {
     }
 
     const s1 = clampNumber(studyScore, 20);
-    const s2 = clampNumber(disciplineScore, 25);
+    const s2 = clampNumber(disciplineScore, 20);
     const s3 = clampNumber(activityScore, 20);
-    const s4 = clampNumber(citizenScore, 25);
-    const s5 = clampNumber(leadershipScore, 10);
-    const total = Math.min(100, Math.round((s1 + s2 + s3 + s4 + s5) * 10) / 10);
+    const s4 = clampNumber(citizenScore, 20);
+    const s5 = clampNumber(leadershipScore, 20);
+    const s6 = clampNumber(bonusScore, 20);
+    const total = Math.min(100, Math.round((s1 + s2 + s3 + s4 + s5 + s6) * 10) / 10);
 
     const payload = {
       uid: user.uid,
@@ -221,6 +272,7 @@ export default function DrlPage() {
       activityScore: s3,
       citizenScore: s4,
       leadershipScore: s5,
+      bonusScore: s6,
       ...(cleanNote ? { note: cleanNote } : {}),
       syncedAt: serverTimestamp(),
     };
@@ -291,7 +343,7 @@ export default function DrlPage() {
       <PageHeading
         eyebrow="STUDENT INTELLIGENCE"
         title={isEn ? "Training points" : "Điểm rèn luyện"}
-        description={isEn ? "Track, calculate and store your training-point score by semester and assessment category." : "Theo dõi, tự tính và lưu trữ bảng điểm rèn luyện theo từng học kỳ và từng nhóm tiêu chí."}
+        description={isEn ? "Track, calculate and store your TDTU training-point score by semester across 6 categories (max 20 each, total capped at 100)." : "Theo dõi, tự tính và lưu trữ bảng điểm rèn luyện TDTU theo học kỳ với 6 hạng mục (mỗi mục tối đa 20 điểm, tổng ghi nhận tối đa 100)."}
         action={
           <button
             type="button"
@@ -312,10 +364,15 @@ export default function DrlPage() {
             <div>
               <h2 className="section-title">{editingId ? (isEn ? "Edit training points" : "Chỉnh sửa điểm DRL") : (isEn ? "Enter semester scores" : "Nhập điểm rèn luyện học kỳ")}</h2>
               <p className="section-subtitle">
-                {isEn ? "Estimated total:" : "Tổng điểm dự kiến:"} <strong>{computedTotal} / 100</strong> ({classifyScore(computedTotal, isEn)})
+                {isEn ? "Recorded total:" : "Tổng điểm ghi nhận:"} <strong>{computedTotal} / 100</strong> ({classifyScore(computedTotal, isEn)})
+                {rawTotal > 100 && (
+                  <span style={{ marginLeft: 8, color: "var(--blue)" }}>
+                    · {isEn ? `Raw sum ${rawTotal}/120, capped at 100` : `Tổng các mục ${rawTotal}/120, ghi nhận tối đa 100`}
+                  </span>
+                )}
               </p>
             </div>
-            <span className="badge badge-blue">{isEn ? "Private to your account" : "Lưu riêng cho tài khoản của bạn"}</span>
+            <span className="badge badge-blue">{isEn ? "Max 20/category · Cap 100" : "Tối đa 20/mục · Trần 100"}</span>
           </div>
 
           <form onSubmit={submitRecord}>
@@ -346,24 +403,28 @@ export default function DrlPage() {
 
             <div className="grid three-col" style={{ marginBottom: 14 }}>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c1">{isEn ? "1. Study (max 20)" : "1. Học tập (tối đa 20)" }</label>
+                <label htmlFor="drl-c1">{isEn ? CRITERIA[0].shortEn : CRITERIA[0].shortVi}</label>
                 <input id="drl-c1" type="number" min={0} max={20} step="0.5" value={studyScore} onChange={(e) => setStudyScore(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c2">{isEn ? "2. Discipline (max 25)" : "2. Nội quy (tối đa 25)" }</label>
-                <input id="drl-c2" type="number" min={0} max={25} step="0.5" value={disciplineScore} onChange={(e) => setDisciplineScore(e.target.value)} />
+                <label htmlFor="drl-c2">{isEn ? CRITERIA[1].shortEn : CRITERIA[1].shortVi}</label>
+                <input id="drl-c2" type="number" min={0} max={20} step="0.5" value={disciplineScore} onChange={(e) => setDisciplineScore(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c3">{isEn ? "3. Activities (max 20)" : "3. Hoạt động (tối đa 20)" }</label>
+                <label htmlFor="drl-c3">{isEn ? CRITERIA[2].shortEn : CRITERIA[2].shortVi}</label>
                 <input id="drl-c3" type="number" min={0} max={20} step="0.5" value={activityScore} onChange={(e) => setActivityScore(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c4">{isEn ? "4. Community (max 25)" : "4. Cộng đồng (tối đa 25)" }</label>
-                <input id="drl-c4" type="number" min={0} max={25} step="0.5" value={citizenScore} onChange={(e) => setCitizenScore(e.target.value)} />
+                <label htmlFor="drl-c4">{isEn ? CRITERIA[3].shortEn : CRITERIA[3].shortVi}</label>
+                <input id="drl-c4" type="number" min={0} max={20} step="0.5" value={citizenScore} onChange={(e) => setCitizenScore(e.target.value)} />
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="drl-c5">{isEn ? "5. Leadership / Union (max 10)" : "5. Cán bộ / Đoàn (tối đa 10)" }</label>
-                <input id="drl-c5" type="number" min={0} max={10} step="0.5" value={leadershipScore} onChange={(e) => setLeadershipScore(e.target.value)} />
+                <label htmlFor="drl-c5">{isEn ? CRITERIA[4].shortEn : CRITERIA[4].shortVi}</label>
+                <input id="drl-c5" type="number" min={0} max={20} step="0.5" value={leadershipScore} onChange={(e) => setLeadershipScore(e.target.value)} />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="drl-c6">{isEn ? CRITERIA[5].shortEn : CRITERIA[5].shortVi}</label>
+                <input id="drl-c6" type="number" min={0} max={20} step="0.5" value={bonusScore} onChange={(e) => setBonusScore(e.target.value)} />
               </div>
             </div>
 
@@ -438,7 +499,7 @@ export default function DrlPage() {
             <div>
               <h2 className="section-title">{isEn ? "Score breakdown" : "Phân tích điểm theo tiêu chí"}</h2>
               <p className="section-subtitle">
-                {activeRecord ? (isEn ? `Details for ${activeRecord.semester}` : `Chi tiết ${activeRecord.semester}`) : (isEn ? "Update your scores to see the five-category breakdown" : "Cập nhật bảng điểm để xem phân bổ theo 5 tiêu chí")}
+                {activeRecord ? (isEn ? `Details for ${activeRecord.semester} · Max 20 per category, total capped at 100` : `Chi tiết ${activeRecord.semester} · Mỗi mục tối đa 20, tổng ghi nhận tối đa 100`) : (isEn ? "Update your scores to see the 6-category breakdown (max 20 each)" : "Cập nhật bảng điểm để xem phân bổ theo 6 hạng mục (tối đa 20 điểm/mục)")}
               </p>
             </div>
             <span className={`badge ${activeRecord ? "badge-green" : ""}`}>
@@ -460,13 +521,13 @@ export default function DrlPage() {
             </div>
           ) : (
             <div className="grid" style={{ gap: 14 }}>
-              {CRITERIA.map((c, index) => {
+              {CRITERIA.map((c) => {
                 const val = Number(activeRecord[c.key] ?? 0);
                 const pct = Math.max(0, Math.min(100, (val / c.max) * 100));
                 return (
                   <div key={c.key}>
                     <div className="toolbar" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-                      <span style={{ fontWeight: 600, fontSize: 13 }}>{isEn ? ["1. Study participation","2. Compliance with rules and regulations","3. Political, social, cultural and sports activities","4. Civic responsibility in the community","5. Class, union leadership and achievements"][index] : c.label}</span>
+                      <span style={{ fontWeight: 600, fontSize: 13 }}>{isEn ? c.labelEn : c.labelVi}</span>
                       <span className="badge badge-blue">{val} / {c.max}</span>
                     </div>
                     <div className="progress">
@@ -475,6 +536,17 @@ export default function DrlPage() {
                   </div>
                 );
               })}
+              {(() => {
+                const sum = Math.round(CRITERIA.reduce((acc, item) => acc + Number(activeRecord[item.key] ?? 0), 0) * 10) / 10;
+                if (sum <= 100) return null;
+                return (
+                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 12 }}>
+                    {isEn
+                      ? `Raw sum across categories: ${sum} / 120 (recorded total capped at 100).`
+                      : `Tổng điểm cộng các hạng mục: ${sum} / 120 (điểm ghi nhận tối đa 100).`}
+                  </p>
+                );
+              })()}
               {activeRecord.note && (
                 <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
                   {isEn ? "Note:" : "Ghi chú:"} {activeRecord.note}

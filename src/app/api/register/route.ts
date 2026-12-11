@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { hashClientStudentIdClaim, hashClientUsernameClaim } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 const hash = (value: string) => {
@@ -68,10 +69,16 @@ export async function POST(request: Request) {
     if (isLimited) return NextResponse.json({ message: "Bạn đã đăng ký quá nhiều lần. Vui lòng thử lại sau 15 phút." }, { status: 429, headers: { "Retry-After": "900", "Cache-Control": "no-store" } });
     const user = await auth.createUser({ email, password, displayName: fullName, emailVerified: false, disabled: false });
     createdUid = user.uid;
+    const [clientUsernameHash, clientStudentIdHash] = await Promise.all([
+      hashClientUsernameClaim(username),
+      hashClientStudentIdClaim(studentId),
+    ]);
     const claims = [
       db.collection("emailClaims").doc(hash(emailIdentity)),
       db.collection("usernameClaims").doc(hash(username)),
-      db.collection("studentIdClaims").doc(hash(studentId))
+      db.collection("studentIdClaims").doc(hash(studentId)),
+      db.collection("clientUsernameClaims").doc(clientUsernameHash),
+      db.collection("clientStudentIdClaims").doc(clientStudentIdHash),
     ];
     claimRefs = claims;
     await db.runTransaction(async tx => {
@@ -79,7 +86,7 @@ export async function POST(request: Request) {
       const existing = await Promise.all([...claims.map(ref => tx.get(ref)), tx.get(counterRef)]);
       const claimSnaps = existing.slice(0, claims.length);
       const counterSnap = existing[claims.length];
-      const labels = ["Gmail", "Username", "Mã sinh viên"];
+      const labels = ["Gmail", "Username", "Mã sinh viên", "Username", "Mã sinh viên"];
       const duplicate = claimSnaps.findIndex(snap => snap.exists);
       if (duplicate >= 0) throw new Error(`${labels[duplicate]} đã được sử dụng.`);
       const nextNum = counterSnap.exists ? Number(counterSnap.data()?.current || 0) + 1 : 1;

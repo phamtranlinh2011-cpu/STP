@@ -4,15 +4,15 @@ import Link from "next/link";
 import { FormEvent, useState } from "react";
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   signInWithCustomToken,
   sendEmailVerification,
   signOut,
   updateProfile,
 } from "firebase/auth";
-import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
-import { maskStudentId } from "@/lib/firebase/onboarding";
+import { reserveClientRegistrationClaims } from "@/lib/firebase/onboarding";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { Brand } from "@/components/brand";
 import { useApp } from "@/components/providers/app-provider";
@@ -104,20 +104,24 @@ export default function RegisterPage() {
 
       if (!response || response.status === 503) {
         const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        await updateProfile(credential.user, { displayName: cleanFullName });
         if (db) {
           try {
-            await setDoc(doc(db, "pendingRegistrations", credential.user.uid), {
+            await reserveClientRegistrationClaims(db, credential.user.uid, {
               fullName: cleanFullName,
               username: cleanUsername,
               studentId: cleanStudentId,
-              studentIdMasked: maskStudentId(cleanStudentId),
-              createdAt: serverTimestamp(),
+              isEn,
             });
-          } catch {
-            // Profile fallback will still complete onboarding after email verification.
+          } catch (claimError) {
+            try {
+              await deleteUser(credential.user);
+            } catch {
+              await signOut(auth).catch(() => undefined);
+            }
+            throw claimError;
           }
         }
+        await updateProfile(credential.user, { displayName: cleanFullName });
         await sendEmailVerification(credential.user);
         await signOut(auth);
         setDone(true);

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import {
   signInWithEmailAndPassword,
   signInWithCustomToken,
@@ -30,6 +30,19 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [usernameLoginAvailable, setUsernameLoginAvailable] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void isFirebaseAdminAvailable()
+      .then((available) => {
+        if (active) setUsernameLoginAvailable(available);
+      })
+      .catch(() => {
+        if (active) setUsernameLoginAvailable(false);
+      });
+    return () => { active = false; };
+  }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -65,6 +78,7 @@ export default function LoginPage() {
         setError(tr("Email chưa được xác minh. STP đã gửi lại email xác minh cho bạn.", "Your email is not verified. STP has sent another verification email." ));
         return;
       }
+      await credential.user.getIdToken(true);
       if (!db) {
         await signOut(auth);
         setError(tr("Không thể kiểm tra hồ sơ thành viên. Vui lòng thử lại sau.", "Unable to check your member profile. Please try again." ));
@@ -142,16 +156,21 @@ export default function LoginPage() {
       }
       let hasActiveProfile = false;
       let isSuspended = false;
+      let onboardingErrorMessage = "";
       if (db) {
         try {
           if (syncStatus === 503 && credential.user.emailVerified) {
+            await credential.user.getIdToken(true);
             await ensureClientMemberOnboarding(db, credential.user);
           }
           const profile = await getDoc(doc(db, "users", credential.user.uid));
           isSuspended = profile.exists() && profile.data().status === "suspended";
           hasActiveProfile = profile.exists() && profile.data().status === "active";
-        } catch {
+        } catch (caughtOnboarding) {
           hasActiveProfile = false;
+          if (caughtOnboarding instanceof Error && caughtOnboarding.message) {
+            onboardingErrorMessage = caughtOnboarding.message;
+          }
         }
       }
       if (!hasActiveProfile) {
@@ -162,7 +181,7 @@ export default function LoginPage() {
         }
         setError(isSuspended
           ? tr("Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.", "Your STP account is suspended. Contact an administrator.")
-          : tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
+          : onboardingErrorMessage || tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
         return;
       }
       const tokenResult = await credential.user.getIdTokenResult(true);
@@ -207,17 +226,27 @@ export default function LoginPage() {
           <h2 style={{ marginTop: 22 }}>{tr("Chào mừng trở lại", "Welcome back")}</h2>
           <p>{tr("Đăng nhập để tiếp tục sử dụng STP.", "Sign in to continue using STP.")}</p>
           <div className="field">
-            <label htmlFor="login-identifier">{tr("Gmail hoặc Username", "Email or username")}</label>
+            <label htmlFor="login-identifier">
+              {usernameLoginAvailable === false ? tr("Gmail", "Email") : tr("Gmail hoặc Username", "Email or username")}
+            </label>
             <input
               id="login-identifier"
-              type="text"
+              type={usernameLoginAvailable === false ? "email" : "text"}
               required
               maxLength={254}
-              autoComplete="username"
+              autoComplete={usernameLoginAvailable === false ? "email" : "username"}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder={tr("name@gmail.com hoặc tên người dùng", "name@gmail.com or username")}
+              placeholder={usernameLoginAvailable === false ? "name@gmail.com" : tr("name@gmail.com hoặc tên người dùng", "name@gmail.com or username")}
             />
+            {usernameLoginAvailable === false && (
+              <small>
+                {tr(
+                  "Đăng nhập bằng Username cần cấu hình Service Account trên máy chủ. Hãy dùng Gmail đã đăng ký hoặc Google.",
+                  "Username sign-in requires server Admin configuration. Please sign in with your registered Gmail or Google.",
+                )}
+              </small>
+            )}
           </div>
           <div className="field">
             <label htmlFor="login-password">{tr("Mật khẩu", "Password")}</label>

@@ -154,8 +154,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         applyPreferencesState(DEFAULT_PREFERENCES);
       }
       try {
-        const tokenResult = await current.getIdTokenResult();
+        let tokenResult = await current.getIdTokenResult();
         if (generation !== authEventGeneration.current) return;
+        if (current.emailVerified && tokenResult.claims.email_verified !== true) {
+          tokenResult = await current.getIdTokenResult(true);
+          if (generation !== authEventGeneration.current) return;
+        }
         const canUsePrivilegedRole = tokenResult.claims.mustChangePassword !== true;
         const tokenRole = canUsePrivilegedRole && current.emailVerified && typeof tokenResult.claims.role === "string" ? tokenResult.claims.role : null;
         let resolvedRole = resolveAdminRole({

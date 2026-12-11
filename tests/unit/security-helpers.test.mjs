@@ -84,5 +84,27 @@ test("firestore.rules guards optional JWT claim lookups before reading claim pro
   assert.match(rules, /'email' in request\.auth\.token/);
   const mustChangeOccurrences = rules.match(/request\.auth\.token\.mustChangePassword/g) ?? [];
   assert.equal(mustChangeOccurrences.length, 1, "mustChangePassword must only be accessed inside hasNoPendingPasswordChange()");
+  assert.match(rules, /match \/clientUsernameClaims\/\{claimId\}/);
+  assert.match(rules, /match \/clientStudentIdClaims\/\{claimId\}/);
+  assert.match(rules, /isValidSha256ClaimId\(claimId\)/);
+});
+
+test("storage.rules guards optional JWT claims and path traversal file names", async () => {
+  const fs = await import("node:fs");
+  const storageRules = fs.readFileSync(new URL("../../storage.rules", import.meta.url), "utf8");
+  assert.match(storageRules, /'email_verified' in request\.auth\.token/);
+  assert.match(storageRules, /!\('mustChangePassword' in request\.auth\.token\)/);
+  assert.match(storageRules, /isValidUid\(uid\)/);
+  assert.match(storageRules, /!fileName\.matches\('\.\*\\\\\.\\\\\.\.\*'\)/);
+});
+
+test("firestore.rules validates TDTU 6-category DRL scores (max 20 each, total capped at 100)", async () => {
+  const fs = await import("node:fs");
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  for (const field of ["studyScore", "disciplineScore", "activityScore", "citizenScore", "leadershipScore", "bonusScore"]) {
+    assert.match(rules, new RegExp(`isValidDrlScore\\(data\\.${field}, 20\\)`));
+  }
+  assert.match(rules, /function isValidDrlTotal\(score, rawSum\)/);
+  assert.match(rules, /rawSum > 100 && score == 100/);
 });
 

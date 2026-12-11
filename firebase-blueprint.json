@@ -13,6 +13,9 @@
         "status": { "type": "string", "enum": ["pending_email", "active", "suspended"] },
         "bio": { "type": "string", "maxLength": 500 },
         "avatarUrl": { "type": "string", "maxLength": 2048 },
+        "coverUrl": { "type": "string", "maxLength": 2048 },
+        "receivedLikesCount": { "type": "integer" },
+        "profileVisibility": { "type": "string", "enum": ["members", "private"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "emailVerifiedAt": { "type": "string", "format": "date-time" },
@@ -34,6 +37,8 @@
         "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
         "bio": { "type": "string", "maxLength": 500 },
         "avatarUrl": { "type": "string", "maxLength": 2048 },
+        "coverUrl": { "type": "string", "maxLength": 2048 },
+        "profileVisibility": { "type": "string", "enum": ["members", "private"] },
         "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
         "emailVerified": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -92,10 +97,20 @@
     },
     "IdentifierClaim": {
       "title": "IdentifierClaim",
-      "description": "HMAC-hashed uniqueness claim for email, username, or student ID.",
+      "description": "Server-managed HMAC-hashed uniqueness claim for email, username, or student ID.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "ClientIdentifierClaim": {
+      "title": "ClientIdentifierClaim",
+      "description": "SHA-256 uniqueness claim for username or student ID usable in client-only onboarding mode.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "createdAt"]
@@ -224,6 +239,7 @@
         "activityScore": { "type": "number" },
         "citizenScore": { "type": "number" },
         "leadershipScore": { "type": "number" },
+        "bonusScore": { "type": "number" },
         "note": { "type": "string", "maxLength": 500 },
         "syncedAt": { "type": "string", "format": "date-time" }
       },
@@ -246,9 +262,15 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
-        "title": { "type": "string", "maxLength": 120 },
-        "body": { "type": "string", "maxLength": 500 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 500 },
         "isRead": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["like", "comment", "follow", "announcement", "system", "drl"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 60 },
+        "targetType": { "type": "string", "enum": ["profile", "forumPost", "forumComment", "news", "opportunity", "tool", "material"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "href": { "type": "string", "maxLength": 300, "pattern": "^/[A-Za-z0-9_./?=&%#-]*$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "readAt": { "type": "string", "format": "date-time" }
       },
@@ -261,13 +283,61 @@
       "properties": {
         "reporterId": { "type": "string", "maxLength": 128 },
         "targetId": { "type": "string", "maxLength": 128 },
-        "targetType": { "type": "string", "enum": ["forumPost", "forumComment", "news", "opportunity", "tool", "material"] },
+        "targetType": { "type": "string", "enum": ["forumPost", "forumComment", "news", "opportunity", "tool", "material", "profile"] },
         "reason": { "type": "string", "minLength": 5, "maxLength": 1000 },
         "status": { "type": "string", "enum": ["open", "reviewing", "resolved"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterId", "targetId", "targetType", "reason", "status", "createdAt"]
+    },
+    "ForumReaction": {
+      "title": "ForumReaction",
+      "description": "Per-user like reaction on a published forum post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "uid", "createdAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Saved content bookmark owned by a verified member.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "itemType": { "type": "string", "enum": ["news", "opportunity", "tool", "material", "forumPost"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "path": { "type": "string", "enum": ["/news", "/opportunities", "/tools", "/materials", "/forum"] },
+        "category": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "itemId", "itemType", "title", "path", "createdAt"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Member-to-member block relationship.",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string", "maxLength": 128 },
+        "blockedUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockedUid", "createdAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Member-to-member follow relationship.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string", "maxLength": 128 },
+        "followingUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerUid", "followingUid", "createdAt"]
     },
     "AuditLog": {
       "title": "AuditLog",
@@ -291,6 +361,18 @@
         "expiresAt": { "type": "string", "format": "date-time" }
       },
       "required": ["windowStartedAt", "attempts", "blockedUntil", "expiresAt"]
+    },
+    "AuthRegistrationAttempt": {
+      "title": "AuthRegistrationAttempt",
+      "description": "Server-only rate limiting state for registration attempts.",
+      "type": "object",
+      "properties": {
+        "windowStartedAt": { "type": "number" },
+        "count": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["windowStartedAt", "count", "expiresAt"]
     },
     "AccountDeletionRequest": {
       "title": "AccountDeletionRequest",
@@ -344,6 +426,14 @@
       "schema": { "$ref": "#/entities/IdentifierClaim" },
       "description": "Hashed student ID uniqueness claims."
     },
+    "/clientUsernameClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/ClientIdentifierClaim" },
+      "description": "SHA-256 username uniqueness claims enforced across client and server registration."
+    },
+    "/clientStudentIdClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/ClientIdentifierClaim" },
+      "description": "SHA-256 student ID uniqueness claims enforced across client and server registration."
+    },
     "/forumPosts/{postId}": {
       "schema": { "$ref": "#/entities/ForumPost" },
       "description": "Community forum posts."
@@ -351,6 +441,22 @@
     "/forumComments/{commentId}": {
       "schema": { "$ref": "#/entities/ForumComment" },
       "description": "Comments linked to published forum posts."
+    },
+    "/forumReactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/ForumReaction" },
+      "description": "Member likes on published forum posts."
+    },
+    "/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Saved bookmarks per member."
+    },
+    "/userBlocks/{blockId}": {
+      "schema": { "$ref": "#/entities/UserBlock" },
+      "description": "Member block records."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Member follow relationships."
     },
     "/news/{newsId}": {
       "schema": { "$ref": "#/entities/NewsItem" },
@@ -394,7 +500,11 @@
     },
     "/authLoginAttempts/{attemptId}": {
       "schema": { "$ref": "#/entities/AuthLoginAttempt" },
-      "description": "Server-only rate limiting records."
+      "description": "Server-only rate limiting records for username login."
+    },
+    "/authRegistrationAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/AuthRegistrationAttempt" },
+      "description": "Server-only rate limiting records for registration."
     },
     "/accountDeletionRequests/{uid}": {
       "schema": { "$ref": "#/entities/AccountDeletionRequest" },

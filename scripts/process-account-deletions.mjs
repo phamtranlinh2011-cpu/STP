@@ -3,6 +3,7 @@ import { cert, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldPath, FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
+import { hashClientStudentIdClaim, hashClientUsernameClaim } from "../src/lib/firebase/onboarding-helpers.mjs";
 
 if (process.env.CONFIRM_ACCOUNT_DELETIONS !== "YES" && !process.argv.includes("--confirm")) {
   throw new Error("Set CONFIRM_ACCOUNT_DELETIONS=YES after reviewing approved requests. This operation is irreversible.");
@@ -222,10 +223,16 @@ async function deleteAccount(requestDocument) {
     const username = String(userData.username || "").toLowerCase();
     const studentId = String(privateData.studentId || "").toUpperCase();
     if (email) references.push(db.collection("emailClaims").doc(hash(email)));
-    if (username) references.push(db.collection("usernameClaims").doc(hash(username)));
-    if (studentId) references.push(db.collection("studentIdClaims").doc(hash(studentId)));
+    if (username) {
+      references.push(db.collection("usernameClaims").doc(hash(username)));
+      references.push(db.collection("clientUsernameClaims").doc(await hashClientUsernameClaim(username)));
+    }
+    if (studentId) {
+      references.push(db.collection("studentIdClaims").doc(hash(studentId)));
+      references.push(db.collection("clientStudentIdClaims").doc(await hashClientStudentIdClaim(studentId)));
+    }
     if (userData.memberId) references.push(db.collection("publicProfiles").doc(String(userData.memberId)));
-    references.push(db.collection("users").doc(uid), db.collection("privateUsers").doc(uid), db.collection("admins").doc(uid));
+    references.push(db.collection("users").doc(uid), db.collection("privateUsers").doc(uid), db.collection("admins").doc(uid), db.collection("pendingRegistrations").doc(uid));
     for (const reference of references) await db.recursiveDelete(reference);
 
     for (const folder of ["avatars", "profile-covers", "forum-images", "attachments"]) {

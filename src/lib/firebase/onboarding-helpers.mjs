@@ -66,3 +66,19 @@ export function normalizeDisplayName(raw, email) {
   const emailName = String(email || "").split("@")[0].trim().slice(0, 60);
   return emailName || "STP Member";
 }
+
+async function sha256Hex(value) {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function hashClientUsernameClaim(username) {
+  const normalized = String(username || "").trim().toLowerCase();
+  return sha256Hex(`stp-client-username:${normalized}`);
+}
+
+export async function hashClientStudentIdClaim(studentId) {
+  const normalized = String(studentId || "").trim().toUpperCase();
+  return sha256Hex(`stp-client-student-id:${normalized}`);
+}

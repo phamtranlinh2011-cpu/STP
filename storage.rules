@@ -2,11 +2,21 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
     function isVerifiedMember() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true
+        && (!('mustChangePassword' in request.auth.token) || request.auth.token.mustChangePassword != true);
+    }
+
+    function isValidUid(uid) {
+      return uid is string && uid.size() >= 1 && uid.size() <= 128 && uid.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function isSafeFileName(fileName) {
-      return fileName.size() >= 1 && fileName.size() <= 160 && fileName.matches('^[A-Za-z0-9._-]+$');
+      return fileName.size() >= 1
+        && fileName.size() <= 160
+        && fileName.matches('^[A-Za-z0-9._-]+$')
+        && !fileName.matches('.*\\.\\..*');
     }
 
     function isSafeImage() {
@@ -16,24 +26,27 @@ service firebase.storage {
     }
 
     match /avatars/{uid}/{fileName} {
-      allow read: if isVerifiedMember();
+      allow read: if isVerifiedMember() && isValidUid(uid) && isSafeFileName(fileName);
       allow write: if isVerifiedMember()
+        && isValidUid(uid)
         && request.auth.uid == uid
         && isSafeFileName(fileName)
         && (request.resource == null || (isSafeImage() && request.resource.size <= 3 * 1024 * 1024));
     }
 
     match /profile-covers/{uid}/{fileName} {
-      allow read: if isVerifiedMember();
+      allow read: if isVerifiedMember() && isValidUid(uid) && isSafeFileName(fileName);
       allow write: if isVerifiedMember()
+        && isValidUid(uid)
         && request.auth.uid == uid
         && isSafeFileName(fileName)
         && (request.resource == null || (isSafeImage() && request.resource.size <= 4 * 1024 * 1024));
     }
 
     match /forum-images/{uid}/{fileName} {
-      allow read: if isVerifiedMember();
+      allow read: if isVerifiedMember() && isValidUid(uid) && isSafeFileName(fileName);
       allow write: if isVerifiedMember()
+        && isValidUid(uid)
         && request.auth.uid == uid
         && isSafeFileName(fileName)
         && (request.resource == null || (

@@ -15,6 +15,16 @@ export async function includeSearchTarget<T extends Identified>(database: Firest
   return [{ id: snapshot.id, ...snapshot.data() } as T, ...items];
 }
 
+export function getHashTargetPage<T extends Identified>(items: readonly T[], pageSize: number): number | null {
+  if (typeof window === "undefined" || !window.location.hash || pageSize <= 0) return null;
+  let id = "";
+  try { id = decodeURIComponent(window.location.hash.slice(1)); } catch { return null; }
+  if (!id) return null;
+  const index = items.findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  return Math.floor(index / pageSize) + 1;
+}
+
 export function useSearchTargetHighlight(items: readonly Identified[]) {
   const handled = useRef("");
   useEffect(() => {
