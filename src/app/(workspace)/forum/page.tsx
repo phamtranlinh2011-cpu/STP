@@ -16,6 +16,7 @@ import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
+import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
@@ -87,6 +88,19 @@ export default function ForumPage() {
   const [publishing, setPublishing] = useState(false);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editingPost, setEditingPost] = useState<Post | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editCategory, setEditCategory] = useState("Học tập");
+  const [editContent, setEditContent] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [reportingPost, setReportingPost] = useState<Post | null>(null);
+  const [reportReason, setReportReason] = useState("");
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState("");
+  const [deletingPost, setDeletingPost] = useState<Post | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const handledPostRef = useRef<string | null>(null);
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
@@ -96,6 +110,8 @@ export default function ForumPage() {
   const writeBtnRef = useRef<HTMLButtonElement | null>(null);
   const modalRef = useRef<HTMLElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const editTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const reportReasonInputRef = useRef<HTMLTextAreaElement | null>(null);
   const wasOpenRef = useRef(false);
 
   const imagePreviewRef = useRef("");
@@ -238,6 +254,36 @@ export default function ForumPage() {
       window.requestAnimationFrame(() => writeBtnRef.current?.focus());
     }
   }, [open, publishing]);
+
+  useEffect(() => {
+    if (!editingPost) return;
+    const frame = window.requestAnimationFrame(() => editTitleInputRef.current?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !editBusy) {
+        setEditingPost(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [editingPost, editBusy]);
+
+  useEffect(() => {
+    if (!reportingPost) return;
+    const frame = window.requestAnimationFrame(() => reportReasonInputRef.current?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !reportBusy) {
+        setReportingPost(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [reportingPost, reportBusy]);
 
   const loadPosts = useCallback(async () => {
     await Promise.resolve();
@@ -648,41 +694,133 @@ export default function ForumPage() {
     } finally { setBusyId(null); }
   }
 
-  async function reportPost(post: Post) {
-    if (!user || !db) return setError(isEn ? "Sign in to report a post." : "Đăng nhập để báo cáo bài viết.");
-    const reason = window.prompt(isEn ? "Describe the issue (at least 5 characters):" : "Mô tả lý do báo cáo (ít nhất 5 ký tự):");
-    if (reason === null) return;
-    const clean = reason.trim().slice(0, 1000);
-    if (clean.length < 5) return setError(isEn ? "The report reason is too short." : "Lý do báo cáo quá ngắn.");
-    try {
-      await addDoc(collection(db, "reports"), { reporterId: user.uid, targetId: post.id, targetType: "forumPost", reason: clean, createdAt: serverTimestamp(), status: "open" });
-      setError(isEn ? "Report submitted for admin review." : "Đã gửi báo cáo để quản trị viên xem xét.");
-    } catch { setError(isEn ? "Unable to submit report." : "Không thể gửi báo cáo."); }
+  function reportPost(post: Post) {
+    setNotice("");
+    if (!user || !db) {
+      setError(isEn ? "Sign in to report a post." : "Đăng nhập để báo cáo bài viết.");
+      return;
+    }
+    if (post.authorId === user.uid) {
+      setError(isEn ? "You cannot report your own post." : "Bạn không thể tự báo cáo bài viết của chính mình.");
+      return;
+    }
+    setError("");
+    setReportError("");
+    setReportReason("");
+    setReportingPost(post);
   }
 
-  async function editPost(post: Post) {
-    if (!db) return;
-    const nextTitle = window.prompt(isEn ? "Edit title:" : "Sửa tiêu đề bài viết:", post.title);
-    if (nextTitle === null) return;
-    const nextContent = window.prompt(isEn ? "Edit content:" : "Sửa nội dung bài viết:", post.content);
-    if (nextContent === null) return;
-    const cleanTitle = nextTitle.trim().slice(0, 120);
-    const cleanContent = nextContent.trim().slice(0, 6000);
-    if (cleanTitle.length < 6 || cleanContent.length < 15) return setError(isEn ? "Title or content is too short." : "Tiêu đề hoặc nội dung quá ngắn.");
+  async function submitReportPost(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user || !db || !reportingPost) return;
+    if (reportingPost.authorId === user.uid) {
+      setReportError(isEn ? "You cannot report your own post." : "Bạn không thể tự báo cáo bài viết của chính mình.");
+      return;
+    }
+    const clean = reportReason.trim().slice(0, 1000);
+    if (clean.length < 5) {
+      setReportError(isEn ? "The report reason needs at least 5 characters." : "Lý do báo cáo cần ít nhất 5 ký tự.");
+      return;
+    }
+    setReportBusy(true);
+    setReportError("");
     try {
-      await updateDoc(doc(db, "forumPosts", post.id), { title: cleanTitle, content: cleanContent, updatedAt: serverTimestamp() });
-      if (user) void syncSearchIndex(user, "forumPosts", post.id).catch(() => setError(isEn ? "Post updated, but search indexing is delayed." : "Bài viết đã sửa nhưng chỉ mục tìm kiếm chưa cập nhật."));
-      setPosts((current) => current.map((row) => row.id === post.id ? { ...row, title: cleanTitle, content: cleanContent } : row));
-    } catch { setError(isEn ? "Unable to edit this post." : "Không thể chỉnh sửa bài viết."); }
+      await addDoc(collection(db, "reports"), {
+        reporterId: user.uid,
+        targetId: reportingPost.id,
+        targetType: "forumPost",
+        reason: clean,
+        createdAt: serverTimestamp(),
+        status: "open",
+      });
+      setReportingPost(null);
+      setReportReason("");
+      setNotice(isEn ? "Report submitted for admin review." : "Đã gửi báo cáo để quản trị viên xem xét.");
+    } catch {
+      setReportError(isEn ? "Unable to submit report." : "Không thể gửi báo cáo.");
+    } finally {
+      setReportBusy(false);
+    }
   }
 
-  async function deletePost(post: Post) {
-    if (!db || !window.confirm(isEn ? "Delete this post?" : "Bạn chắc chắn muốn xóa bài viết này?")) return;
+  function editPost(post: Post) {
+    if (!db || !user || post.authorId !== user.uid) return;
+    setError("");
+    setNotice("");
+    setEditError("");
+    setEditTitle(post.title);
+    setEditCategory(post.category || "Học tập");
+    setEditContent(post.content);
+    setEditingPost(post);
+  }
+
+  async function submitEditPost(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!db || !editingPost) return;
+    const cleanTitle = editTitle.trim().slice(0, 120);
+    const cleanContent = editContent.trim().slice(0, 6000);
+    const cleanCategory = editCategory.trim().slice(0, 60) || editingPost.category;
+    if (cleanTitle.length < 6 || cleanContent.length < 15) {
+      setEditError(isEn ? "Title must contain at least 6 characters and content at least 15." : "Tiêu đề cần ít nhất 6 ký tự và nội dung ít nhất 15 ký tự.");
+      return;
+    }
+    setEditBusy(true);
+    setEditError("");
     try {
-      await deleteDoc(doc(db, "forumPosts", post.id));
-      setPosts((current) => current.filter((row) => row.id !== post.id));
-      setLikeCounts(current => { const next = { ...current }; delete next[post.id]; return next; });
-    } catch { setError(isEn ? "Unable to delete this post." : "Không thể xóa bài viết."); }
+      await updateDoc(doc(db, "forumPosts", editingPost.id), {
+        title: cleanTitle,
+        content: cleanContent,
+        category: cleanCategory,
+        updatedAt: serverTimestamp(),
+      });
+      if (user) {
+        void syncSearchIndex(user, "forumPosts", editingPost.id).catch(() =>
+          setError(isEn ? "Post updated, but search indexing is delayed." : "Bài viết đã sửa nhưng chỉ mục tìm kiếm chưa cập nhật."),
+        );
+      }
+      setPosts((current) =>
+        current.map((row) =>
+          row.id === editingPost.id
+            ? { ...row, title: cleanTitle, content: cleanContent, category: cleanCategory, updatedAt: new Date() }
+            : row,
+        ),
+      );
+      setEditingPost(null);
+      setNotice(isEn ? "Post updated." : "Đã cập nhật bài viết.");
+    } catch {
+      setEditError(isEn ? "Unable to edit this post." : "Không thể chỉnh sửa bài viết.");
+    } finally {
+      setEditBusy(false);
+    }
+  }
+
+  function deletePost(post: Post) {
+    if (!db || !user || post.authorId !== user.uid) return;
+    setError("");
+    setNotice("");
+    setDeletingPost(post);
+  }
+
+  async function executeDeletePost() {
+    if (!db || !deletingPost) return;
+    const target = deletingPost;
+    setDeleteBusy(true);
+    try {
+      await deleteDoc(doc(db, "forumPosts", target.id));
+      setPosts((current) => current.filter((row) => row.id !== target.id));
+      setLikeCounts((current) => {
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+      setDeletingPost(null);
+      setNotice(isEn ? "Post deleted." : "Đã xóa bài viết.");
+    } catch {
+      setDeletingPost(null);
+      setError(isEn ? "Unable to delete this post." : "Không thể xóa bài viết.");
+    } finally {
+      setDeleteBusy(false);
+    }
   }
 
   const filtered = useMemo(() => {
@@ -726,11 +864,12 @@ export default function ForumPage() {
   }
 
   return <>
-    <PageHeading eyebrow="COMMUNITY DISCUSSION" title="Forum" description={isEn ? "A space for STP members to discuss, ask questions and share knowledge." : "Không gian trao đổi, hỏi đáp và chia sẻ kiến thức dành cho thành viên STP."} action={<button ref={writeBtnRef} type="button" className="btn btn-primary" onClick={() => { setError(""); setOpen(true); }}><Plus size={15} aria-hidden="true"/>{isEn ? "Write a post" : "Viết bài"}</button>} />
+    <PageHeading eyebrow="COMMUNITY DISCUSSION" title="Forum" description={isEn ? "A space for STP members to discuss, ask questions and share knowledge." : "Không gian trao đổi, hỏi đáp và chia sẻ kiến thức dành cho thành viên STP."} action={<button ref={writeBtnRef} type="button" className="btn btn-primary" onClick={() => { setError(""); setNotice(""); setOpen(true); }}><Plus size={15} aria-hidden="true"/>{isEn ? "Write a post" : "Viết bài"}</button>} />
     {error && !(!loading && posts.length === 0) && <div className="alert" role="status">{error}</div>}
+    {notice && <div className="alert success" role="status">{notice}</div>}
     <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => { setQueryText(event.target.value); setPage(1); }} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
     <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : error && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={error} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : pagedPosts.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
-      {user?.uid === post.authorId && <div className="forum-post-actions"><button type="button" className="forum-icon-action" aria-label={isEn ? "Edit post" : "Sửa bài viết"} title={isEn ? "Edit" : "Sửa"} onClick={() => void editPost(post)}><PencilLine size={16} aria-hidden="true"/></button><button type="button" className="forum-icon-action is-danger" aria-label={isEn ? "Delete post" : "Xóa bài viết"} title={isEn ? "Delete" : "Xóa"} onClick={() => void deletePost(post)}><Trash2 size={16} aria-hidden="true"/></button></div>}
+      {user?.uid === post.authorId && <div className="forum-post-actions"><button type="button" className="forum-icon-action" aria-label={isEn ? "Edit post" : "Sửa bài viết"} title={isEn ? "Edit" : "Sửa"} onClick={() => editPost(post)}><PencilLine size={16} aria-hidden="true"/></button><button type="button" className="forum-icon-action is-danger" aria-label={isEn ? "Delete post" : "Xóa bài viết"} title={isEn ? "Delete" : "Xóa"} onClick={() => deletePost(post)}><Trash2 size={16} aria-hidden="true"/></button></div>}
       <div className="item-meta forum-post-meta"><span className="badge badge-blue">{localizedCategory(post.category, isEn)}</span><span aria-hidden="true">·</span><span>{post.authorName}</span><span aria-hidden="true">·</span><span>{formatDate(post.createdAt)}</span>{Boolean(post.updatedAt) && <span className="forum-edited">· {isEn ? "Edited" : "Đã chỉnh sửa"}</span>}</div>
       <h3 className="forum-post-title">{post.title}</h3>
       <p className="forum-post-content">{post.content.length > 1000 ? post.content.slice(0, 1000) + "…" : post.content}</p>
@@ -739,7 +878,7 @@ export default function ForumPage() {
         <button type="button" className={`btn forum-state-btn ${liked[post.id] ? "is-active" : "btn-outline"}`} disabled={busyId === post.id} aria-pressed={Boolean(liked[post.id])} onClick={() => void toggleLike(post.id)}><ThumbsUp size={15} fill={liked[post.id] ? "currentColor" : "none"} aria-hidden="true"/><span>{liked[post.id] ? (isEn ? "Liked" : "Đã thích") : (isEn ? "Like" : "Thích")}</span><span className="forum-count">{likeCounts[post.id] ?? post.reactionCount ?? 0}</span></button>
         <button type="button" className={`btn btn-outline forum-state-btn ${expanded[post.id] ? "is-open" : ""}`} aria-expanded={Boolean(expanded[post.id])} onClick={() => void toggleComments(post.id)}><MessageCircle size={15} aria-hidden="true"/>{expanded[post.id] ? (isEn ? "Hide comments" : "Ẩn bình luận") : (isEn ? "Comments" : "Bình luận")}</button>
         <BookmarkButton itemId={post.id} itemType="forumPost" title={post.title} path="/forum" category={post.category}/>
-        <button type="button" className="btn btn-outline forum-state-btn" onClick={() => void reportPost(post)}><Flag size={14} aria-hidden="true"/>{isEn ? "Report" : "Báo cáo"}</button>
+        {user?.uid !== post.authorId && <button type="button" className="btn btn-outline forum-state-btn" onClick={() => reportPost(post)}><Flag size={14} aria-hidden="true"/>{isEn ? "Report" : "Báo cáo"}</button>}
       </div></div>
       {expanded[post.id] && <div className="comment-thread"><h4>{isEn ? "Discussion" : "Thảo luận"}</h4>{!comments[post.id] ? <LoadingSkeleton rows={2} label={isEn ? "Loading comments" : "Đang tải bình luận"}/> : comments[post.id].length === 0 ? <p className="muted">{isEn ? "No comments yet." : "Chưa có bình luận."}</p> : comments[post.id].map((comment) => <div className="comment-row" key={comment.id}><strong>{comment.authorName}</strong><p>{comment.content}</p><span>{formatDate(comment.createdAt)}</span></div>)}{user && <div className="comment-compose"><textarea rows={2} maxLength={2000} value={commentDrafts[post.id] || ""} onChange={(event) => setCommentDrafts((current) => ({ ...current, [post.id]: event.target.value }))} placeholder={isEn ? "Write a comment..." : "Viết bình luận..."} aria-label={isEn ? "Write a comment" : "Viết bình luận"}/><button type="button" className="btn btn-primary" disabled={busyId === post.id || !(commentDrafts[post.id] || "").trim()} onClick={() => void submitComment(post.id)}><Send size={14} aria-hidden="true"/>{isEn ? "Send" : "Gửi"}</button></div>}</div>}
     </article>)}</div>
@@ -772,5 +911,44 @@ export default function ForumPage() {
         </form>
       </section>
     </div>}
+
+    {editingPost && <div className="forum-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !editBusy) setEditingPost(null); }}>
+      <section className="forum-composer-modal" role="dialog" aria-modal="true" aria-labelledby="forum-edit-title">
+        <div className="forum-composer-head"><div><span className="eyebrow">STP COMMUNITY</span><h2 id="forum-edit-title">{isEn ? "Edit post" : "Chỉnh sửa bài viết"}</h2><p>{isEn ? "Update your post details clearly." : "Cập nhật tiêu đề, danh mục và nội dung bài viết."}</p></div><button type="button" className="forum-modal-close" onClick={() => setEditingPost(null)} disabled={editBusy} aria-label={isEn ? "Close" : "Đóng"}><X size={19} aria-hidden="true"/></button></div>
+        <form onSubmit={(event) => void submitEditPost(event)} className="forum-composer-form">
+          <div className="field"><label htmlFor="forum-edit-post-title">{isEn ? "Title" : "Tiêu đề"}</label><input ref={editTitleInputRef} id="forum-edit-post-title" value={editTitle} maxLength={120} minLength={6} onChange={(event) => setEditTitle(event.target.value)} required/></div>
+          <div className="field"><label htmlFor="forum-edit-post-category">{isEn ? "Category" : "Danh mục"}</label><select id="forum-edit-post-category" value={editCategory} onChange={(event) => setEditCategory(event.target.value)}><option value="Học tập">{isEn ? "Study" : "Học tập"}</option><option value="Lập trình & công nghệ">{isEn ? "Programming & technology" : "Lập trình & công nghệ"}</option><option value="Kinh nghiệm sinh viên">{isEn ? "Student experience" : "Kinh nghiệm sinh viên"}</option><option value="Hỏi đáp">{isEn ? "Q&A" : "Hỏi đáp"}</option><option value="Học bổng & cơ hội">{isEn ? "Scholarships & opportunities" : "Học bổng & cơ hội"}</option><option value="Bóc phốt">{isEn ? "Callout & Expose" : "Bóc phốt"}</option><option value="Review">Review</option><option value="Khác">{isEn ? "Other" : "Khác"}</option></select></div>
+          <div className="field"><label htmlFor="forum-edit-post-content">{isEn ? "Content" : "Nội dung"}</label><textarea id="forum-edit-post-content" rows={6} maxLength={6000} minLength={15} value={editContent} onChange={(event) => setEditContent(event.target.value)} required/></div>
+          {editError && <div className="alert" role="status">{editError}</div>}
+          <div className="forum-composer-actions"><button type="button" className="btn btn-outline" onClick={() => setEditingPost(null)} disabled={editBusy}>{isEn ? "Cancel" : "Hủy"}</button><button type="submit" className="btn btn-primary" disabled={editBusy || editTitle.trim().length < 6 || editContent.trim().length < 15}>{editBusy ? (isEn ? "Saving..." : "Đang lưu...") : (isEn ? "Save changes" : "Lưu thay đổi")}</button></div>
+        </form>
+      </section>
+    </div>}
+
+    {reportingPost && <div className="forum-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !reportBusy) setReportingPost(null); }}>
+      <section className="forum-composer-modal confirm-modal" role="dialog" aria-modal="true" aria-labelledby="forum-report-title">
+        <div className="forum-composer-head"><div><span className="eyebrow">{isEn ? "COMMUNITY SAFETY" : "BÁO CÁO VI PHẠM"}</span><h2 id="forum-report-title">{isEn ? "Report post" : "Báo cáo bài viết"}</h2><p>{reportingPost.title}</p></div><button type="button" className="forum-modal-close" onClick={() => setReportingPost(null)} disabled={reportBusy} aria-label={isEn ? "Close" : "Đóng"}><X size={19} aria-hidden="true"/></button></div>
+        <form onSubmit={(event) => void submitReportPost(event)} className="forum-composer-form">
+          <div className="field"><label htmlFor="forum-report-reason">{isEn ? "Describe the issue (at least 5 characters)" : "Mô tả lý do báo cáo (ít nhất 5 ký tự)"}</label><textarea ref={reportReasonInputRef} id="forum-report-reason" rows={4} minLength={5} maxLength={1000} value={reportReason} onChange={(event) => setReportReason(event.target.value)} placeholder={isEn ? "Explain why this post violates community guidelines..." : "Nêu rõ nội dung vi phạm hoặc lý do cần quản trị viên xem xét..."} required/></div>
+          {reportError && <div className="alert" role="status">{reportError}</div>}
+          <div className="forum-composer-actions"><button type="button" className="btn btn-outline" onClick={() => setReportingPost(null)} disabled={reportBusy}>{isEn ? "Cancel" : "Hủy"}</button><button type="submit" className="btn btn-danger" disabled={reportBusy || reportReason.trim().length < 5}>{reportBusy ? (isEn ? "Submitting..." : "Đang gửi...") : (isEn ? "Submit report" : "Gửi báo cáo")}</button></div>
+        </form>
+      </section>
+    </div>}
+
+    <ConfirmModal
+      open={Boolean(deletingPost)}
+      eyebrow="STP COMMUNITY"
+      title={isEn ? "Delete this post?" : "Xóa bài viết này?"}
+      description={deletingPost
+        ? (isEn ? `Are you sure you want to delete "${deletingPost.title}"? This action cannot be undone.` : `Bạn chắc chắn muốn xóa bài viết "${deletingPost.title}"? Thao tác này không thể hoàn tác.`)
+        : ""}
+      confirmLabel={deleteBusy ? (isEn ? "Deleting..." : "Đang xóa...") : (isEn ? "Delete post" : "Xóa bài viết")}
+      cancelLabel={isEn ? "Cancel" : "Hủy"}
+      tone="danger"
+      busy={deleteBusy}
+      onConfirm={() => void executeDeletePost()}
+      onClose={() => { if (!deleteBusy) setDeletingPost(null); }}
+    />
   </>;
 }

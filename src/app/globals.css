@@ -454,3 +454,9 @@ html[data-reduced-motion="true"] .sort-dropdown-trigger{transition:none!importan
 .two-col-equal>.item-card>p,.three-col>.item-card>p{flex:1}
 @media(max-width:960px){.two-col-equal{grid-template-columns:1fr}}
 @media(max-width:480px){.two-col-equal{grid-template-columns:minmax(0,1fr)!important}}
+
+/* Reusable confirm & action modals */
+.confirm-modal{width:min(460px,100%)}
+.confirm-modal-body{padding:18px 24px 22px;display:grid;gap:16px}
+.confirm-modal-desc{margin:0;color:var(--muted);font-size:13px;line-height:1.6}
+@media(max-width:760px){.confirm-modal-body{padding:16px 17px 18px}}

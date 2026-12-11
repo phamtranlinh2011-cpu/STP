@@ -7,6 +7,7 @@ import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
+import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { useApp } from "@/components/providers/app-provider";
 import { auth, db } from "@/lib/firebase/client";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
@@ -33,6 +34,7 @@ export default function AdminDeletionRequestsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [pendingApprove, setPendingApprove] = useState<RequestRow | null>(null);
 
   const load = useCallback(async () => {
     await Promise.resolve();
@@ -77,8 +79,16 @@ export default function AdminDeletionRequestsPage() {
   }, [load, userRole]);
 
   async function updateStatus(item: RequestRow, status: "reviewing" | "rejected" | "approved") {
+    if (status === "approved") {
+      if (userRole !== "super_admin") return;
+      setPendingApprove(item);
+      return;
+    }
+    await executeUpdateStatus(item, status);
+  }
+
+  async function executeUpdateStatus(item: RequestRow, status: "reviewing" | "rejected" | "approved") {
     if (status === "approved" && userRole !== "super_admin") return;
-    if (status === "approved" && !window.confirm(isEn ? "Approve irreversible account deletion for this member? The worker will delete their account, profile and owned content." : "Duyệt xóa tài khoản không thể hoàn tác? Worker sẽ xóa tài khoản, hồ sơ và nội dung thuộc thành viên này.")) return;
     if (!auth?.currentUser) return;
     setBusy(item.id); setError(""); setMessage("");
     try {
@@ -95,6 +105,7 @@ export default function AdminDeletionRequestsPage() {
           reviewerUid: auth.currentUser.uid,
         });
         setRows(current => current.filter(row => row.id !== item.id));
+        setPendingApprove(null);
         setMessage(isEn ? "Request status updated." : "Đã cập nhật trạng thái yêu cầu.");
         return;
       }
@@ -102,8 +113,12 @@ export default function AdminDeletionRequestsPage() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Request failed");
       setRows(current => current.filter(row => row.id !== item.id));
+      setPendingApprove(null);
       setMessage(isEn ? "Request status updated." : "Đã cập nhật trạng thái yêu cầu.");
-    } catch (err) { setError(err instanceof Error ? err.message : (isEn ? "Unable to update request." : "Không thể cập nhật yêu cầu.")); }
+    } catch (err) {
+      setPendingApprove(null);
+      setError(err instanceof Error ? err.message : (isEn ? "Unable to update request." : "Không thể cập nhật yêu cầu."));
+    }
     finally { setBusy(null); }
   }
 
@@ -115,5 +130,19 @@ export default function AdminDeletionRequestsPage() {
     <div className="toolbar report-filters" style={{ margin: "16px 0" }} role="group" aria-label={isEn ? "Deletion request filters" : "Lọc yêu cầu xóa tài khoản"}>{(Object.keys(labels) as Filter[]).map(key => <button key={key} type="button" aria-pressed={filter === key} className={`btn ${filter === key ? "btn-primary" : "btn-outline"}`} onClick={() => setFilter(key)}>{labels[key]}</button>)}</div>
     {error && !loading && rows.length > 0 && <div className="alert" role="status">{error}</div>}{message && <div className="alert success" role="status">{message}</div>}
     {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading deletion requests" : "Đang tải yêu cầu xóa tài khoản"}/> : error ? <ErrorState title={isEn ? "Requests could not be loaded" : "Không thể tải yêu cầu"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : rows.length === 0 ? <section className="card"><EmptyState icon={Clock3} title={isEn ? "No requests" : "Không có yêu cầu"} description={isEn ? "Requests in this status will appear here." : "Các yêu cầu ở trạng thái này sẽ xuất hiện tại đây."}/></section> : <section className="card report-table-card"><div className="table-wrap"><table className="data-table report-table"><thead><tr><th>{isEn ? "Member" : "Thành viên"}</th><th>UID</th><th>{isEn ? "Submitted" : "Gửi lúc"}</th><th>{isEn ? "Status" : "Trạng thái"}</th><th>{isEn ? "Actions" : "Thao tác"}</th></tr></thead><tbody>{rows.map(item => <tr key={item.id}><td><strong>{item.email || (isEn ? "No email" : "Không có email")}</strong><small>#{item.id}</small></td><td><code>{item.uid}</code></td><td>{formatDate(item.createdAt)}</td><td><span className={`badge ${item.status === "approved" ? "badge-green" : item.status === "rejected" || item.status === "failed" ? "badge-red" : "badge-blue"}`}>{labels[item.status as Filter] || item.status}</span></td><td><div className="report-row-actions">{item.status === "pending" && <button type="button" className="report-action-btn" title={isEn ? "Start review" : "Bắt đầu xem xét"} aria-label={isEn ? "Start review" : "Bắt đầu xem xét"} disabled={busy === item.id} onClick={() => void updateStatus(item, "reviewing")}><Clock3 size={16} aria-hidden="true"/></button>}{["pending", "reviewing", "failed"].includes(item.status) && <button type="button" className="report-action-btn" title={isEn ? "Reject request" : "Từ chối yêu cầu"} aria-label={isEn ? "Reject request" : "Từ chối yêu cầu"} disabled={busy === item.id} onClick={() => void updateStatus(item, "rejected")}><X size={16} aria-hidden="true"/></button>}{userRole === "super_admin" && ["pending", "reviewing", "failed"].includes(item.status) && <button type="button" className="report-action-btn is-success" title={isEn ? "Approve deletion" : "Duyệt xóa tài khoản"} aria-label={isEn ? "Approve deletion" : "Duyệt xóa tài khoản"} disabled={busy === item.id} onClick={() => void updateStatus(item, "approved")}><Check size={16} aria-hidden="true"/></button>}</div></td></tr>)}</tbody></table></div></section>}
+    <ConfirmModal
+      open={Boolean(pendingApprove)}
+      eyebrow={isEn ? "IRREVERSIBLE ACTION" : "THAO TÁC KHÔNG THỂ HOÀN TÁC"}
+      title={isEn ? "Approve irreversible account deletion?" : "Duyệt xóa tài khoản vĩnh viễn?"}
+      description={isEn
+        ? `Approve irreversible account deletion for ${pendingApprove?.email || pendingApprove?.uid || "this member"}? The worker will delete their account, profile and owned content.`
+        : `Duyệt xóa tài khoản không thể hoàn tác cho ${pendingApprove?.email || pendingApprove?.uid || "thành viên này"}? Worker sẽ xóa tài khoản, hồ sơ và nội dung thuộc thành viên này.`}
+      confirmLabel={pendingApprove && busy === pendingApprove.id ? (isEn ? "Approving..." : "Đang duyệt...") : (isEn ? "Approve deletion" : "Duyệt xóa tài khoản")}
+      cancelLabel={isEn ? "Cancel" : "Hủy"}
+      tone="danger"
+      busy={Boolean(pendingApprove && busy === pendingApprove.id)}
+      onConfirm={() => { if (pendingApprove) void executeUpdateStatus(pendingApprove, "approved"); }}
+      onClose={() => { if (!busy) setPendingApprove(null); }}
+    />
   </>;
 }

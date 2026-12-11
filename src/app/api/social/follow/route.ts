@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
     if (Buffer.byteLength(raw, "utf8") > 2048) return NextResponse.json({ message: "Dữ liệu quá lớn." }, { status: 413 });
     const body = JSON.parse(raw) as { targetUid?: unknown };
     const targetUid = typeof body.targetUid === "string" ? body.targetUid.trim() : "";
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid) || targetUid === decoded.uid) return NextResponse.json({ message: "Thành viên không hợp lệ." }, { status: 400 });
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid) || targetUid === decoded.uid) return NextResponse.json({ message: "Không thể tự theo dõi chính mình." }, { status: 400 });
 
     const db = adminDb();
     const [account, actorRef, targetRef, privateRef, adminRef] = await Promise.all([
@@ -34,7 +35,9 @@ export async function POST(request: Request) {
       db.collection("privateUsers").doc(decoded.uid).get(),
       db.collection("admins").doc(decoded.uid).get(),
     ]);
-    const isAdmin = adminRef.exists && ["admin", "super_admin"].includes(String(adminRef.get("role")));
+    const isAdmin =
+      (adminRef.exists && ["admin", "super_admin"].includes(String(adminRef.get("role"))))
+      || isBootstrappedSuperAdminIdentity(account.email || decoded.email, decoded.email_verified === true);
     if (account.disabled || !actorRef.exists || actorRef.get("status") !== "active" || (!isAdmin && (!privateRef.exists || privateRef.get("verificationStatus") !== "verified" || !privateRef.get("termsAcceptedAt")))) return NextResponse.json({ message: "Hồ sơ chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
     if (!targetRef.exists || targetRef.get("status") !== "active") return NextResponse.json({ message: "Không tìm thấy thành viên." }, { status: 404 });
 
@@ -45,7 +48,8 @@ export async function POST(request: Request) {
       db.collection("userBlocks").doc(`${decoded.uid}_${targetUid}`).get(),
       db.collection("userBlocks").doc(`${targetUid}_${decoded.uid}`).get(),
     ]);
-    if (!targetPublic.exists || targetPublic.get("profileVisibility") === "private" || actorBlocksTarget.exists || targetBlocksActor.exists) return NextResponse.json({ message: "Hồ sơ thành viên không cho phép theo dõi." }, { status: 404 });
+    if (actorBlocksTarget.exists) return NextResponse.json({ message: "Bạn đang chặn thành viên này. Hãy bỏ chặn trước khi theo dõi." }, { status: 403 });
+    if (!targetPublic.exists || targetPublic.get("profileVisibility") === "private" || targetBlocksActor.exists) return NextResponse.json({ message: "Hồ sơ thành viên không cho phép theo dõi." }, { status: 404 });
     const actorMemberId = String(actorRef.get("memberId") || "");
     const followRef = db.collection("follows").doc(`${decoded.uid}_${targetUid}`);
     const actorBlockRef = db.collection("userBlocks").doc(`${decoded.uid}_${targetUid}`);

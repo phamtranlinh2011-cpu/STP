@@ -13,6 +13,7 @@ import {
 import { auth, db } from "@/lib/firebase/client";
 import { useApp } from "@/components/providers/app-provider";
 import { PageHeading } from "@/components/ui/page-heading";
+import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 
 const sections = ["account", "appearance", "notifications", "privacy", "experience", "support"] as const;
@@ -44,6 +45,7 @@ export default function SettingsPage() {
   const [profileVisibility, setProfileVisibility] = useState<ProfileVisibility>("members");
   const [privacyLoaded, setPrivacyLoaded] = useState(false);
   const [deletionPhrase, setDeletionPhrase] = useState("");
+  const [confirmAction, setConfirmAction] = useState<"revoke" | "delete" | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -139,9 +141,13 @@ export default function SettingsPage() {
     catch { notify("error", isEn ? "Could not save this preference. Your previous value was restored." : "Không thể lưu tùy chọn. Giá trị trước đó đã được khôi phục."); }
   }
 
-  async function revokeSessions() {
+  function revokeSessions() {
     if (!user || !auth) return;
-    if (!window.confirm(isEn ? "Sign out this account from all devices? You will need to sign in again." : "Đăng xuất tài khoản khỏi tất cả thiết bị? Bạn sẽ cần đăng nhập lại.")) return;
+    setConfirmAction("revoke");
+  }
+
+  async function executeRevokeSessions() {
+    if (!user || !auth) return;
     setBusy(true);
     try {
       if (!(await isFirebaseAdminAvailable())) {
@@ -158,12 +164,16 @@ export default function SettingsPage() {
       await signOut(auth);
       router.replace("/login");
     } catch { notify("error", isEn ? "Could not revoke active sessions." : "Không thể thu hồi phiên đăng nhập."); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setConfirmAction(null); }
   }
 
-  async function requestDeletion() {
+  function requestDeletion() {
     if (!user || deletionPhrase !== "DELETE MY ACCOUNT") return;
-    if (!window.confirm(isEn ? "Submit an account deletion request? This does not immediately delete your account." : "Gửi yêu cầu xóa tài khoản? Thao tác này chưa xóa tài khoản ngay lập tức.")) return;
+    setConfirmAction("delete");
+  }
+
+  async function executeRequestDeletion() {
+    if (!user || deletionPhrase !== "DELETE MY ACCOUNT") return;
     setBusy(true);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
@@ -193,7 +203,7 @@ export default function SettingsPage() {
       setDeletionPhrase("");
       notify("success", isEn ? "Your request was received for administrator review." : "Đã nhận yêu cầu. Quản trị viên sẽ xem xét trước khi xử lý.");
     } catch { notify("error", isEn ? "Could not submit the deletion request." : "Không thể gửi yêu cầu xóa tài khoản."); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setConfirmAction(null); }
   }
 
   async function logout() { if (auth) await signOut(auth); router.replace("/login"); }
@@ -262,6 +272,26 @@ export default function SettingsPage() {
         </div>}
       </section>
     </div>
+    <ConfirmModal
+      open={confirmAction !== null}
+      eyebrow={confirmAction === "delete" ? (isEn ? "ACCOUNT DELETION" : "XÓA TÀI KHOẢN") : (isEn ? "SESSION SECURITY" : "BẢO MẬT PHIÊN")}
+      title={confirmAction === "delete"
+        ? (isEn ? "Submit account deletion request?" : "Gửi yêu cầu xóa tài khoản?")
+        : (isEn ? "Sign out from all devices?" : "Đăng xuất khỏi tất cả thiết bị?")}
+      description={confirmAction === "delete"
+        ? (isEn ? "Submit an account deletion request? This does not immediately delete your account." : "Gửi yêu cầu xóa tài khoản? Thao tác này chưa xóa tài khoản ngay lập tức.")
+        : (isEn ? "Sign out this account from all devices? You will need to sign in again." : "Đăng xuất tài khoản khỏi tất cả thiết bị? Bạn sẽ cần đăng nhập lại.")}
+      confirmLabel={busy
+        ? (isEn ? "Processing..." : "Đang xử lý...")
+        : (confirmAction === "delete"
+          ? (isEn ? "Submit request" : "Gửi yêu cầu")
+          : (isEn ? "Sign out all" : "Đăng xuất tất cả"))}
+      cancelLabel={isEn ? "Cancel" : "Hủy"}
+      tone={confirmAction === "delete" ? "danger" : "primary"}
+      busy={busy}
+      onConfirm={() => void (confirmAction === "delete" ? executeRequestDeletion() : executeRevokeSessions())}
+      onClose={() => { if (!busy) setConfirmAction(null); }}
+    />
   </>;
 }
 

@@ -17,6 +17,7 @@ import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
+import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { useApp } from "@/components/providers/app-provider";
 import { db, storage } from "@/lib/firebase/client";
 import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
@@ -64,6 +65,7 @@ export default function MemberProfilePage() {
   const [isFollowing, setIsFollowing] = useState(false);
   const [blockedByMe, setBlockedByMe] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
+  const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("overview");
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -239,20 +241,47 @@ export default function MemberProfilePage() {
   }, [user, profile]);
 
   async function toggleFollow() {
-    if (!user || !profile || isOwnProfile || followBusy) return;
+    if (!user || !profile || isOwnProfile || profile.uid === user.uid || followBusy) return;
+    if (blockedByMe) {
+      setFeedback({
+        type: "error",
+        text: isEn ? "Unblock this member before following." : "Bạn đang chặn thành viên này. Hãy bỏ chặn trước khi theo dõi.",
+      });
+      return;
+    }
     setFollowBusy(true);
+    setFeedback(null);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
       let response: Response | null = null;
       if (useServerApi) {
         const token = await user.getIdToken();
-        response = await fetch("/api/social/follow", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ targetUid: profile.uid }), cache: "no-store" });
+        response = await fetch("/api/social/follow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ targetUid: profile.uid }),
+          cache: "no-store",
+        });
       }
       if ((!response || response.status === 503) && db) {
         const database = db;
         const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
-        const existing = await getDoc(followRef);
-        if (existing.exists()) {
+        const ownUserSnap = await getDoc(doc(database, "users", user.uid)).catch(() => null);
+        if (!ownUserSnap?.exists()) {
+          await ensureClientMemberOnboarding(database, user).catch(() => null);
+        }
+        const blockSnap = await getDoc(doc(database, "userBlocks", `${user.uid}_${profile.uid}`)).catch(() => null);
+        if (blockSnap?.exists()) {
+          setBlockedByMe(true);
+          setFeedback({
+            type: "error",
+            text: isEn ? "Unblock this member before following." : "Bạn đang chặn thành viên này. Hãy bỏ chặn trước khi theo dõi.",
+          });
+          return;
+        }
+        const existingSnap = await getDoc(followRef).catch(() => null);
+        const currentlyFollowing = existingSnap ? existingSnap.exists() : isFollowing;
+        if (currentlyFollowing) {
           await deleteDoc(followRef);
           setIsFollowing(false);
           setStats(current => ({ ...current, followers: Math.max(0, current.followers - 1) }));
@@ -269,7 +298,7 @@ export default function MemberProfilePage() {
               isRead: false,
               type: "follow",
               actorUid: user.uid,
-              actorName,
+              ...(userSnap.exists() && userSnap.data()?.fullName ? { actorName } : {}),
               targetType: "profile",
               targetId: user.uid,
               href: ownMemberId ? `/profile/${ownMemberId}` : `/profile/${profile.memberId}`,
@@ -284,17 +313,23 @@ export default function MemberProfilePage() {
       if (!response.ok || typeof result.following !== "boolean") throw new Error(result.message || "Follow failed");
       setIsFollowing(result.following);
       setStats(current => ({ ...current, followers: Math.max(0, current.followers + (result.following ? 1 : -1)) }));
-    } catch { setFeedback({ type: "error", text: isEn ? "Unable to update follow status." : "Không thể cập nhật trạng thái theo dõi." }); }
+    } catch (error) {
+      const message = error instanceof Error && error.message && error.message !== "Follow failed"
+        ? error.message
+        : (isEn ? "Unable to update follow status." : "Không thể cập nhật trạng thái theo dõi.");
+      setFeedback({ type: "error", text: message });
+    }
     finally { setFollowBusy(false); }
   }
 
-  async function toggleBlock() {
-    if (!user || !profile || isOwnProfile || blockBusy) return;
+  function requestToggleBlock() {
+    if (!user || !profile || isOwnProfile || profile.uid === user.uid || blockBusy) return;
+    setBlockConfirmOpen(true);
+  }
+
+  async function executeToggleBlock() {
+    if (!user || !profile || isOwnProfile || profile.uid === user.uid || blockBusy) return;
     const nextBlocked = !blockedByMe;
-    const prompt = nextBlocked
-      ? (isEn ? "Block this member? You will both lose the ability to follow each other." : "Chặn thành viên này? Hai bên sẽ bị hủy theo dõi lẫn nhau.")
-      : (isEn ? "Unblock this member?" : "Bỏ chặn thành viên này?");
-    if (!window.confirm(prompt)) return;
     setBlockBusy(true);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
@@ -311,16 +346,17 @@ export default function MemberProfilePage() {
         const blockRef = doc(database, "userBlocks", `${user.uid}_${profile.uid}`);
         if (nextBlocked) {
           const followRef = doc(database, "follows", `${user.uid}_${profile.uid}`);
-          const followSnap = await getDoc(followRef);
+          const followSnap = await getDoc(followRef).catch(() => null);
           const batch = writeBatch(database);
           batch.set(blockRef, { blockerUid: user.uid, blockedUid: profile.uid, createdAt: serverTimestamp() });
-          if (followSnap.exists()) batch.delete(followRef);
+          if (followSnap?.exists()) batch.delete(followRef);
           await batch.commit();
         } else {
           await deleteDoc(blockRef);
         }
         setBlockedByMe(nextBlocked);
         setIsFollowing(false);
+        setBlockConfirmOpen(false);
         await loadProfile();
         setFeedback({ type: "success", text: nextBlocked ? (isEn ? "Member blocked." : "Đã chặn thành viên.") : (isEn ? "Member unblocked." : "Đã bỏ chặn thành viên.") });
         return;
@@ -330,9 +366,11 @@ export default function MemberProfilePage() {
       if (!response.ok || typeof result.blocked !== "boolean") throw new Error(result.message || "Block update failed");
       setBlockedByMe(result.blocked);
       setIsFollowing(false);
+      setBlockConfirmOpen(false);
       await loadProfile();
       setFeedback({ type: "success", text: result.blocked ? (isEn ? "Member blocked." : "Đã chặn thành viên.") : (isEn ? "Member unblocked." : "Đã bỏ chặn thành viên.") });
     } catch (error) {
+      setBlockConfirmOpen(false);
       setFeedback({ type: "error", text: error instanceof Error && error.message ? error.message : (isEn ? "Unable to update block status." : "Không thể cập nhật trạng thái chặn.") });
     } finally { setBlockBusy(false); }
   }
@@ -446,7 +484,7 @@ export default function MemberProfilePage() {
 
   async function reportProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!db || !user || !profile || isOwnProfile) return;
+    if (!db || !user || !profile || isOwnProfile || profile.uid === user.uid) return;
     const reason = reportReason.trim().slice(0, 1000);
     if (reason.length < 5) return;
     setReportBusy(true);
@@ -504,14 +542,14 @@ export default function MemberProfilePage() {
           </div>
           <div className="profile-identity"><div className="profile-name-line"><h2>{profile.fullName}</h2><span className="badge badge-blue"><Hash size={11} aria-hidden="true"/>{profile.memberId}</span>{profile.emailVerified && <span className="badge badge-green"><ShieldCheck size={12} aria-hidden="true"/>{isEn ? "Verified" : "Đã xác minh"}</span>}</div><p>@{profile.username}</p><span className="profile-role-label">{profile.role === "admin" || profile.role === "super_admin" ? (isEn ? "Administrator" : "Quản trị viên") : (isEn ? "STP member" : "Thành viên STP")}</span></div>
           <div className="profile-hero-actions">
-            {!isOwnProfile && user && <button type="button" className={`btn ${isFollowing ? "btn-outline" : "btn-primary"}`} disabled={followBusy} aria-pressed={isFollowing} onClick={() => void toggleFollow()}>{followBusy ? (isEn ? "Updating..." : "Đang cập nhật...") : isFollowing ? (isEn ? "Following" : "Đang theo dõi") : (isEn ? "Follow" : "Theo dõi")}</button>}
+            {!isOwnProfile && user && profile.uid !== user.uid && <button type="button" className={`btn ${isFollowing ? "btn-outline" : "btn-primary"}`} disabled={followBusy || blockedByMe} title={blockedByMe ? (isEn ? "Unblock this member before following." : "Hãy bỏ chặn trước khi theo dõi.") : undefined} aria-pressed={isFollowing} onClick={() => void toggleFollow()}>{followBusy ? (isEn ? "Updating..." : "Đang cập nhật...") : isFollowing ? (isEn ? "Following" : "Đang theo dõi") : (isEn ? "Follow" : "Theo dõi")}</button>}
             {isOwnProfile && <button type="button" className="btn btn-outline" aria-expanded={editing} onClick={() => { setEditFullName(profile.fullName); setEditBio(profile.bio); setEditUsername(profile.username); setEditing(value => !value); }}><PencilLine size={14} aria-hidden="true"/>{isEn ? "Edit profile" : "Chỉnh sửa hồ sơ"}</button>}
             <button type="button" className="btn btn-outline" onClick={() => void copyProfileLink()}><Clipboard size={14} aria-hidden="true"/>{copyDone ? (isEn ? "Copied" : "Đã sao chép") : (isEn ? "Share" : "Chia sẻ")}</button>
-            {!isOwnProfile && <><button type="button" className="profile-more-btn" title={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-label={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-expanded={reportOpen} onClick={() => setReportOpen(value => !value)}><Flag size={16} aria-hidden="true"/></button><button type="button" className="profile-more-btn" title={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-label={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-pressed={blockedByMe} disabled={blockBusy} onClick={() => void toggleBlock()}><Ban size={16} aria-hidden="true"/></button></>}
+            {!isOwnProfile && user && profile.uid !== user.uid && <><button type="button" className="profile-more-btn" title={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-label={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-expanded={reportOpen} onClick={() => setReportOpen(value => !value)}><Flag size={16} aria-hidden="true"/></button><button type="button" className="profile-more-btn" title={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-label={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-pressed={blockedByMe} disabled={blockBusy} onClick={requestToggleBlock}><Ban size={16} aria-hidden="true"/></button></>}
           </div>
         </div>
         {isOwnProfile && editing && <form className="profile-edit-form" onSubmit={event => void saveProfile(event)}><div className="field"><label htmlFor="profile-edit-name">{isEn ? "Display name" : "Tên hiển thị"}</label><input id="profile-edit-name" value={editFullName} onChange={event => setEditFullName(event.target.value)} required maxLength={60}/></div><div className="field"><label htmlFor="profile-edit-username">{isEn ? "Username" : "Tên người dùng"}</label><input id="profile-edit-username" value={editUsername} onChange={event => setEditUsername(event.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, "").slice(0, 20))} minLength={3} maxLength={20} required/><small className="settings-hint">{isEn ? "3–20 lowercase letters, numbers, dots or underscores. Must be unique." : "3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới. Username phải duy nhất."}</small></div><div className="field"><label htmlFor="profile-edit-bio">{isEn ? "About you" : "Giới thiệu"}</label><textarea id="profile-edit-bio" rows={3} maxLength={500} value={editBio} onChange={event => setEditBio(event.target.value)} placeholder={isEn ? "Tell the community about yourself..." : "Viết vài dòng giới thiệu về bạn..."}/></div><div className="toolbar"><button type="submit" className="btn btn-primary" disabled={saving}><Check size={14} aria-hidden="true"/>{saving ? (isEn ? "Saving..." : "Đang lưu...") : (isEn ? "Save" : "Lưu thay đổi")}</button><button type="button" className="btn btn-outline" onClick={() => setEditing(false)}><X size={14} aria-hidden="true"/>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
-        {reportOpen && <form className="profile-report-form" onSubmit={event => void reportProfile(event)}><label htmlFor="profile-report-reason">{isEn ? "Why are you reporting this profile?" : "Lý do báo cáo hồ sơ"}</label><textarea id="profile-report-reason" rows={3} minLength={5} maxLength={1000} value={reportReason} onChange={event => setReportReason(event.target.value)} required/><div className="toolbar"><button className="btn btn-danger" type="submit" disabled={reportBusy || reportReason.trim().length < 5}>{reportBusy ? (isEn ? "Sending..." : "Đang gửi...") : (isEn ? "Submit report" : "Gửi báo cáo")}</button><button className="btn btn-outline" type="button" onClick={() => setReportOpen(false)}>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
+        {reportOpen && !isOwnProfile && profile.uid !== user?.uid && <form className="profile-report-form" onSubmit={event => void reportProfile(event)}><label htmlFor="profile-report-reason">{isEn ? "Why are you reporting this profile?" : "Lý do báo cáo hồ sơ"}</label><textarea id="profile-report-reason" rows={3} minLength={5} maxLength={1000} value={reportReason} onChange={event => setReportReason(event.target.value)} required/><div className="toolbar"><button className="btn btn-danger" type="submit" disabled={reportBusy || reportReason.trim().length < 5}>{reportBusy ? (isEn ? "Sending..." : "Đang gửi...") : (isEn ? "Submit report" : "Gửi báo cáo")}</button><button className="btn btn-outline" type="button" onClick={() => setReportOpen(false)}>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
       </section>
 
       <section className="profile-stats-grid">
@@ -527,6 +565,22 @@ export default function MemberProfilePage() {
       {activeTab === "comments" && <ActivityList emptyTitle={isEn ? "No comments yet" : "Chưa có bình luận"} items={activity.comments} render={item => <Link href={`/forum?post=${item.postId}`} className="profile-activity-card" key={item.id}><div className="profile-activity-meta"><span>{isEn ? "Forum comment" : "Bình luận Forum"}</span><time>{item.createdAt ? formatDate(item.createdAt) : ""}</time></div><p>{item.content}</p></Link>}/>}
       {activeTab === "materials" && <ActivityList emptyTitle={isEn ? "No public materials" : "Chưa có tài liệu được duyệt"} items={activity.materials} render={item => <Link href={`/materials?q=${encodeURIComponent(item.title)}`} className="profile-activity-card" key={item.id}><div className="profile-activity-meta"><span>{item.category}</span><time>{item.createdAt ? formatDate(item.createdAt) : ""}</time></div><strong>{item.title}</strong><p>{item.summary}</p></Link>}/>}
     </>}
+    <ConfirmModal
+      open={blockConfirmOpen}
+      eyebrow={isEn ? "MEMBER SAFETY" : "AN TOÀN THÀNH VIÊN"}
+      title={!blockedByMe ? (isEn ? "Block this member?" : "Chặn thành viên này?") : (isEn ? "Unblock this member?" : "Bỏ chặn thành viên này?")}
+      description={!blockedByMe
+        ? (isEn ? "Block this member? You will both lose the ability to follow each other." : "Chặn thành viên này? Hai bên sẽ bị hủy theo dõi lẫn nhau.")
+        : (isEn ? "Unblock this member? They will be able to interact normally again." : "Bỏ chặn thành viên này? Hai bên có thể tương tác bình thường trở lại.")}
+      confirmLabel={blockBusy
+        ? (isEn ? "Updating..." : "Đang cập nhật...")
+        : (!blockedByMe ? (isEn ? "Block member" : "Chặn thành viên") : (isEn ? "Unblock" : "Bỏ chặn"))}
+      cancelLabel={isEn ? "Cancel" : "Hủy"}
+      tone={!blockedByMe ? "danger" : "primary"}
+      busy={blockBusy}
+      onConfirm={() => void executeToggleBlock()}
+      onClose={() => { if (!blockBusy) setBlockConfirmOpen(false); }}
+    />
   </>;
 }
 

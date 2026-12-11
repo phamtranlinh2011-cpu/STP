@@ -387,6 +387,37 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isNotSelfReport(data) {
+      return data.targetId != request.auth.uid
+        && (
+          data.targetType != 'profile'
+          || !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || !('memberId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          || data.targetId != get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberId
+        )
+        && (
+          data.targetType != 'forumPost'
+          || (
+            exists(/databases/$(database)/documents/forumPosts/$(data.targetId))
+            && get(/databases/$(database)/documents/forumPosts/$(data.targetId)).data.authorId != request.auth.uid
+          )
+        )
+        && (
+          data.targetType != 'forumComment'
+          || (
+            exists(/databases/$(database)/documents/forumComments/$(data.targetId))
+            && get(/databases/$(database)/documents/forumComments/$(data.targetId)).data.authorId != request.auth.uid
+          )
+        )
+        && (
+          data.targetType != 'material'
+          || (
+            exists(/databases/$(database)/documents/materials/$(data.targetId))
+            && get(/databases/$(database)/documents/materials/$(data.targetId)).data.authorId != request.auth.uid
+          )
+        );
+    }
+
     function isValidReportUpdate(data) {
       return data.keys().hasAll(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status'])
         && data.keys().hasOnly(['reporterId', 'targetId', 'targetType', 'reason', 'createdAt', 'status', 'updatedAt'])
@@ -907,7 +938,8 @@ service cloud.firestore {
       allow create: if isValidId(reportId)
         && isVerifiedUser()
         && isValidReportCreate(incoming())
-        && incoming().reporterId == request.auth.uid;
+        && incoming().reporterId == request.auth.uid
+        && isNotSelfReport(incoming());
       allow update: if isValidId(reportId)
         && isAdmin()
         && isValidReportUpdate(incoming())
@@ -949,7 +981,12 @@ service cloud.firestore {
     }
 
     match /userBlocks/{blockId} {
-      allow get, list: if isVerifiedUser() && 'blockerUid' in existing() && existing().blockerUid == request.auth.uid;
+      allow get: if isVerifiedUser()
+        && (
+          resource == null
+          || ('blockerUid' in existing() && existing().blockerUid == request.auth.uid)
+        );
+      allow list: if isVerifiedUser() && 'blockerUid' in existing() && existing().blockerUid == request.auth.uid;
       allow create: if isValidId(blockId)
         && isVerifiedUser()
         && incoming().keys().hasAll(['blockerUid', 'blockedUid', 'createdAt'])
@@ -964,7 +1001,13 @@ service cloud.firestore {
     }
 
     match /follows/{followId} {
-      allow get, list: if isVerifiedUser()
+      allow get: if isVerifiedUser()
+        && (
+          resource == null
+          || ('followerUid' in existing() && existing().followerUid == request.auth.uid)
+          || ('followingUid' in existing() && existing().followingUid == request.auth.uid)
+        );
+      allow list: if isVerifiedUser()
         && (('followerUid' in existing() && existing().followerUid == request.auth.uid) || ('followingUid' in existing() && existing().followingUid == request.auth.uid));
       allow create: if isValidId(followId)
         && isVerifiedUser()

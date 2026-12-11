@@ -204,3 +204,28 @@ test("content sort helper orders by newest, oldest, and recent comment/interacti
     ["old-active", "new-quiet", "mid"],
   );
 });
+
+test("firestore.rules blocks self-reporting and allows checking absent follow/block docs, and src has no native browser popups", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  assert.match(rules, /function isNotSelfReport\(data\)/);
+  assert.match(rules, /&& isNotSelfReport\(incoming\(\)\)/);
+  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow get:\s*if isVerifiedUser\(\)[\s\S]*?resource == null/);
+  assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?allow get:\s*if isVerifiedUser\(\)[\s\S]*?resource == null/);
+
+  const srcRoot = new URL("../../src", import.meta.url).pathname;
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(srcRoot);
+  for (const file of files) {
+    const content = fs.readFileSync(file, "utf8");
+    assert.doesNotMatch(content, /window\.(alert|confirm|prompt)\(/, `Unexpected native browser popup in ${file}`);
+  }
+});

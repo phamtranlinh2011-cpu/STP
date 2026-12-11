@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { enforceUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
@@ -28,7 +29,7 @@ export async function POST(request: Request) {
     if (Buffer.byteLength(raw, "utf8") > 2048) return NextResponse.json({ message: "Dữ liệu quá lớn." }, { status: 413 });
     const body = JSON.parse(raw) as { targetUid?: unknown; blocked?: unknown };
     const targetUid = typeof body.targetUid === "string" ? body.targetUid.trim() : "";
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid) || targetUid === decoded.uid || typeof body.blocked !== "boolean") return NextResponse.json({ message: "Yêu cầu không hợp lệ." }, { status: 400 });
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(targetUid) || targetUid === decoded.uid || typeof body.blocked !== "boolean") return NextResponse.json({ message: "Không thể tự chặn chính mình." }, { status: 400 });
 
     const db = adminDb();
     const [actor, target, privateActor, adminActor, targetAdmin] = await Promise.all([
@@ -38,7 +39,9 @@ export async function POST(request: Request) {
       db.collection("admins").doc(decoded.uid).get(),
       db.collection("admins").doc(targetUid).get(),
     ]);
-    const actorIsAdmin = adminActor.exists && ["admin", "super_admin"].includes(String(adminActor.get("role")));
+    const actorIsAdmin =
+      (adminActor.exists && ["admin", "super_admin"].includes(String(adminActor.get("role"))))
+      || isBootstrappedSuperAdminIdentity(account.email || decoded.email, decoded.email_verified === true);
     const targetIsAdmin = targetAdmin.exists && ["admin", "super_admin"].includes(String(targetAdmin.get("role")));
     if (!actor.exists || actor.get("status") !== "active" || (!actorIsAdmin && (!privateActor.exists || privateActor.get("verificationStatus") !== "verified" || !privateActor.get("termsAcceptedAt")))) return NextResponse.json({ message: "Tài khoản chưa xác minh hoặc đã bị khóa." }, { status: 403 });
     if (!target.exists || target.get("status") !== "active" || targetIsAdmin) return NextResponse.json({ message: "Không thể chặn tài khoản này." }, { status: 404 });
