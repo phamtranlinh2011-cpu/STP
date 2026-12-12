@@ -48,6 +48,7 @@ export async function POST(request: Request) {
       const ownerRef = ownerUid && ownerUid !== decoded.uid ? db.collection("users").doc(ownerUid) : null;
       const owner = ownerRef ? await transaction.get(ownerRef) : null;
       transaction.create(commentRef, { postId, authorId: decoded.uid, authorName, content, createdAt: FieldValue.serverTimestamp() });
+      transaction.update(postRef, { lastCommentAt: FieldValue.serverTimestamp() });
       const prefs = owner?.data()?.preferences as Record<string, unknown> | undefined;
       if (owner?.exists && owner.get("status") === "active" && prefs?.notifyComments !== false && ownerRef) {
         const notificationRef = db.collection("notifications").doc(`comment_${commentRef.id}`);

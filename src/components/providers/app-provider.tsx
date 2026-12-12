@@ -177,10 +177,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [userRank, setUserRank] = useState<UserRank>("free");
   const [memberId, setMemberId] = useState<string | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState(false);
-  const [preferences, setPreferences] = useState<UserPreferences>(() => {
-    const guestPreferences = normalizePreferences({ ...DEFAULT_PREFERENCES, ...readGuestPreferences() });
-    return guestPreferences;
-  });
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const preferencesRef = useRef<UserPreferences>(preferences);
   const persistedPreferencesRef = useRef<UserPreferences>(preferences);
   const preferenceWriteQueue = useRef<Promise<void>>(Promise.resolve());
@@ -194,6 +191,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     preferencesRef.current = next;
     setPreferences(next);
   }, []);
+
+  useEffect(() => {
+    const guest = readGuestPreferences();
+    if (!guest.theme && !guest.locale) return;
+    if (lastUserId.current) return;
+    const merged = normalizePreferences({ ...DEFAULT_PREFERENCES, ...guest });
+    persistedPreferencesRef.current = merged;
+    applyPreferencesState(merged);
+  }, [applyPreferencesState]);
 
   useEffect(() => {
     if (!auth) return;

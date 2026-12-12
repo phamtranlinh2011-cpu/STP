@@ -236,7 +236,7 @@ export async function POST(request: Request) {
     const localeHint = body.locale === "en" ? "\n\nƯu tiên trả lời bằng tiếng Anh nếu người dùng dùng giao diện tiếng Anh và câu hỏi viết bằng tiếng Anh." : "";
     const callModel = async () => {
       const chat = ai.chats.create({
-        model: process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen",
+        model: process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash",
         history,
         config: {
           systemInstruction: SYSTEM_INSTRUCTION + localeHint,

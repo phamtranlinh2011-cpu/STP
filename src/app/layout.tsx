@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Analytics } from "@vercel/analytics/next";
 import { AppProvider } from "@/components/providers/app-provider";
 import "./globals.css";
 
@@ -15,5 +16,12 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="vi" suppressHydrationWarning><body><AppProvider>{children}</AppProvider></body></html>;
+  return (
+    <html lang="vi" suppressHydrationWarning>
+      <body>
+        <AppProvider>{children}</AppProvider>
+        <Analytics />
+      </body>
+    </html>
+  );
 }

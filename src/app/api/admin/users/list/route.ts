@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { DocumentSnapshot } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 import {
   isBootstrappedSuperAdminIdentity,
@@ -34,14 +35,24 @@ export async function GET(request: Request) {
       return NextResponse.json({ message: "Only an active super administrator can list members." }, { status: 403 });
     }
     const usersSnap = await db.collection("users").orderBy("createdAt", "desc").limit(200).get();
-    const users = await Promise.all(usersSnap.docs.map(async (user) => {
+    const privateRefs = usersSnap.docs.map((userDoc) => db.collection("privateUsers").doc(userDoc.id));
+    const privateByUid = new Map<string, DocumentSnapshot>();
+    for (let i = 0; i < privateRefs.length; i += 100) {
+      const chunk = privateRefs.slice(i, i + 100);
+      if (chunk.length === 0) continue;
+      const snaps = await db.getAll(...chunk);
+      for (const snap of snaps) {
+        privateByUid.set(snap.id, snap);
+      }
+    }
+    const users = usersSnap.docs.map((user) => {
       const data = user.data();
-      const privateSnap = await db.collection("privateUsers").doc(user.id).get();
-      const rawStudentId = typeof privateSnap.get("studentId") === "string" ? String(privateSnap.get("studentId")).trim() : "";
-      const verificationStatus = typeof privateSnap.get("verificationStatus") === "string" ? String(privateSnap.get("verificationStatus")) : "pending";
+      const privateSnap = privateByUid.get(user.id);
+      const rawStudentId = typeof privateSnap?.get("studentId") === "string" ? String(privateSnap.get("studentId")).trim() : "";
+      const verificationStatus = typeof privateSnap?.get("verificationStatus") === "string" ? String(privateSnap.get("verificationStatus")) : "pending";
       return {
         uid: user.id,
-        email: typeof privateSnap.get("email") === "string" ? privateSnap.get("email") : "",
+        email: typeof privateSnap?.get("email") === "string" ? String(privateSnap.get("email")) : "",
         fullName: typeof data.fullName === "string" ? data.fullName : "",
         username: typeof data.username === "string" ? data.username : "",
         memberId: typeof data.memberId === "string" ? data.memberId : "",
@@ -53,7 +64,7 @@ export async function GET(request: Request) {
         hasSelfDeclaredStudentId: rawStudentId.length >= 5 && !isFallbackStudentId(rawStudentId),
         createdAt: data.createdAt && typeof data.createdAt.toDate === "function" ? data.createdAt.toDate().toISOString() : null,
       };
-    }));
+    });
     return NextResponse.json({ users }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ message: "Unable to load member accounts." }, { status: 400 });

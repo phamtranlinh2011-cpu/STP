@@ -102,6 +102,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const seenMapRef = useRef<Partial<Record<FeedSectionKey, number>>>({});
   const latestPostMsRef = useRef<Partial<Record<FeedSectionKey, number>>>({});
+  const lastFeedSyncRef = useRef<{ uid: string; syncedAt: number }>({ uid: "", syncedAt: 0 });
   const pathnameRef = useRef(pathname);
   useEffect(() => { pathnameRef.current = pathname; }, [pathname]);
 
@@ -124,14 +125,20 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     if (!db || !user || !user.emailVerified || !accountReady) {
       seenMapRef.current = {};
       latestPostMsRef.current = {};
+      lastFeedSyncRef.current = { uid: "", syncedAt: 0 };
       Promise.resolve().then(() => setNewPostCounts(EMPTY_FEED_COUNTS));
       return;
     }
 
-    const database = db;
-    const uid = user.uid;
-    const stored = readSeenTimestamps(uid);
     const now = Date.now();
+    const uid = user.uid;
+    if (lastFeedSyncRef.current.uid === uid && now - lastFeedSyncRef.current.syncedAt < 180_000) {
+      return;
+    }
+    lastFeedSyncRef.current = { uid, syncedAt: now };
+
+    const database = db;
+    const stored = readSeenTimestamps(uid);
     const initialBaseline = now - DEFAULT_UNSEEN_WINDOW_MS;
     const activeSeen: Record<FeedSectionKey, number> = {
       forum: stored.forum ?? initialBaseline,
@@ -142,11 +149,10 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     seenMapRef.current = activeSeen;
 
     let active = true;
-    const unsubscribes: Array<() => void> = [];
 
-    for (const section of FEED_SECTIONS) {
+    const syncSection = async (section: (typeof FEED_SECTIONS)[number]) => {
       const sinceMs = activeSeen[section.key];
-      const liveQuery = query(
+      const feedQuery = query(
         collection(database, section.collectionName),
         where("status", "==", "published"),
         where(section.timestampField, ">", Timestamp.fromMillis(sinceMs)),
@@ -154,55 +160,55 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         limit(100),
       );
 
-      const applyDocs = (docs: Array<{ data: () => Record<string, unknown> }>) => {
-        if (!active) return;
-        let maxMs = latestPostMsRef.current[section.key] ?? 0;
-        let count = 0;
-        const currentThreshold = seenMapRef.current[section.key] ?? sinceMs;
-        for (const entry of docs) {
-          const data = entry.data();
-          const tsMs = docTimestampMs(data[section.timestampField]);
-          if (tsMs > maxMs) maxMs = tsMs;
-          if (tsMs <= currentThreshold) continue;
-          if (section.excludeOwnAuthor && data.authorId === uid) continue;
-          count += 1;
-        }
-        latestPostMsRef.current[section.key] = maxMs;
-
-        if (pathnameRef.current.startsWith(section.href)) {
-          const stamped = Math.max(Date.now(), maxMs);
-          seenMapRef.current[section.key] = stamped;
-          writeSeenTimestamp(uid, section.key, stamped);
-          setNewPostCounts(current => current[section.key] === 0 ? current : { ...current, [section.key]: 0 });
+      let docs: Array<{ data: () => Record<string, unknown> }>;
+      try {
+        const snap = await getDocs(feedQuery);
+        docs = snap.docs;
+      } catch {
+        try {
+          const fallbackSnap = await getDocs(
+            query(collection(database, section.collectionName), where("status", "==", "published"), limit(50)),
+          );
+          docs = fallbackSnap.docs;
+        } catch {
+          if (active) {
+            setNewPostCounts((current) => (current[section.key] === 0 ? current : { ...current, [section.key]: 0 }));
+          }
           return;
         }
+      }
 
-        setNewPostCounts(current => current[section.key] === count ? current : { ...current, [section.key]: count });
-      };
+      if (!active) return;
+      let maxMs = latestPostMsRef.current[section.key] ?? 0;
+      let count = 0;
+      const currentThreshold = seenMapRef.current[section.key] ?? sinceMs;
+      for (const entry of docs) {
+        const data = entry.data();
+        const tsMs = docTimestampMs(data[section.timestampField]);
+        if (tsMs > maxMs) maxMs = tsMs;
+        if (tsMs <= currentThreshold) continue;
+        if (section.excludeOwnAuthor && data.authorId === uid) continue;
+        count += 1;
+      }
+      latestPostMsRef.current[section.key] = maxMs;
 
-      const unsub = onSnapshot(
-        liveQuery,
-        (snapshot) => {
-          applyDocs(snapshot.docs);
-        },
-        () => {
-          void getDocs(query(collection(database, section.collectionName), where("status", "==", "published"), limit(50)))
-            .then((fallbackSnap) => applyDocs(fallbackSnap.docs))
-            .catch(() => {
-              if (active) {
-                setNewPostCounts(current => current[section.key] === 0 ? current : { ...current, [section.key]: 0 });
-              }
-            });
-        },
-      );
-      unsubscribes.push(unsub);
-    }
+      if (pathnameRef.current.startsWith(section.href)) {
+        const stamped = Math.max(Date.now(), maxMs);
+        seenMapRef.current[section.key] = stamped;
+        writeSeenTimestamp(uid, section.key, stamped);
+        setNewPostCounts((current) => (current[section.key] === 0 ? current : { ...current, [section.key]: 0 }));
+        return;
+      }
+
+      setNewPostCounts((current) => (current[section.key] === count ? current : { ...current, [section.key]: count }));
+    };
+
+    void Promise.allSettled(FEED_SECTIONS.map((section) => syncSection(section)));
 
     return () => {
       active = false;
-      for (const unsub of unsubscribes) unsub();
     };
-  }, [user, accountReady]);
+  }, [user, accountReady, pathname]);
 
   useEffect(() => {
     if (!user || !user.emailVerified || !accountReady) return;

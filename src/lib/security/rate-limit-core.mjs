@@ -233,6 +233,7 @@ export function classifyApiPolicy(pathname, method = "GET") {
     upperMethod === "GET"
     && (
       normalizedPath === "/api/public-stats"
+      || normalizedPath === "/api/ranking"
       || normalizedPath === "/api/health"
       || normalizedPath.startsWith("/api/profile/")
     )

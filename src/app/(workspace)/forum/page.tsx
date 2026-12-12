@@ -45,6 +45,7 @@ type Post = {
   imageUrl?: string;
   imagePath?: string;
   reactionCount?: number;
+  lastCommentAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 };
@@ -117,7 +118,6 @@ export default function ForumPage() {
   const handledPostRef = useRef<string | null>(null);
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
-  const fetchedCommentPostsRef = useRef<Set<string>>(new Set());
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const writeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -167,7 +167,6 @@ export default function ForumPage() {
         rows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as Comment)).sort((a, b) => toTimestampMs(a.createdAt) - toTimestampMs(b.createdAt));
       }
       const latestMs = rows.reduce((max, item) => Math.max(max, toTimestampMs(item.createdAt)), 0);
-      fetchedCommentPostsRef.current.add(postId);
       setLatestCommentAt((current) => ({ ...current, [postId]: Math.max(current[postId] ?? 0, latestMs) }));
       setComments((current) => ({ ...current, [postId]: rows }));
     } catch { setError(isEnRef.current ? "Unable to load comments." : "Không thể tải bình luận."); }
@@ -285,7 +284,6 @@ export default function ForumPage() {
     setLoadError("");
     setError("");
     lastDocRef.current = null;
-    fetchedCommentPostsRef.current.clear();
     setLatestCommentAt({});
     setHasMore(false);
     try {
@@ -354,59 +352,6 @@ export default function ForumPage() {
     });
     return () => { active = false; };
   }, [loadPosts]);
-
-  useEffect(() => {
-    if (sortBy !== "recent" || !db || !accountReady || !user?.emailVerified || posts.length === 0) return;
-    const database = db;
-    const pendingIds = posts
-      .map((post) => post.id)
-      .filter((id) => !fetchedCommentPostsRef.current.has(id));
-    if (pendingIds.length === 0) return;
-    pendingIds.forEach((id) => fetchedCommentPostsRef.current.add(id));
-
-    let active = true;
-    const fetchLatestForPost = async (postId: string): Promise<[string, number]> => {
-      try {
-        const snap = await getDocs(
-          query(collection(database, "forumComments"), where("postId", "==", postId), orderBy("createdAt", "desc"), limit(1)),
-        );
-        const latest = snap.docs.reduce((max, item) => Math.max(max, toTimestampMs(item.data()?.createdAt)), 0);
-        return [postId, latest];
-      } catch {
-        try {
-          const fallback = await getDocs(
-            query(collection(database, "forumComments"), where("postId", "==", postId), limit(50)),
-          );
-          const latest = fallback.docs.reduce((max, item) => Math.max(max, toTimestampMs(item.data()?.createdAt)), 0);
-          return [postId, latest];
-        } catch {
-          return [postId, 0];
-        }
-      }
-    };
-
-    void (async () => {
-      const updates: Record<string, number> = {};
-      for (let i = 0; i < pendingIds.length; i += 6) {
-        const chunk = pendingIds.slice(i, i + 6);
-        const pairs = await Promise.all(chunk.map((id) => fetchLatestForPost(id)));
-        if (!active) return;
-        for (const [id, ts] of pairs) {
-          updates[id] = ts;
-        }
-      }
-      if (!active || Object.keys(updates).length === 0) return;
-      setLatestCommentAt((current) => {
-        const next = { ...current };
-        for (const [id, ts] of Object.entries(updates)) {
-          next[id] = Math.max(current[id] ?? 0, ts);
-        }
-        return next;
-      });
-    })();
-
-    return () => { active = false; };
-  }, [sortBy, user, accountReady, posts]);
 
   useEffect(() => {
     let active = true;
@@ -584,10 +529,11 @@ export default function ForumPage() {
       });
       const result = await response.json() as Comment & { message?: string };
       if (!response.ok || !result.id) throw new Error(result.message || (isEn ? "Unable to submit comment." : "Không thể gửi bình luận."));
-      const nowMs = Date.now();
-      fetchedCommentPostsRef.current.add(postId);
+      const nowDate = new Date();
+      const nowMs = nowDate.getTime();
       setLatestCommentAt((current) => ({ ...current, [postId]: Math.max(current[postId] ?? 0, nowMs) }));
-      setComments((current) => ({ ...current, [postId]: [...(current[postId] || []), { id: result.id, postId, authorId: user.uid, authorName: result.authorName, content: clean, createdAt: new Date() }] }));
+      setPosts((current) => current.map((post) => post.id === postId ? { ...post, lastCommentAt: nowDate } : post));
+      setComments((current) => ({ ...current, [postId]: [...(current[postId] || []), { id: result.id, postId, authorId: user.uid, authorName: result.authorName, content: clean, createdAt: nowDate }] }));
       setCommentDrafts((current) => ({ ...current, [postId]: "" }));
       setError("");
     } catch (err) {
@@ -750,7 +696,7 @@ export default function ForumPage() {
   }
 
   function deletePost(post: Post) {
-    if (!db || !user || post.authorId !== user.uid) return;
+    if (!db || !user || (post.authorId !== user.uid && !isAdmin)) return;
     setError("");
     setNotice("");
     setDeletingPost(post);
@@ -762,38 +708,73 @@ export default function ForumPage() {
     const target = deletingPost;
     setDeleteBusy(true);
     try {
-      await deleteDoc(doc(database, "forumPosts", target.id));
-      if (user) {
-        const commentsQuery = isAdmin
-          ? query(collection(database, "forumComments"), where("postId", "==", target.id), limit(50))
-          : query(collection(database, "forumComments"), where("postId", "==", target.id), where("authorId", "==", user.uid), limit(50));
-        void getDocs(commentsQuery)
-          .then((snap) => Promise.allSettled(snap.docs.map((entry) => deleteDoc(entry.ref))))
-          .catch(() => undefined);
+      let deletedByServer = false;
+      if (user && (await isFirebaseAdminAvailable())) {
+        const token = await user.getIdToken();
+        const response = await fetch("/api/forum/post", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ postId: target.id }),
+          cache: "no-store",
+        });
+        if (response.ok) {
+          deletedByServer = true;
+        } else if (response.status !== 503) {
+          const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+          throw new Error(payload?.message || (isEn ? "Unable to delete this post." : "Không thể xóa bài viết."));
+        }
       }
-      if (target.imagePath && user) {
-        void isFirebaseAdminAvailable().then(async (available) => {
-          if (!available) return;
-          const token = await user.getIdToken();
-          await fetch("/api/media/upload", {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ path: target.imagePath }),
-            cache: "no-store",
-          });
-        }).catch(() => undefined);
+
+      if (!deletedByServer) {
+        await deleteDoc(doc(database, "forumPosts", target.id));
+        if (user) {
+          const commentsQuery = isAdmin
+            ? query(collection(database, "forumComments"), where("postId", "==", target.id), limit(50))
+            : query(collection(database, "forumComments"), where("postId", "==", target.id), where("authorId", "==", user.uid), limit(50));
+          void getDocs(commentsQuery)
+            .then((snap) => Promise.allSettled(snap.docs.map((entry) => deleteDoc(entry.ref))))
+            .catch(() => undefined);
+        }
+        if (target.imagePath && user) {
+          void isFirebaseAdminAvailable().then(async (available) => {
+            if (!available) return;
+            const token = await user.getIdToken();
+            await fetch("/api/media/upload", {
+              method: "DELETE",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ path: target.imagePath }),
+              cache: "no-store",
+            });
+          }).catch(() => undefined);
+        }
       }
+
       setPosts((current) => current.filter((row) => row.id !== target.id));
       setLikeCounts((current) => {
         const next = { ...current };
         delete next[target.id];
         return next;
       });
+      setLiked((current) => {
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+      setComments((current) => {
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
+      setLatestCommentAt((current) => {
+        const next = { ...current };
+        delete next[target.id];
+        return next;
+      });
       setDeletingPost(null);
       setNotice(isEn ? "Post deleted." : "Đã xóa bài viết.");
-    } catch {
+    } catch (err) {
       setDeletingPost(null);
-      setError(isEn ? "Unable to delete this post." : "Không thể xóa bài viết.");
+      setError(err instanceof Error && err.message ? err.message : (isEn ? "Unable to delete this post." : "Không thể xóa bài viết."));
     } finally {
       setDeleteBusy(false);
     }
@@ -813,6 +794,7 @@ export default function ForumPage() {
           0,
         );
         return Math.max(
+          toTimestampMs(post.lastCommentAt),
           latestCommentAt[post.id] ?? 0,
           loadedCommentMs,
           toTimestampMs(post.updatedAt),
@@ -876,7 +858,7 @@ export default function ForumPage() {
     {notice && <div className="alert success" role="status">{notice}</div>}
     <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => { setQueryText(event.target.value); setPage(1); }} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
     <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : loadError && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={loadError} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : pagedPosts.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
-      {user?.uid === post.authorId && <div className="forum-post-actions"><button type="button" className="forum-icon-action" aria-label={isEn ? "Edit post" : "Sửa bài viết"} title={isEn ? "Edit" : "Sửa"} onClick={() => editPost(post)}><PencilLine size={16} aria-hidden="true"/></button><button type="button" className="forum-icon-action is-danger" aria-label={isEn ? "Delete post" : "Xóa bài viết"} title={isEn ? "Delete" : "Xóa"} onClick={() => deletePost(post)}><Trash2 size={16} aria-hidden="true"/></button></div>}
+      {(user?.uid === post.authorId || isAdmin) && <div className="forum-post-actions">{user?.uid === post.authorId && <button type="button" className="forum-icon-action" aria-label={isEn ? "Edit post" : "Sửa bài viết"} title={isEn ? "Edit" : "Sửa"} onClick={() => editPost(post)}><PencilLine size={16} aria-hidden="true"/></button>}<button type="button" className="forum-icon-action is-danger" aria-label={isEn ? "Delete post" : "Xóa bài viết"} title={isEn ? "Delete" : "Xóa"} onClick={() => deletePost(post)}><Trash2 size={16} aria-hidden="true"/></button></div>}
       <div className="item-meta forum-post-meta"><span className="badge badge-blue">{localizedCategory(post.category, isEn)}</span><span aria-hidden="true">·</span><span className="inline-author-name">{post.authorName}{user?.uid === post.authorId && userRank === "premium" && <PremiumTick isEn={isEn} size={14} />}</span><span aria-hidden="true">·</span><span>{formatDate(post.createdAt)}</span>{Boolean(post.updatedAt) && <span className="forum-edited">· {isEn ? "Edited" : "Đã chỉnh sửa"}</span>}</div>
       <h3 className="forum-post-title">{post.title}</h3>
       <p className="forum-post-content">{post.content.length > 1000 ? post.content.slice(0, 1000) + "…" : post.content}</p>
