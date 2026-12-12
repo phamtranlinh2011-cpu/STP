@@ -11,6 +11,7 @@ import {
   isBootstrappedSuperAdminIdentity,
   maskStudentId,
   normalizeDisplayName,
+  normalizeUserRank,
   resolveSyncedVerificationStatus,
 } from "@/lib/firebase/onboarding-helpers.mjs";
 import {
@@ -232,6 +233,7 @@ export async function POST(request: Request) {
         studentId,
         currentStatus: privateData?.verificationStatus,
       });
+      const resolvedRank = normalizeUserRank(existingUser?.rank);
       const isOfficialStudentVerified =
         resolvedVerificationStatus === VERIFICATION_STATUS.STUDENT_VERIFIED;
       const verifiedAt = FieldValue.serverTimestamp();
@@ -279,6 +281,7 @@ export async function POST(request: Request) {
           username,
           studentIdMasked: maskStudentId(studentId),
           role: resolvedRole,
+          rank: resolvedRank,
           status: "active",
           studentVerified: isOfficialStudentVerified,
           bio: "",
@@ -310,6 +313,9 @@ export async function POST(request: Request) {
         if (existingUser.role !== resolvedRole) {
           userPatch.role = resolvedRole;
         }
+        if (existingUser.rank !== resolvedRank) {
+          userPatch.rank = resolvedRank;
+        }
         if (Boolean(existingUser.studentVerified) !== isOfficialStudentVerified) {
           userPatch.studentVerified = isOfficialStudentVerified;
         }
@@ -326,6 +332,7 @@ export async function POST(request: Request) {
           bio: typeof existingUser?.bio === "string" ? existingUser.bio.slice(0, 500) : "",
           profileVisibility: existingUser?.profileVisibility === "private" ? "private" : "members",
           role: resolvedRole,
+          rank: resolvedRank,
           emailVerified: true,
           studentVerified: isOfficialStudentVerified,
           createdAt: verifiedAt,
@@ -337,6 +344,7 @@ export async function POST(request: Request) {
           studentVerified: isOfficialStudentVerified,
           fullName,
           role: resolvedRole,
+          rank: resolvedRank,
           updatedAt: verifiedAt,
         });
       }

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 
 const requireTools = createRequire(path.join(process.env.STP_RULES_TEST_TOOLS_DIR || process.cwd(), "package.json"));
 const { initializeTestEnvironment, assertSucceeds, assertFails } = requireTools("@firebase/rules-unit-testing");
-const { doc, getDoc, setDoc, serverTimestamp } = await import("firebase/firestore");
+const { doc, getDoc, setDoc, serverTimestamp, writeBatch } = await import("firebase/firestore");
 
 let env;
 before(async () => {
@@ -114,7 +114,7 @@ test("verified member without mustChangePassword claim and bootstrapped super ad
   await assertSucceeds(getDocs(collection(superDb, "materials")));
 });
 
-test("clients cannot create or update counters/memberId directly", async () => {
+test("counters/memberId allows guest read, rejects arbitrary writes, and permits atomic sequential onboarding", async () => {
   await env.withSecurityRulesDisabled(async context => {
     const adminDb = context.firestore();
     await setDoc(doc(adminDb, "counters/memberId"), {
@@ -124,6 +124,9 @@ test("clients cannot create or update counters/memberId directly", async () => {
     });
   });
 
+  const guestDb = env.unauthenticatedContext().firestore();
+  await assertSucceeds(getDoc(doc(guestDb, "counters/memberId")));
+
   const db = env.authenticatedContext("member-a", { email_verified: true }).firestore();
   await assertSucceeds(getDoc(doc(db, "counters/memberId")));
   await assertFails(setDoc(doc(db, "counters/memberId"), {
@@ -131,6 +134,57 @@ test("clients cannot create or update counters/memberId directly", async () => {
     lastMemberId: "999999",
     updatedAt: serverTimestamp(),
   }));
+  await assertFails(setDoc(doc(db, "counters/memberId"), {
+    current: 11,
+    lastMemberId: "000011",
+    updatedAt: serverTimestamp(),
+  }));
+
+  const newDb = env.authenticatedContext("member-seq", {
+    email: "member-seq@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const batch = writeBatch(newDb);
+  batch.set(doc(newDb, "privateUsers/member-seq"), {
+    email: "member-seq@gmail.com",
+    studentId: "EXT-MEMBERSEQ",
+    verificationStatus: "email_verified",
+    termsVersion: "2026-12-08",
+    termsAcceptedAt: serverTimestamp(),
+  });
+  batch.set(doc(newDb, "users/member-seq"), {
+    memberId: "000011",
+    fullName: "Member Seq",
+    username: "member_seq",
+    role: "member",
+    rank: "free",
+    status: "active",
+    bio: "",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    emailVerifiedAt: serverTimestamp(),
+    preferences: { theme: "light", locale: "vi" },
+    profileVisibility: "members",
+  });
+  batch.set(doc(newDb, "publicProfiles/000011"), {
+    uid: "member-seq",
+    memberId: "000011",
+    fullName: "Member Seq",
+    username: "member_seq",
+    bio: "",
+    role: "member",
+    rank: "free",
+    emailVerified: true,
+    profileVisibility: "members",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(newDb, "counters/memberId"), {
+    current: 11,
+    lastMemberId: "000011",
+    updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(batch.commit());
 });
 
 test("only super admins can grant student_verified; members cannot self-grant student verification or use EXT IDs for pending_review", async () => {

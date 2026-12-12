@@ -11,6 +11,42 @@ service cloud.firestore {
     function isValidMemberId(id) {
       return id is string && id.size() == 6 && id.matches('^[0-9]{6}$') && id != '000000';
     }
+    function formatMemberIdNumber(n) {
+      return n >= 100000 ? string(n)
+        : n >= 10000 ? '0' + string(n)
+        : n >= 1000 ? '00' + string(n)
+        : n >= 100 ? '000' + string(n)
+        : n >= 10 ? '0000' + string(n)
+        : '00000' + string(n);
+    }
+    function isValidMemberCounterWrite(data) {
+      return data.keys().hasAll(['current', 'lastMemberId', 'updatedAt'])
+        && data.keys().hasOnly(['current', 'lastMemberId', 'updatedAt'])
+        && data.current is int
+        && data.current >= 1
+        && data.current <= 999999
+        && isValidMemberId(data.lastMemberId)
+        && data.lastMemberId == formatMemberIdNumber(data.current)
+        && data.updatedAt == request.time;
+    }
+    function canAllocateSequentialMemberId(memberId) {
+      return hasVerifiedEmail()
+        && (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || (
+            (!('status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+              || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status != 'suspended')
+            && (!('memberId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+              || !isValidMemberId(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberId))
+          )
+        )
+        && !exists(/databases/$(database)/documents/publicProfiles/$(memberId))
+        && existsAfter(/databases/$(database)/documents/publicProfiles/$(memberId))
+        && getAfter(/databases/$(database)/documents/publicProfiles/$(memberId)).data.uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && ('memberId' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberId == memberId;
+    }
     function incoming() { return request.resource.data; }
     function existing() { return resource.data; }
     function isSignedIn() { return request.auth != null; }
@@ -102,11 +138,12 @@ service cloud.firestore {
 
     function isValidUserCreate(data) {
       return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
-        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'status', 'studentVerified', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
+        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'rank', 'status', 'studentVerified', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
         && (!('memberId' in data) || isValidMemberId(data.memberId))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
         && (data.role == 'member' || (isBootstrappedSuperAdmin() && data.role == 'super_admin'))
+        && (!('rank' in data) || data.rank == 'free' || (isBootstrappedSuperAdmin() && data.rank in ['free', 'premium']))
         && data.status == 'active'
         && (!('studentVerified' in data) || (data.studentVerified is bool && data.studentVerified == false))
         && data.bio is string && data.bio.size() <= 500
@@ -123,11 +160,12 @@ service cloud.firestore {
 
     function isValidUserUpdate(data) {
       return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
-        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'status', 'studentVerified', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
+        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'rank', 'status', 'studentVerified', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
         && (!('memberId' in data) || isValidMemberId(data.memberId))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
         && data.role in ['member', 'admin', 'super_admin']
+        && (!('rank' in data) || data.rank in ['free', 'premium'])
         && data.status in ['pending_email', 'active', 'suspended']
         && (!('studentVerified' in data) || data.studentVerified is bool)
         && data.bio is string && data.bio.size() <= 500
@@ -153,7 +191,7 @@ service cloud.firestore {
 
     function isValidPublicProfileCreate(data, memberId) {
       return data.keys().hasAll(['memberId', 'uid', 'fullName', 'username', 'bio', 'role', 'emailVerified', 'createdAt'])
-        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'role', 'emailVerified', 'studentVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'role', 'rank', 'emailVerified', 'studentVerified', 'createdAt', 'updatedAt'])
         && data.memberId == memberId
         && data.uid is string && isValidId(data.uid)
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
@@ -163,6 +201,17 @@ service cloud.firestore {
         && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 2048))
         && (!('profileVisibility' in data) || data.profileVisibility in ['members', 'private'])
         && (data.role == 'member' || ((isAdmin() || isBootstrappedSuperAdmin()) && data.role in ['admin', 'super_admin']))
+        && (
+          !('rank' in data)
+          || data.rank == 'free'
+          || (
+            exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && ('rank' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            && data.rank == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rank
+            && data.rank in ['free', 'premium']
+          )
+          || ((isAdmin() || isBootstrappedSuperAdmin()) && data.rank in ['free', 'premium'])
+        )
         && data.emailVerified is bool && data.emailVerified == true
         && (!('studentVerified' in data) || (data.studentVerified is bool && data.studentVerified == false))
         && data.createdAt == request.time
@@ -171,7 +220,7 @@ service cloud.firestore {
 
     function isValidPublicProfileUpdate(data, memberId) {
       return data.keys().hasAll(['memberId', 'uid', 'fullName', 'username', 'bio', 'role', 'emailVerified', 'createdAt'])
-        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'role', 'emailVerified', 'studentVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'uid', 'fullName', 'username', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'role', 'rank', 'emailVerified', 'studentVerified', 'createdAt', 'updatedAt'])
         && data.memberId == memberId
         && data.uid is string && isValidId(data.uid)
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
@@ -181,6 +230,7 @@ service cloud.firestore {
         && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 2048))
         && (!('profileVisibility' in data) || data.profileVisibility in ['members', 'private'])
         && data.role in ['member', 'admin', 'super_admin']
+        && (!('rank' in data) || data.rank in ['free', 'premium'])
         && data.emailVerified is bool
         && (!('studentVerified' in data) || data.studentVerified is bool)
         && data.createdAt is timestamp
@@ -606,6 +656,7 @@ service cloud.firestore {
               && (
                 (!('memberId' in existing()) && !('memberId' in incoming())) ||
                 (!('memberId' in existing()) && 'memberId' in incoming() && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))) ||
+                ('memberId' in existing() && !isValidMemberId(existing().memberId) && 'memberId' in incoming() && isValidMemberId(incoming().memberId) && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))) ||
                 ('memberId' in existing() && 'memberId' in incoming() && incoming().memberId == existing().memberId)
               )
               && incoming().updatedAt == request.time
@@ -651,8 +702,46 @@ service cloud.firestore {
     }
 
     match /counters/{counterId} {
-      allow get: if isValidId(counterId) && counterId == 'memberId' && hasVerifiedEmail();
-      allow list, write: if false;
+      allow get: if isValidId(counterId) && counterId == 'memberId';
+      allow create: if isValidId(counterId)
+        && counterId == 'memberId'
+        && isValidMemberCounterWrite(incoming())
+        && (
+          (
+            canAllocateSequentialMemberId(incoming().lastMemberId)
+            && (
+              incoming().current == 1
+              || (
+                incoming().current <= 25
+                && exists(/databases/$(database)/documents/publicProfiles/$(formatMemberIdNumber(incoming().current - 1)))
+              )
+            )
+          )
+          || isSuperAdmin()
+        );
+      allow update: if isValidId(counterId)
+        && counterId == 'memberId'
+        && isValidMemberCounterWrite(incoming())
+        && (
+          (
+            canAllocateSequentialMemberId(incoming().lastMemberId)
+            && ('current' in existing())
+            && existing().current is int
+            && existing().current >= 0
+            && existing().current < 999999
+            && incoming().current > existing().current
+            && incoming().current <= existing().current + 25
+            && (
+              incoming().current == existing().current + 1
+              || exists(/databases/$(database)/documents/publicProfiles/$(formatMemberIdNumber(existing().current + 1)))
+            )
+          )
+          || (
+            isSuperAdmin()
+            && (!('current' in existing()) || incoming().current >= existing().current)
+          )
+        );
+      allow list, delete: if false;
     }
 
     match /privateUsers/{uid} {
@@ -1038,6 +1127,52 @@ service cloud.firestore {
       allow list: if ('status' in existing() && existing().status == 'published') || isAdmin();
       allow create: if isValidId(entryId) && isAdmin() && isValidDonationLedgerCreate(incoming());
       allow update, delete: if false;
+    }
+
+    match /upgradeRequests/{uid} {
+      allow get: if isValidId(uid) && (isSelf(uid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid)
+        && isSelf(uid)
+        && isVerifiedUser()
+        && incoming().keys().hasAll(['uid', 'fullName', 'memberId', 'plan', 'amountVnd', 'transferNote', 'status', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'fullName', 'memberId', 'plan', 'amountVnd', 'transferNote', 'status', 'createdAt'])
+        && incoming().uid == request.auth.uid
+        && incoming().fullName is string && incoming().fullName.size() >= 1 && incoming().fullName.size() <= 60
+        && (incoming().memberId == '' || isValidMemberId(incoming().memberId))
+        && incoming().plan == 'premium'
+        && incoming().amountVnd == 20000
+        && incoming().transferNote is string && incoming().transferNote.size() >= 3 && incoming().transferNote.size() <= 120
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && (
+        (
+          isSuperAdmin()
+          && incoming().uid == existing().uid
+          && incoming().plan == existing().plan
+          && incoming().amountVnd == existing().amountVnd
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedAt', 'reviewerUid'])
+          && incoming().status in ['approved', 'rejected']
+          && incoming().reviewedAt == request.time
+          && incoming().reviewerUid == request.auth.uid
+        ) || (
+          isSelf(uid)
+          && isVerifiedUser()
+          && existing().status in ['pending', 'rejected']
+          && incoming().keys().hasAll(['uid', 'fullName', 'memberId', 'plan', 'amountVnd', 'transferNote', 'status', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'fullName', 'memberId', 'plan', 'amountVnd', 'transferNote', 'status', 'createdAt'])
+          && incoming().uid == request.auth.uid
+          && incoming().fullName is string && incoming().fullName.size() >= 1 && incoming().fullName.size() <= 60
+          && (incoming().memberId == '' || isValidMemberId(incoming().memberId))
+          && incoming().plan == 'premium'
+          && incoming().amountVnd == 20000
+          && incoming().transferNote is string && incoming().transferNote.size() >= 3 && incoming().transferNote.size() <= 120
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+        )
+      );
+      allow delete: if isValidId(uid) && isSuperAdmin();
     }
 
     match /test/{docId} {

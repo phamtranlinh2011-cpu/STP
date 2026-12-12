@@ -22,6 +22,35 @@ export const ACTIVE_COMMUNITY_VERIFICATION_STATUSES = [
   "verified",
 ];
 
+export const USER_RANK = {
+  FREE: "free",
+  PREMIUM: "premium",
+};
+
+export const BOOKMARK_LIMITS = {
+  free: 8,
+  premium: 30,
+};
+
+export const AI_DAILY_LIMIT_FREE = 2;
+export const PREMIUM_MONTHLY_PRICE_VND = 20000;
+
+export function normalizeUserRank(value) {
+  return typeof value === "string" && value.trim().toLowerCase() === USER_RANK.PREMIUM
+    ? USER_RANK.PREMIUM
+    : USER_RANK.FREE;
+}
+
+export function getBookmarkLimitForRank(rank) {
+  return normalizeUserRank(rank) === USER_RANK.PREMIUM
+    ? BOOKMARK_LIMITS.premium
+    : BOOKMARK_LIMITS.free;
+}
+
+export function isPremiumToolPricing(pricing) {
+  return typeof pricing === "string" && pricing.trim().toLowerCase() === "premium";
+}
+
 export const DEFAULT_USER_PREFERENCES = {
   theme: "light",
   locale: "vi",

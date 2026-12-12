@@ -63,10 +63,15 @@ export default function HomePage() {
       if (!db) return;
       try {
         const [postsSnap, newsSnap, oppsSnap, counterSnap] = await Promise.all([
-          getCountFromServer(query(collection(db, "forumPosts"), where("status", "==", "published"))),
-          getCountFromServer(query(collection(db, "news"), where("status", "==", "published"))),
-          getCountFromServer(query(collection(db, "opportunities"), where("status", "==", "published"))),
-          user?.emailVerified ? getDoc(doc(db, "counters", "memberId")) : Promise.resolve(null),
+          getCountFromServer(query(collection(db, "forumPosts"), where("status", "==", "published"))).catch((error) => {
+            if (error instanceof Error && /permission|insufficient/i.test(error.message)) {
+              logFirestoreError(error, OperationType.LIST, "forumPosts");
+            }
+            return null;
+          }),
+          getCountFromServer(query(collection(db, "news"), where("status", "==", "published"))).catch(() => null),
+          getCountFromServer(query(collection(db, "opportunities"), where("status", "==", "published"))).catch(() => null),
+          getDoc(doc(db, "counters", "memberId")).catch(() => null),
         ]);
         if (alive) {
           const membersCount =
@@ -75,9 +80,9 @@ export default function HomePage() {
               : null;
           setStats({
             members: membersCount,
-            posts: postsSnap.data().count,
-            news: newsSnap.data().count,
-            opportunities: oppsSnap.data().count,
+            posts: postsSnap ? postsSnap.data().count : null,
+            news: newsSnap ? newsSnap.data().count : null,
+            opportunities: oppsSnap ? oppsSnap.data().count : null,
           });
         }
       } catch (error) {
@@ -88,7 +93,7 @@ export default function HomePage() {
     }
     void loadStats();
     return () => { alive = false; };
-  }, [user?.emailVerified]);
+  }, [user?.uid]);
 
   return <>
     <section className="hero"><div className="hero-content"><div className="hero-kicker">Student community · Learn · Connect · Grow</div><h1>{t("welcome")}<br/><span style={{color:"#ffd8d8"}}>Share. Train. Progress.</span></h1><p>{t("tagline")} {isEn ? "STP brings student activities, training points, knowledge and growth opportunities together in one place." : "STP kết nối hoạt động sinh viên, điểm rèn luyện, kiến thức và cơ hội phát triển trong một không gian chung."}</p><div className="hero-actions"><Link href={user ? "/drl" : "/register"} className="btn btn-white">{user ? (isEn ? "Open dashboard" : "Mở bảng điều khiển") : (isEn ? "Join STP" : "Tham gia STP")}<ArrowRight size={15} aria-hidden="true"/></Link><Link href="/about" className="btn" style={{color:"white",borderColor:"rgba(255,255,255,.35)",background:"rgba(255,255,255,.08)"}}>{isEn ? "Learn more" : "Tìm hiểu thêm"}</Link></div></div><div className="hero-orb" aria-hidden="true"/></section>

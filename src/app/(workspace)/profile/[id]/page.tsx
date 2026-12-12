@@ -10,7 +10,7 @@ import {
   type DocumentData, type Query,
 } from "firebase/firestore";
 import {
-  Award, Ban, CalendarDays, Check, Clipboard, Eye, FileText, Flag, Hash, Heart, ImagePlus,
+  Award, Ban, CalendarDays, Check, Clipboard, Crown, Eye, FileText, Flag, Hash, Heart, ImagePlus,
   Mail, MessageCircle, PencilLine, ShieldCheck, ThumbsUp, UserRound, Users, X,
 } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
@@ -18,6 +18,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
+import { PremiumTick } from "@/components/ui/rank-badge";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
@@ -27,7 +28,7 @@ import {
   ensureClientMemberOnboarding,
   ensureVerifiedMemberActor,
 } from "@/lib/firebase/onboarding";
-import { isPermissionDeniedError } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isPermissionDeniedError, normalizeUserRank, type UserRank } from "@/lib/firebase/onboarding-helpers.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { formatDate, initials } from "@/lib/utils";
 import {
@@ -37,7 +38,7 @@ import {
 } from "@/lib/image-optimizer";
 
 type Profile = {
-  memberId: string; uid: string; fullName: string; username: string; bio: string; role: string;
+  memberId: string; uid: string; fullName: string; username: string; bio: string; role: string; rank?: UserRank;
   emailVerified: boolean; studentVerified?: boolean; avatarUrl: string | null; coverUrl: string | null; avatarPath?: string | null; coverPath?: string | null;
   profileVisibility: "members" | "private"; createdAt: string | null;
 };
@@ -216,6 +217,11 @@ export default function MemberProfilePage() {
           username: String(data.username || "member"),
           bio: String(data.bio || ""),
           role: String(data.role || "member"),
+          rank: normalizeUserRank(
+            data.rank === "premium" || (ownUserSnap?.exists() && ownUserSnap.data().rank === "premium")
+              ? "premium"
+              : "free",
+          ),
           emailVerified: data.emailVerified === true,
           studentVerified: data.studentVerified === true,
           avatarUrl: avatarResolved.url,
@@ -551,7 +557,7 @@ export default function MemberProfilePage() {
             {profile.avatarUrl ? <Image src={profile.avatarUrl} alt={profile.fullName} width={112} height={112} sizes="112px" loading="eager" decoding="async" unoptimized className="profile-avatar-image"/> : <div className="profile-avatar">{initials(profile.fullName)}</div>}
             {isOwnProfile && <label className="profile-avatar-edit" title={isEn ? "Change avatar" : "Đổi ảnh đại diện"}><ImagePlus size={15} aria-hidden="true"/><input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" aria-label={isEn ? "Upload avatar image" : "Tải ảnh đại diện"} disabled={Boolean(uploading)} onChange={event => void uploadProfileImage("avatar", event)}/></label>}
           </div>
-          <div className="profile-identity"><div className="profile-name-line"><h2>{profile.fullName}</h2><span className="badge badge-blue"><Hash size={11} aria-hidden="true"/>{profile.memberId}</span>{profile.studentVerified ? <span className="badge badge-green" title={isEn ? "Student ID verified by STP administration" : "Mã sinh viên đã được đối chiếu xác minh"}><ShieldCheck size={12} aria-hidden="true"/>{isEn ? "Verified student" : "Đã xác minh sinh viên"}</span> : profile.emailVerified ? <span className="badge" title={isEn ? "Email verified; student ID is self-declared unless verified by an admin" : "Email đã xác minh; mã sinh viên do thành viên tự khai báo"}><Mail size={12} aria-hidden="true"/>{isEn ? "Email verified" : "Đã xác minh email"}</span> : null}</div><p>@{profile.username}</p><span className="profile-role-label">{profile.role === "admin" || profile.role === "super_admin" ? (isEn ? "Administrator" : "Quản trị viên") : (isEn ? "STP member" : "Thành viên STP")}</span></div>
+          <div className="profile-identity"><div className="profile-name-line"><h2>{profile.fullName}</h2>{profile.rank === "premium" && <PremiumTick isEn={isEn} size={18} />}<span className="badge badge-blue"><Hash size={11} aria-hidden="true"/>{profile.memberId}</span>{profile.studentVerified ? <span className="badge badge-green" title={isEn ? "Student ID verified by STP administration" : "Mã sinh viên đã được đối chiếu xác minh"}><ShieldCheck size={12} aria-hidden="true"/>{isEn ? "Verified student" : "Đã xác minh sinh viên"}</span> : profile.emailVerified ? <span className="badge" title={isEn ? "Email verified; student ID is self-declared unless verified by an admin" : "Email đã xác minh; mã sinh viên do thành viên tự khai báo"}><Mail size={12} aria-hidden="true"/>{isEn ? "Email verified" : "Đã xác minh email"}</span> : null}</div><p>@{profile.username}</p><span className="profile-role-label">{profile.role === "admin" || profile.role === "super_admin" ? (isEn ? "Administrator" : "Quản trị viên") : (isEn ? "STP member" : "Thành viên STP")}</span></div>
           <div className="profile-hero-actions">
             {!isOwnProfile && user && profile.uid !== user.uid && <button type="button" className={`btn ${isFollowing ? "btn-outline" : "btn-primary"}`} disabled={followBusy || blockedByMe} title={blockedByMe ? (isEn ? "Unblock this member before following." : "Hãy bỏ chặn trước khi theo dõi.") : undefined} aria-pressed={isFollowing} onClick={() => void toggleFollow()}>{followBusy ? (isEn ? "Updating..." : "Đang cập nhật...") : isFollowing ? (isEn ? "Following" : "Đang theo dõi") : (isEn ? "Follow" : "Theo dõi")}</button>}
             {isOwnProfile && <button type="button" className="btn btn-outline" aria-expanded={editing} onClick={() => { setEditFullName(profile.fullName); setEditBio(profile.bio); setEditUsername(profile.username); setEditing(value => !value); }}><PencilLine size={14} aria-hidden="true"/>{isEn ? "Edit profile" : "Chỉnh sửa hồ sơ"}</button>}
@@ -569,7 +575,7 @@ export default function MemberProfilePage() {
 
       <div className="profile-tabs" role="tablist" aria-label={isEn ? "Profile sections" : "Các mục hồ sơ"}>{tabs.map(tab => <button type="button" role="tab" aria-selected={activeTab === tab.key} key={tab.key} className={activeTab === tab.key ? "active" : ""} onClick={() => setActiveTab(tab.key)}>{tab.label}{tab.count !== undefined && <span>{tab.count}</span>}</button>)}</div>
 
-      {activeTab === "overview" && <div className="grid two-col profile-lower-grid"><section className="card card-pad"><div className="panel-head"><h2 className="section-title">{isEn ? "About" : "Giới thiệu"}</h2><UserRound size={18} aria-hidden="true"/></div><p className="profile-bio">{profile.bio || (isOwnProfile ? (isEn ? "Add a short introduction to help other members know you." : "Bạn chưa thêm phần giới thiệu. Hãy chia sẻ đôi điều về bản thân.") : (isEn ? "No introduction yet." : "Thành viên chưa thêm phần giới thiệu."))}</p><div className="profile-detail-list"><div><Hash size={15} aria-hidden="true"/><span>{isEn ? "Member ID" : "Mã thành viên"}</span><strong>#{profile.memberId}</strong></div><div><CalendarDays size={15} aria-hidden="true"/><span>{isEn ? "Joined" : "Ngày tham gia"}</span><strong>{profile.createdAt ? formatDate(profile.createdAt) : "—"}</strong></div><div><Eye size={15} aria-hidden="true"/><span>{isEn ? "Visibility" : "Hiển thị"}</span><strong>{isOwnProfile && profile.profileVisibility === "private" ? (isEn ? "Only me" : "Chỉ mình tôi") : (isEn ? "STP members" : "Thành viên STP")}</strong></div>{isOwnProfile && <div><Mail size={15} aria-hidden="true"/><span>Email</span><strong>{user?.email || "—"}</strong></div>}</div>{isOwnProfile && <Link href="/settings" className="text-link">{isEn ? "Privacy and account settings" : "Cài đặt tài khoản và quyền riêng tư"}</Link>}</section>
+      {activeTab === "overview" && <div className="grid two-col profile-lower-grid"><section className="card card-pad"><div className="panel-head"><h2 className="section-title">{isEn ? "About" : "Giới thiệu"}</h2><UserRound size={18} aria-hidden="true"/></div><p className="profile-bio">{profile.bio || (isOwnProfile ? (isEn ? "Add a short introduction to help other members know you." : "Bạn chưa thêm phần giới thiệu. Hãy chia sẻ đôi điều về bản thân.") : (isEn ? "No introduction yet." : "Thành viên chưa thêm phần giới thiệu."))}</p><div className="profile-detail-list"><div><Hash size={15} aria-hidden="true"/><span>{isEn ? "Member ID" : "Mã thành viên"}</span><strong>#{profile.memberId}</strong></div><div><Crown size={15} aria-hidden="true"/><span>{isEn ? "Account" : "Tài khoản"}</span><strong className={profile.rank === "premium" ? "profile-rank-premium" : undefined}>{profile.rank === "premium" ? "Premium" : "Free"}</strong></div><div><CalendarDays size={15} aria-hidden="true"/><span>{isEn ? "Joined" : "Ngày tham gia"}</span><strong>{profile.createdAt ? formatDate(profile.createdAt) : "—"}</strong></div><div><Eye size={15} aria-hidden="true"/><span>{isEn ? "Visibility" : "Hiển thị"}</span><strong>{isOwnProfile && profile.profileVisibility === "private" ? (isEn ? "Only me" : "Chỉ mình tôi") : (isEn ? "STP members" : "Thành viên STP")}</strong></div>{isOwnProfile && <div><Mail size={15} aria-hidden="true"/><span>Email</span><strong>{user?.email || "—"}</strong></div>}</div>{isOwnProfile && <div className="profile-about-links"><Link href="/settings" className="text-link">{isEn ? "Privacy and account settings" : "Cài đặt tài khoản và quyền riêng tư"}</Link>{profile.rank !== "premium" && <Link href="/upgrade" className="text-link">{isEn ? "Upgrade to Premium" : "Nâng cấp Premium"}</Link>}</div>}</section>
         <section className="card card-pad"><div className="panel-head"><h2 className="section-title">{isEn ? "Achievements" : "Thành tích"}</h2><Award size={18} aria-hidden="true"/></div><div className="profile-achievement-grid">{achievements.map(item => <div key={item.id} className={`profile-achievement ${item.unlocked ? "unlocked" : "locked"}`}><span aria-hidden="true"><Award size={18}/></span><div><strong>{item.title}</strong><p>{item.description}</p></div><small>{item.unlocked ? (isEn ? "Unlocked" : "Đã đạt") : (isEn ? "In progress" : "Chưa đạt")}</small></div>)}</div><p className="settings-hint">{isEn ? "Achievements are based on published activity and community contributions, not official university training points." : "Thành tích dựa trên hoạt động đã công khai và đóng góp cộng đồng, không phải điểm rèn luyện chính thức của trường."}</p></section></div>}
 
       {activeTab === "posts" && <ActivityList emptyTitle={isEn ? "No published posts" : "Chưa có bài viết công khai"} items={activity.posts} render={item => <Link href={`/forum?post=${item.id}`} className="profile-activity-card" key={item.id}><div className="profile-activity-meta"><span>{item.category || "Forum"}</span><time>{item.createdAt ? formatDate(item.createdAt) : ""}</time></div><strong>{item.title}</strong><p>{item.content}</p>{item.imageUrl && <span className="profile-activity-image-label">{isEn ? "Includes an image" : "Có ảnh đính kèm"}</span>}</Link>}/>}

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { DocumentData } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity, normalizeUserRank } from "@/lib/firebase/onboarding-helpers.mjs";
 import { isSafeInlineImageDataUrl } from "@/lib/image-optimizer";
 import { signStoragePath, storagePathFromValue } from "@/lib/media-server";
 
@@ -104,6 +104,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         memberId: String(profile.memberId || id), uid: memberUid,
         fullName: String(profile.fullName || "STP Member"), username: String(profile.username || "member"),
         bio: String(profile.bio || ""), role: String(profile.role || "member"),
+        rank: normalizeUserRank(memberAccount.get("rank") === "premium" || profile.rank === "premium" ? "premium" : "free"),
         emailVerified: profile.emailVerified === true,
         studentVerified: profile.studentVerified === true,
         avatarUrl, avatarPath: avatarPath && avatarPath.startsWith(`avatars/${memberUid}/`) ? avatarPath : null,

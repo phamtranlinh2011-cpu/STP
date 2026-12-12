@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, House, Info, Languages, LockKeyhole, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench, Bookmark, Trophy } from "lucide-react";
+import { Bell, BookOpen, BriefcaseBusiness, ChartNoAxesCombined, Crown, House, Info, Languages, LockKeyhole, Menu, MessagesSquare, Moon, Newspaper, Settings, ShieldCheck, Sun, UserRound, Wrench, Bookmark, Trophy, X } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { GlobalSearch } from "@/components/layout/global-search";
 import { StpAiChat } from "@/components/chat/stp-ai-chat";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { PremiumTick } from "@/components/ui/rank-badge";
 import { useApp } from "@/components/providers/app-provider";
 import { Timestamp, collection, getDocs, limit, onSnapshot, orderBy, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase/client";
@@ -94,14 +95,24 @@ const GUEST_OPEN_PATHS = new Set(["/", "/about", "/terms", "/privacy"]);
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, authLoading, accountReady, userRole, memberId, mustChangePassword, theme, locale, preferences, setTheme, setLocale, t } = useApp();
+  const { user, authLoading, accountReady, userRole, userRank, memberId, mustChangePassword, theme, locale, preferences, setTheme, setLocale, t } = useApp();
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [newPostCounts, setNewPostCounts] = useState<Record<FeedSectionKey, number>>(EMPTY_FEED_COUNTS);
   const [preferenceError, setPreferenceError] = useState("");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const seenMapRef = useRef<Partial<Record<FeedSectionKey, number>>>({});
   const latestPostMsRef = useRef<Partial<Record<FeedSectionKey, number>>>({});
   const pathnameRef = useRef(pathname);
   useEffect(() => { pathnameRef.current = pathname; }, [pathname]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (!db || !user || !user.emailVerified || !accountReady) { return; }
@@ -223,7 +234,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     { href: profileHref, matchPrefix: "/profile", key: "profile" as const, icon: UserRound },
     { href: "/notifications", matchPrefix: "/notifications", key: "notifications" as const, icon: Bell },
     { href: "/settings", matchPrefix: "/settings", key: "settings" as const, icon: Settings },
-    { href: "/bookmarks", matchPrefix: "/bookmarks", key: "bookmarks" as const, icon: Bookmark }
+    { href: "/bookmarks", matchPrefix: "/bookmarks", key: "bookmarks" as const, icon: Bookmark },
+    { href: "/upgrade", matchPrefix: "/upgrade", key: "upgrade" as const, icon: Crown },
   ];
 
   const display = user?.displayName || user?.email || (locale === "en" ? "Member" : "Thành viên");
@@ -239,27 +251,53 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   return <div className="app-shell workspace">
     <Link href="#main-content" className="skip-link">{locale === "en" ? "Skip to main content" : "Bỏ qua điều hướng, đến nội dung chính"}</Link>
-    <aside className="sidebar">
-      <Brand />
+    {mobileMenuOpen && <div className="mobile-sidebar-backdrop" aria-hidden="true" onClick={() => setMobileMenuOpen(false)} />}
+    <aside id="workspace-sidebar" className={`sidebar ${mobileMenuOpen ? "is-mobile-open" : ""}`}>
+      <div className="sidebar-head">
+        <Brand />
+        <button
+          type="button"
+          className="icon-button sidebar-mobile-close"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-label={locale === "en" ? "Close menu" : "Đóng menu"}
+        >
+          <X size={18} aria-hidden="true" />
+        </button>
+      </div>
       <div className="nav-label">{locale === "en" ? "Workspace" : "Không gian làm việc"}</div>
-      <nav className="nav-list" aria-label={locale === "en" ? "Workspace navigation" : "Điều hướng không gian làm việc"}>{nav.map(item => { const Icon = item.icon; const active = isActive(item.href); const badgeCount = getSectionBadgeCount(item.key); return <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined} className={`nav-link ${active ? "active" : ""}`}><Icon size={18} aria-hidden="true"/><span>{t(item.key)}</span>{badgeCount > 0 && <span className="nav-count" aria-label={locale === "en" ? `${badgeCount} new posts` : `${badgeCount} bài mới`}>{badgeCount > 99 ? "99+" : badgeCount}</span>}</Link>; })}</nav>
+      <nav className="nav-list" aria-label={locale === "en" ? "Workspace navigation" : "Điều hướng không gian làm việc"}>{nav.map(item => { const Icon = item.icon; const active = isActive(item.href); const badgeCount = getSectionBadgeCount(item.key); return <Link key={item.href} href={item.href} onClick={() => setMobileMenuOpen(false)} aria-current={active ? "page" : undefined} className={`nav-link ${active ? "active" : ""}`}><Icon size={18} aria-hidden="true"/><span>{t(item.key)}</span>{badgeCount > 0 && <span className="nav-count" aria-label={locale === "en" ? `${badgeCount} new posts` : `${badgeCount} bài mới`}>{badgeCount > 99 ? "99+" : badgeCount}</span>}</Link>; })}</nav>
       <div className="nav-label">{locale === "en" ? "Personal" : "Cá nhân"}</div>
-      <nav className="nav-list" aria-label={locale === "en" ? "Personal navigation" : "Điều hướng cá nhân"}>{secondary.map(item => { const Icon = item.icon; const active = pathname.startsWith(item.matchPrefix); return <Link key={item.key} href={item.href} aria-current={active ? "page" : undefined} className={`nav-link ${active ? "active" : ""}`}><Icon size={18} aria-hidden="true"/><span>{t(item.key)}</span>{item.key === "notifications" && effectiveUnreadNotifications > 0 && <span className="nav-count">{effectiveUnreadNotifications > 99 ? "99+" : effectiveUnreadNotifications}</span>}</Link>; })}
-        {user && (userRole === "admin" || userRole === "super_admin") && <Link href="/admin" aria-current={isActive("/admin") ? "page" : undefined} className={`nav-link ${isActive("/admin") ? "active" : ""}`}><ShieldCheck size={18} aria-hidden="true"/>{t("admin")}</Link>}
+      <nav className="nav-list" aria-label={locale === "en" ? "Personal navigation" : "Điều hướng cá nhân"}>{secondary.map(item => { const Icon = item.icon; const active = pathname.startsWith(item.matchPrefix); return <Link key={item.key} href={item.href} onClick={() => setMobileMenuOpen(false)} aria-current={active ? "page" : undefined} className={`nav-link ${active ? "active" : ""}`}><Icon size={18} aria-hidden="true"/><span>{t(item.key)}</span>{item.key === "notifications" && effectiveUnreadNotifications > 0 && <span className="nav-count">{effectiveUnreadNotifications > 99 ? "99+" : effectiveUnreadNotifications}</span>}</Link>; })}
+        {user && (userRole === "admin" || userRole === "super_admin") && <Link href="/admin" onClick={() => setMobileMenuOpen(false)} aria-current={isActive("/admin") ? "page" : undefined} className={`nav-link ${isActive("/admin") ? "active" : ""}`}><ShieldCheck size={18} aria-hidden="true"/>{t("admin")}</Link>}
       </nav>
       <div className="sidebar-bottom">
         <div style={{display:"flex",alignItems:"center",gap:10,padding:"17px 8px 0"}}>
           <div className="avatar" aria-hidden="true">{avatarLabel}</div>
           <div style={{minWidth:0,flex:1}}>
-            <strong style={{display:"block",fontSize:11,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{display}</strong>
-            <span className="muted" style={{fontSize:10}}>{user ? (memberId ? `ID #${memberId}` : "STP Member") : (locale === "en" ? "Guest" : "Khách")}</span>
+            <div className="sidebar-user-name">
+              <strong>{display}</strong>
+              {user && userRank === "premium" && <PremiumTick isEn={locale === "en"} size={14} />}
+            </div>
+            <span className="muted" style={{fontSize:10}}>{user ? `${memberId ? `ID #${memberId}` : "STP Member"} · ${userRank === "premium" ? "Premium" : "Free"}` : (locale === "en" ? "Guest" : "Khách")}</span>
           </div>
         </div>
       </div>
     </aside>
     <main className="main-area">
       <header className="topbar">
-        <div className="topbar-left"><Brand compact/><span className="breadcrumb">{activeBreadcrumb ? t(activeBreadcrumb.key) : "STP"}</span></div>
+        <div className="topbar-left">
+          <button
+            type="button"
+            className="icon-button mobile-menu-btn"
+            onClick={() => setMobileMenuOpen(prev => !prev)}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="workspace-sidebar"
+            aria-label={mobileMenuOpen ? (locale === "en" ? "Close menu" : "Đóng menu") : (locale === "en" ? "Open navigation menu" : "Mở menu điều hướng")}
+          >
+            {mobileMenuOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
+          </button>
+          <Brand compact/><span className="breadcrumb">{activeBreadcrumb ? t(activeBreadcrumb.key) : "STP"}</span>
+        </div>
         <div className="top-actions">
           <GlobalSearch />
           <button type="button" className="lang-button" onClick={() => { setPreferenceError(""); void setLocale(locale === "vi" ? "en" : "vi").catch(() => setPreferenceError(locale === "vi" ? "Could not save language preference." : "Không thể lưu tùy chọn ngôn ngữ.")); }} aria-label={locale === "en" ? "Change language to Vietnamese" : "Đổi ngôn ngữ sang tiếng Anh"}><Languages size={14} aria-hidden="true" style={{verticalAlign:"middle",marginRight:5}}/>{locale.toUpperCase()}</button>

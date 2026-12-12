@@ -299,17 +299,22 @@ test("server media re-encoding decodes, resizes, strips EXIF, and rejects malfor
   );
 });
 
-test("counters/memberId is client write-locked in firestore.rules and updated only on the server", async () => {
+test("counters/memberId enforces sequential atomic allocation in firestore.rules and sequential IDs in onboarding", async () => {
   const fs = await import("node:fs");
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
-  const counterBlockMatch = rules.match(/match \/counters\/\{counterId\}\s*\{([\s\S]*?)\}/);
+  const counterBlockMatch = rules.match(/match \/counters\/\{counterId\}\s*\{([\s\S]*?)\n    \}/);
   assert.ok(counterBlockMatch, "match /counters/{counterId} block must exist in firestore.rules");
   const counterBlock = counterBlockMatch[1];
-  assert.match(counterBlock, /allow\s+list,\s*write:\s*if\s+false;/);
-  assert.doesNotMatch(counterBlock, /allow\s+(create|update|delete):/);
+  assert.match(counterBlock, /allow\s+get:\s*if\s+isValidId\(counterId\)\s*&&\s*counterId\s*==\s*'memberId';/);
+  assert.match(counterBlock, /allow\s+list,\s*delete:\s*if\s+false;/);
+  assert.match(counterBlock, /isValidMemberCounterWrite\(incoming\(\)\)/);
+  assert.match(counterBlock, /canAllocateSequentialMemberId\(incoming\(\)\.lastMemberId\)/);
+  assert.match(counterBlock, /incoming\(\)\.current\s*==\s*existing\(\)\.current\s*\+\s*1/);
 
   const clientOnboarding = fs.readFileSync(new URL("../../src/lib/firebase/onboarding.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(clientOnboarding, /["']counters["']/);
+  assert.match(clientOnboarding, /doc\(db,\s*["']counters["'],\s*["']memberId["']\)/);
+  assert.match(clientOnboarding, /formatMemberId\(/);
+  assert.doesNotMatch(clientOnboarding, /deriveCandidateMemberIds/);
 
   const serverCounterHelper = fs.readFileSync(new URL("../../src/lib/firebase/server-member-counter.ts", import.meta.url), "utf8");
   assert.match(serverCounterHelper, /MAX_MEMBER_ID_NUMBER\s*=\s*999_999/);

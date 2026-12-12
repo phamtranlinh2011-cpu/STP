@@ -1,0 +1,534 @@
+"use client";
+
+import Image from "next/image";
+import Link from "next/link";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
+import {
+  BadgeCheck,
+  Bookmark,
+  Check,
+  Clipboard,
+  Crown,
+  LockOpen,
+  Sparkles,
+  UserCheck,
+  Wrench,
+  X,
+} from "lucide-react";
+import { PageHeading } from "@/components/ui/page-heading";
+import { PremiumTick } from "@/components/ui/rank-badge";
+import { useApp } from "@/components/providers/app-provider";
+import { db } from "@/lib/firebase/client";
+import { ensureVerifiedMemberActor } from "@/lib/firebase/onboarding";
+import {
+  AI_DAILY_LIMIT_FREE,
+  BOOKMARK_LIMITS,
+  PREMIUM_MONTHLY_PRICE_VND,
+} from "@/lib/firebase/onboarding-helpers.mjs";
+
+type UpgradeRequestDoc = {
+  uid: string;
+  fullName: string;
+  memberId: string;
+  plan: "premium";
+  amountVnd: number;
+  transferNote: string;
+  status: "pending" | "approved" | "rejected";
+};
+
+export default function UpgradePage() {
+  const { user, accountReady, userRank, memberId, locale } = useApp();
+  const isEn = locale === "en";
+  const isPremium = userRank === "premium";
+
+  const defaultTransferNote = memberId ? `STP PREMIUM #${memberId}` : "STP PREMIUM";
+  const [requestDoc, setRequestDoc] = useState<UpgradeRequestDoc | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [customTransferNote, setCustomTransferNote] = useState<string | null>(null);
+  const transferNote = customTransferNote ?? defaultTransferNote;
+  const setTransferNote = setCustomTransferNote;
+  const [submitting, setSubmitting] = useState(false);
+  const [copyDone, setCopyDone] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const loadUpgradeRequest = useCallback(async () => {
+    await Promise.resolve();
+    if (!db || !user || !user.emailVerified || !accountReady) {
+      setRequestDoc(null);
+      return;
+    }
+    try {
+      const snap = await getDoc(doc(db, "upgradeRequests", user.uid));
+      if (!snap.exists()) {
+        setRequestDoc(null);
+        return;
+      }
+      const data = snap.data();
+      setRequestDoc({
+        uid: String(data.uid || user.uid),
+        fullName: String(data.fullName || ""),
+        memberId: String(data.memberId || ""),
+        plan: "premium",
+        amountVnd: Number(data.amountVnd) || PREMIUM_MONTHLY_PRICE_VND,
+        transferNote: String(data.transferNote || defaultTransferNote),
+        status: data.status === "approved" || data.status === "rejected" ? data.status : "pending",
+      });
+    } catch {
+      setRequestDoc(null);
+    }
+  }, [user, accountReady, defaultTransferNote]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) void loadUpgradeRequest();
+    });
+    return () => { active = false; };
+  }, [loadUpgradeRequest]);
+
+  async function copyTransferNote() {
+    try {
+      await navigator.clipboard.writeText(transferNote);
+      setCopyDone(true);
+      window.setTimeout(() => setCopyDone(false), 1800);
+    } catch {
+      setFeedback({
+        type: "error",
+        text: isEn ? "Could not copy transfer note." : "Không thể sao chép nội dung chuyển khoản.",
+      });
+    }
+  }
+
+  async function submitUpgradeRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!db || !user) return;
+    const cleanNote = transferNote.trim().slice(0, 120);
+    if (cleanNote.length < 3) {
+      setFeedback({
+        type: "error",
+        text: isEn ? "Please enter a transfer note (at least 3 characters)." : "Vui lòng nhập nội dung chuyển khoản (tối thiểu 3 ký tự).",
+      });
+      return;
+    }
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const actor = await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
+      const payload: UpgradeRequestDoc = {
+        uid: user.uid,
+        fullName: actor.authorName,
+        memberId: actor.memberId || memberId || "",
+        plan: "premium",
+        amountVnd: PREMIUM_MONTHLY_PRICE_VND,
+        transferNote: cleanNote,
+        status: "pending",
+      };
+      await setDoc(doc(db, "upgradeRequests", user.uid), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+      setRequestDoc(payload);
+      setModalOpen(false);
+      setFeedback({
+        type: "success",
+        text: isEn
+          ? "Upgrade request submitted! Super Admin will verify your transfer and activate Premium."
+          : "Đã gửi yêu cầu nâng cấp! Quản trị viên sẽ kiểm tra chuyển khoản và kích hoạt gói Premium cho bạn.",
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error && err.message
+          ? err.message
+          : (isEn ? "Could not submit upgrade request." : "Không thể gửi yêu cầu nâng cấp lúc này."),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const freeFeatures = [
+    {
+      icon: Bookmark,
+      text: isEn
+        ? `Save up to ${BOOKMARK_LIMITS.free} items in Bookmarks`
+        : `Kho lưu trữ tối đa ${BOOKMARK_LIMITS.free} mục đã lưu`,
+    },
+    {
+      icon: Sparkles,
+      text: isEn
+        ? `Chat with STP AI up to ${AI_DAILY_LIMIT_FREE} times per day`
+        : `Nhắn tin với STP AI tối đa ${AI_DAILY_LIMIT_FREE} lần mỗi ngày`,
+    },
+    {
+      icon: Wrench,
+      text: isEn
+        ? "Access and open all Free student tools"
+        : "Truy cập và tải toàn bộ Tool miễn phí",
+    },
+    {
+      icon: Check,
+      text: isEn
+        ? "Join Forum discussions, DRL tracker, and study materials"
+        : "Tham gia Forum, theo dõi DRL và tài liệu cộng đồng",
+    },
+  ];
+
+  const premiumFeatures = [
+    {
+      icon: BadgeCheck,
+      text: isEn
+        ? "Verified Premium checkmark right after your name"
+        : "Có dấu tick xác thực ngay sau tên tài khoản",
+    },
+    {
+      icon: LockOpen,
+      text: isEn
+        ? "Download and open all Premium tools & resources"
+        : "Tải và mở toàn bộ Tool Premium không giới hạn",
+    },
+    {
+      icon: Bookmark,
+      text: isEn
+        ? `Expanded storage from ${BOOKMARK_LIMITS.free} up to ${BOOKMARK_LIMITS.premium} saved items`
+        : `Kho lưu trữ nâng cấp từ ${BOOKMARK_LIMITS.free} thành ${BOOKMARK_LIMITS.premium} mục`,
+    },
+    {
+      icon: Sparkles,
+      text: isEn
+        ? "Unlimited daily conversations with STP AI"
+        : "Nhắn tin với STP AI không giới hạn mỗi ngày",
+    },
+    {
+      icon: UserCheck,
+      text: isEn
+        ? "Displays Account: Premium in your Profile About section"
+        : "Hiển thị Tài khoản: Premium trong mục Giới thiệu",
+    },
+  ];
+
+  return (
+    <>
+      <PageHeading
+        eyebrow={isEn ? "MEMBERSHIP PLANS" : "GÓI TÀI KHOẢN STP"}
+        title={isEn ? "Upgrade your plan" : "Nâng cấp gói của bạn"}
+        description={
+          isEn
+            ? "Compare Free and Premium tiers to unlock unlimited STP AI, Premium tools, verified checkmark, and 30 saved bookmarks."
+            : "So sánh gói Free và Premium để mở khóa STP AI không giới hạn, tải Tool Premium, dấu tick sau tên và kho lưu 30 mục."
+        }
+      />
+
+      {feedback && (
+        <div className={`alert ${feedback.type === "success" ? "success" : ""}`} role="status">
+          {feedback.text}
+        </div>
+      )}
+
+      {!isPremium && requestDoc?.status === "pending" && (
+        <div className="alert success" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <span>
+            {isEn
+              ? `Your Premium upgrade request (${requestDoc.transferNote}) is pending admin verification.`
+              : `Yêu cầu nâng cấp Premium (${requestDoc.transferNote}) đang chờ quản trị viên xác nhận.`}
+          </span>
+          <button type="button" className="btn btn-outline" onClick={() => setModalOpen(true)}>
+            {isEn ? "View QR details" : "Xem lại mã QR"}
+          </button>
+        </div>
+      )}
+
+      {!isPremium && requestDoc?.status === "rejected" && (
+        <div className="alert" role="status">
+          {isEn
+            ? "Your previous upgrade request was declined. Please check the transfer note and submit again."
+            : "Yêu cầu nâng cấp trước đó chưa được duyệt. Bạn có thể kiểm tra lại nội dung chuyển khoản và gửi lại."}
+        </div>
+      )}
+
+      <section className="upgrade-grid" aria-label={isEn ? "Plan comparison" : "Bảng so sánh gói"}>
+        {/* Free Card */}
+        <article className={`card upgrade-card ${!isPremium ? "is-current" : ""}`}>
+          <div className="upgrade-card-top">
+            <span className="upgrade-plan-tag">Free</span>
+            {!isPremium && (
+              <span className="badge badge-blue">
+                {isEn ? "Active" : "Đang dùng"}
+              </span>
+            )}
+          </div>
+
+          <h2 className="upgrade-card-title">
+            {isEn ? "Explore STP Free" : "Khám phá STP Free"}
+          </h2>
+          <p className="upgrade-card-subtitle">
+            {isEn
+              ? "Essential tools and community access for every TDTU student."
+              : "Khám phá những công cụ học tập và cộng đồng cơ bản."}
+          </p>
+
+          <div className="upgrade-price-row">
+            <span className="upgrade-currency">đ</span>
+            <strong className="upgrade-price">0</strong>
+            <span className="upgrade-period">/ {isEn ? "month" : "tháng"}</span>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-outline upgrade-cta"
+            disabled={!isPremium}
+          >
+            {!isPremium
+              ? (isEn ? "Current plan" : "Gói đang dùng")
+              : (isEn ? "Included" : "Gói mặc định")}
+          </button>
+
+          <ul className="upgrade-features">
+            {freeFeatures.map((item) => {
+              const Icon = item.icon;
+              return (
+                <li key={item.text}>
+                  <span className="upgrade-feature-icon" aria-hidden="true">
+                    <Icon size={16} />
+                  </span>
+                  <span>{item.text}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </article>
+
+        {/* Premium Card */}
+        <article className={`card upgrade-card is-premium ${isPremium ? "is-current" : ""}`}>
+          <div className="upgrade-ribbon">
+            <Sparkles size={14} aria-hidden="true" />
+            <span>
+              {isEn
+                ? "Full access to STP AI, Premium tools & verified checkmark"
+                : "Mở khóa toàn bộ tính năng nâng cao trên STP"}
+            </span>
+          </div>
+
+          <div className="upgrade-card-body">
+            <div className="upgrade-card-top">
+              <span className="upgrade-plan-tag is-premium">
+                <Crown size={14} aria-hidden="true" />
+                Premium
+              </span>
+              {isPremium ? (
+                <span className="badge badge-green">
+                  {isEn ? "Active" : "Đang dùng"}
+                </span>
+              ) : (
+                <span className="badge badge-blue">
+                  {isEn ? "Recommended" : "Khuyên dùng"}
+                </span>
+              )}
+            </div>
+
+            <h2 className="upgrade-card-title">
+              <span>{isEn ? "STP Premium" : "STP Premium"}</span>
+              <PremiumTick isEn={isEn} size={20} />
+            </h2>
+            <p className="upgrade-card-subtitle">
+              {isEn
+                ? "Unlock Premium tools, 30 bookmark slots, unlimited STP AI, and a verified badge."
+                : "Dành cho thành viên muốn tải Tool Premium, lưu 30 mục và hỏi đáp STP AI không giới hạn."}
+            </p>
+
+            <div className="upgrade-price-row">
+              <span className="upgrade-currency">đ</span>
+              <strong className="upgrade-price">20.000</strong>
+              <span className="upgrade-period">/ {isEn ? "month" : "tháng"}</span>
+            </div>
+
+            {isPremium ? (
+              <button type="button" className="btn btn-outline upgrade-cta" disabled>
+                <Check size={16} aria-hidden="true" />
+                {isEn ? "Current plan" : "Gói đang dùng"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary upgrade-cta is-premium"
+                onClick={() => {
+                  setFeedback(null);
+                  setModalOpen(true);
+                }}
+              >
+                <Sparkles size={16} aria-hidden="true" />
+                {requestDoc?.status === "pending"
+                  ? (isEn ? "Pending approval · View QR" : "Đang chờ duyệt · Xem mã QR")
+                  : (isEn ? "Upgrade to Premium" : "Nâng cấp Premium")}
+              </button>
+            )}
+
+            <div className="upgrade-highlight-box">
+              <div>
+                <strong>{isEn ? "Monthly student plan" : "Gói thành viên theo tháng"}</strong>
+                <span>{isEn ? "Only 20,000 đ / month" : "Chỉ 20.000 đ / tháng"}</span>
+              </div>
+              <strong>20.000 đ / {isEn ? "mo" : "tháng"}</strong>
+            </div>
+
+            <ul className="upgrade-features">
+              {premiumFeatures.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <li key={item.text}>
+                    <span className="upgrade-feature-icon is-premium" aria-hidden="true">
+                      <Icon size={16} />
+                    </span>
+                    <span>{item.text}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        </article>
+      </section>
+
+      <section className="card card-pad" style={{ marginTop: 22 }}>
+        <div className="panel-head">
+          <div>
+            <h2 className="section-title">
+              {isEn ? "Quick summary of your current perks" : "Tóm tắt quyền lợi hiện tại của bạn"}
+            </h2>
+            <p className="section-subtitle">
+              {isEn
+                ? `Current rank: ${isPremium ? "Premium" : "Free"}`
+                : `Hạng tài khoản hiện tại: ${isPremium ? "Premium" : "Free"}`}
+            </p>
+          </div>
+          {memberId && (
+            <Link href={`/profile/${memberId}`} className="btn btn-outline">
+              {isEn ? "View my profile" : "Xem trang cá nhân"}
+            </Link>
+          )}
+        </div>
+
+        <div className="upgrade-summary-grid">
+          <div className="upgrade-summary-stat">
+            <span>{isEn ? "Account rank" : "Tài khoản"}</span>
+            <strong>{isPremium ? "Premium" : "Free"}</strong>
+          </div>
+          <div className="upgrade-summary-stat">
+            <span>{isEn ? "Saved bookmarks quota" : "Kho đã lưu tối đa"}</span>
+            <strong>
+              {isPremium ? BOOKMARK_LIMITS.premium : BOOKMARK_LIMITS.free}{" "}
+              {isEn ? "items" : "mục"}
+            </strong>
+          </div>
+          <div className="upgrade-summary-stat">
+            <span>{isEn ? "STP AI daily limit" : "Lượt STP AI / ngày"}</span>
+            <strong>
+              {isPremium
+                ? (isEn ? "Unlimited" : "Không giới hạn")
+                : `${AI_DAILY_LIMIT_FREE} ${isEn ? "messages / day" : "lần / ngày"}`}
+            </strong>
+          </div>
+          <div className="upgrade-summary-stat">
+            <span>{isEn ? "Premium tools access" : "Quyền tải Tool Premium"}</span>
+            <strong>
+              {isPremium ? (isEn ? "Unlocked" : "Đã mở khóa") : (isEn ? "Locked" : "Chưa mở khóa")}
+            </strong>
+          </div>
+        </div>
+      </section>
+
+      {modalOpen && (
+        <div
+          className="forum-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upgrade-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) setModalOpen(false);
+          }}
+        >
+          <div className="forum-composer-modal upgrade-modal">
+            <div className="forum-composer-head">
+              <div>
+                <span className="eyebrow">STP PREMIUM · 20.000 Đ / {isEn ? "MONTH" : "THÁNG"}</span>
+                <h2 id="upgrade-modal-title">
+                  {isEn ? "Activate STP Premium" : "Thanh toán nâng cấp STP Premium"}
+                </h2>
+                <p>
+                  {isEn
+                    ? "Scan the MoMo VietQR code below with 20,000 đ, then submit your transfer confirmation."
+                    : "Quét mã MoMo VietQR bên dưới với số tiền 20.000 đ, sau đó bấm gửi xác nhận để kích hoạt."}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="forum-modal-close"
+                aria-label={isEn ? "Close" : "Đóng"}
+                disabled={submitting}
+                onClick={() => setModalOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form className="forum-composer-form" onSubmit={(e) => void submitUpgradeRequest(e)}>
+              <div className="upgrade-qr-box">
+                <Image
+                  src="/assets/aistudio/715adf73ccde4c8015cf_9b0531ed.jpg"
+                  alt="MoMo VietQR STP Premium"
+                  width={260}
+                  height={278}
+                  style={{ width: 220, height: "auto", borderRadius: 12, display: "block", margin: "0 auto" }}
+                />
+                <div className="upgrade-qr-meta">
+                  <span className="badge badge-blue">MoMo · VietQR · Napas 247</span>
+                  <strong>LY HOANG GIA BAO · 20.000 đ</strong>
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="upgrade-transfer-note">
+                  {isEn ? "Transfer note (include your Member ID)" : "Nội dung chuyển khoản (kèm Mã thành viên)"}
+                </label>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input
+                    id="upgrade-transfer-note"
+                    value={transferNote}
+                    onChange={(e) => setTransferNote(e.target.value)}
+                    maxLength={120}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => void copyTransferNote()}
+                  >
+                    <Clipboard size={14} aria-hidden="true" />
+                    {copyDone ? (isEn ? "Copied" : "Đã chép") : (isEn ? "Copy" : "Chép")}
+                  </button>
+                </div>
+              </div>
+
+              <div className="forum-composer-actions">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={submitting}
+                  onClick={() => setModalOpen(false)}
+                >
+                  {isEn ? "Cancel" : "Đóng"}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={submitting}>
+                  <Crown size={15} aria-hidden="true" />
+                  {submitting
+                    ? (isEn ? "Submitting..." : "Đang gửi...")
+                    : (isEn ? "I have transferred · Submit request" : "Tôi đã chuyển khoản · Gửi yêu cầu")}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

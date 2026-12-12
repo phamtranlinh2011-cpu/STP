@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collection, getDocs, limit, orderBy, query, startAfter, where, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
-import { ArrowUpRight, CalendarClock, Search, Wrench } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Crown, Lock, Search, Wrench, X } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -14,6 +14,7 @@ import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { isPremiumToolPricing } from "@/lib/firebase/onboarding-helpers.mjs";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
 import { sortContentItems, toTimestampMs } from "@/lib/sort-items.mjs";
@@ -23,8 +24,16 @@ type ToolItem = { id: string; title: string; summary: string; category: string; 
 const TOOLS_PAGE_SIZE = 8;
 const TOOLS_BATCH_SIZE = 40;
 
+function formatToolPricing(pricing: string | undefined, isEn: boolean): string {
+  const clean = (pricing || "").trim();
+  if (!clean) return isEn ? "Free" : "Miễn phí";
+  if (isPremiumToolPricing(clean)) return "Premium";
+  if (isEn && /^mi[eễ]n\s*ph[ií]$/i.test(clean)) return "Free";
+  return clean;
+}
+
 export default function ToolsPage() {
-  const { userRole, locale } = useApp();
+  const { userRole, userRank, locale } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -36,10 +45,12 @@ export default function ToolsPage() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [error, setError] = useState("");
+  const [deniedTool, setDeniedTool] = useState<ToolItem | null>(null);
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
   const syncedHashRef = useRef("");
   const isAdmin = userRole === "admin" || userRole === "super_admin";
+  const canAccessPremium = userRank === "premium" || isAdmin;
 
   useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
   const load = useCallback(async () => {
@@ -155,7 +166,50 @@ export default function ToolsPage() {
     <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{marginBottom:18}} role="search"><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={isEn ? "Search study, coding or AI tools..." : "Tìm công cụ học tập, lập trình, AI..."} aria-label={isEn ? "Search tools" : "Tìm công cụ"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
     {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading tools" : "Đang tải công cụ"}/> : error && items.length === 0 ? <ErrorState title={isEn ? "Tools could not be loaded" : "Không thể tải công cụ"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={Wrench} title={isEn ? "No matching tools" : "Chưa có tool phù hợp"} description={isEn ? "Verified study and productivity tools published by STP will appear here." : "Ban quản trị STP sẽ cập nhật các công cụ học tập và tiện ích đã kiểm tra nguồn tại đây."}/></section> : <>
       {error && <div className="alert" role="status">{error}</div>}
-      <div className="grid two-col-equal">{pagedItems.map(item => { const safeUrl = safeExternalUrl(item.sourceUrl); return <article className="card item-card" key={item.id} id={item.id}><div className="item-meta"><span className="badge badge-blue">{item.category}</span>{item.verified && <span className="badge badge-green">{isEn ? "Source verified" : "Đã xác minh nguồn"}</span>}</div><h3>{item.title}</h3><p>{item.summary}</p><div className="item-footer"><span>{item.pricing || (isEn ? "View details" : "Xem chi tiết")}</span><span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatDate(item.createdAt)}</span></div><div className="toolbar" style={{marginTop:14}}><BookmarkButton itemId={item.id} itemType="tool" title={item.title} path="/tools" category={item.category}/>{safeUrl && <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">{isEn ? "Open tool" : "Truy cập công cụ"} <ArrowUpRight size={13} style={{verticalAlign:"middle"}}/></a>}</div></article>; })}</div>
+      <div className="grid two-col-equal">{pagedItems.map(item => {
+        const safeUrl = safeExternalUrl(item.sourceUrl);
+        const isPremium = isPremiumToolPricing(item.pricing);
+        return (
+          <article className="card item-card" key={item.id} id={item.id}>
+            <div className="item-meta">
+              <span className="badge badge-blue">{item.category}</span>
+              {isPremium ? (
+                <span className="badge tool-premium-badge">
+                  <Crown size={11} aria-hidden="true" />
+                  Premium
+                </span>
+              ) : (
+                <span className="badge">{isEn ? "Free" : "Miễn phí"}</span>
+              )}
+              {item.verified && <span className="badge badge-green">{isEn ? "Source verified" : "Đã xác minh nguồn"}</span>}
+            </div>
+            <h3>{item.title}</h3>
+            <p>{item.summary}</p>
+            <div className="item-footer">
+              <span>{formatToolPricing(item.pricing, isEn)}</span>
+              <span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatDate(item.createdAt)}</span>
+            </div>
+            <div className="toolbar" style={{marginTop:14}}>
+              <BookmarkButton itemId={item.id} itemType="tool" title={item.title} path="/tools" category={item.category}/>
+              {safeUrl && (isPremium && !canAccessPremium ? (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setDeniedTool(item)}
+                  style={{ minHeight: 30, padding: "0 10px", fontSize: 11 }}
+                >
+                  <Lock size={13} aria-hidden="true" />
+                  {isEn ? "Open Premium tool" : "Mở liên kết Premium"}
+                </button>
+              ) : (
+                <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
+                  {isEn ? "Open tool" : "Truy cập công cụ"} <ArrowUpRight size={13} style={{verticalAlign:"middle"}}/>
+                </a>
+              ))}
+            </div>
+          </article>
+        );
+      })}</div>
       <Pagination
         currentPage={currentPage}
         totalPages={totalPages}
@@ -170,5 +224,45 @@ export default function ToolsPage() {
       />
     </>}
     <div className="notice" style={{marginTop:18}}>{isEn ? "STP curates tools and links to official websites. Review permissions and account security before connecting third-party apps." : "STP chỉ tổng hợp công cụ và dẫn tới trang chính thức. Hãy kiểm tra kỹ quyền truy cập và bảo mật tài khoản trước khi kết nối ứng dụng bên thứ ba."}</div>
+    {deniedTool && (
+      <div className="forum-modal-backdrop" role="presentation" onClick={() => setDeniedTool(null)}>
+        <section
+          className="forum-composer-modal confirm-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="premium-tool-denied-title"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="forum-composer-head">
+            <div>
+              <h2 id="premium-tool-denied-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Lock size={17} aria-hidden="true" />
+                {isEn ? "Premium access required" : "Bạn không có quyền truy cập"}
+              </h2>
+              <p>{deniedTool.title}</p>
+            </div>
+            <button type="button" className="forum-modal-close" onClick={() => setDeniedTool(null)} aria-label={isEn ? "Close" : "Đóng"}>
+              <X size={15} />
+            </button>
+          </div>
+          <div className="confirm-modal-body">
+            <p className="confirm-modal-desc">
+              {isEn
+                ? "Free accounts do not have permission to open Premium tool links. Upgrade to STP Premium (20,000 VND/month) to unlock all Premium tools."
+                : "Tài khoản Free không có quyền mở liên kết của Tool Premium. Hãy nâng cấp lên gói Premium (20.000 đ/tháng) để mở khóa toàn bộ Tool Premium."}
+            </p>
+            <div className="forum-composer-actions">
+              <button type="button" className="btn btn-outline" onClick={() => setDeniedTool(null)}>
+                {isEn ? "Close" : "Đóng"}
+              </button>
+              <Link href="/upgrade" className="btn btn-primary" onClick={() => setDeniedTool(null)}>
+                <Crown size={14} aria-hidden="true" />
+                {isEn ? "Upgrade to Premium" : "Nâng cấp Premium"}
+              </Link>
+            </div>
+          </div>
+        </section>
+      </div>
+    )}
   </>;
 }

@@ -23,6 +23,7 @@ import {
   CheckCircle2,
   Clock3,
   Coins,
+  Crown,
   Minus,
   Plus,
   RefreshCw,
@@ -40,6 +41,7 @@ import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { resolveAdminRole } from "@/lib/firebase/onboarding";
+import { isPremiumToolPricing } from "@/lib/firebase/onboarding-helpers.mjs";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
 import { logAdminAction } from "@/lib/audit-client";
 import { syncSearchIndex } from "@/lib/search-client";
@@ -423,6 +425,7 @@ function AdminPageInner() {
         ...prev,
       ]);
       setToolTitle("");
+      setToolPricing("Miễn phí");
       setToolUrl("");
       setToolSummary("");
       await logAdminAction("tool.create", "tool", ref.id, `Created tool: ${cleanTitle}`);
@@ -857,7 +860,14 @@ function AdminPageInner() {
                             </div>
                             <p>{item.summary}</p>
                             <div className="toolbar" style={{ marginTop: 8 }}>
-                              <span className="badge">{item.pricing || (isEn ? "View details" : "Xem chi tiết")}</span>
+                              {isPremiumToolPricing(item.pricing) ? (
+                                <span className="badge tool-premium-badge">
+                                  <Crown size={11} aria-hidden="true" />
+                                  Premium
+                                </span>
+                              ) : (
+                                <span className="badge">{isEn ? "Free" : "Miễn phí"}</span>
+                              )}
                               {safeUrl && (
                                 <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
                                   {isEn ? "Open link" : "Mở liên kết"} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
@@ -912,13 +922,10 @@ function AdminPageInner() {
                   </div>
                   <div className="field">
                     <label htmlFor="tool-pricing">{isEn ? "Price / Plan" : "Chi phí / Gói"}</label>
-                    <input
-                      id="tool-pricing"
-                      maxLength={120}
-                      value={toolPricing}
-                      onChange={(e) => setToolPricing(e.target.value)}
-                      placeholder={isEn ? "Free for students" : "Miễn phí cho sinh viên"}
-                    />
+                    <select id="tool-pricing" value={toolPricing} onChange={(e) => setToolPricing(e.target.value)}>
+                      <option value="Miễn phí">{isEn ? "Free" : "Miễn phí"}</option>
+                      <option value="Premium">Premium</option>
+                    </select>
                   </div>
                   <div className="field">
                     <label htmlFor="tool-url">{isEn ? "Official link" : "Liên kết chính thức"}</label>

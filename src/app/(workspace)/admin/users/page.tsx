@@ -2,13 +2,17 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { collection, deleteField, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where, writeBatch } from "firebase/firestore";
-import { BadgeCheck, ExternalLink, RefreshCw, Search, ShieldAlert, Users, X } from "lucide-react";
+import { collection, deleteField, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from "firebase/firestore";
+import { BadgeCheck, Crown, ExternalLink, RefreshCw, Search, ShieldAlert, Users, X, XCircle } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
 import {
+  USER_RANK,
   VERIFICATION_STATUS,
+  formatMemberId,
   isFallbackStudentId,
   isOfficialStudentVerifiedStatus,
+  normalizeUserRank,
+  type UserRank,
 } from "@/lib/firebase/onboarding-helpers.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
@@ -16,6 +20,7 @@ import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
+import { PremiumTick } from "@/components/ui/rank-badge";
 import { useApp } from "@/components/providers/app-provider";
 
 function toIso(val: unknown): string | null {
@@ -32,10 +37,21 @@ type Member = {
   username: string;
   memberId: string;
   status: string;
+  rank: UserRank;
   studentIdMasked: string;
   verificationStatus: string;
   studentVerified: boolean;
   hasSelfDeclaredStudentId: boolean;
+  createdAt: string | null;
+};
+type UpgradeRequestRow = {
+  uid: string;
+  memberId: string;
+  fullName: string;
+  email: string;
+  transferNote: string;
+  amountVnd: number;
+  status: "pending" | "approved" | "rejected";
   createdAt: string | null;
 };
 type StatusFilter = "all" | "active" | "suspended";
@@ -46,18 +62,46 @@ export default function AdminUsersPage() {
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [rows, setRows] = useState<Member[]>([]);
+  const [upgradeRequests, setUpgradeRequests] = useState<UpgradeRequestRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const lookedUpIdsRef = useRef<Set<string>>(new Set());
+  const syncedCounterKeyRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     await Promise.resolve();
     if (!auth?.currentUser) { setLoading(false); setError(isEnRef.current ? "Sign in again to continue." : "Vui lòng đăng nhập lại."); return; }
     setLoading(true); setError("");
     try {
+      if (db) {
+        try {
+          const reqSnap = await getDocs(query(collection(db, "upgradeRequests"), limit(100)));
+          const reqRows = reqSnap.docs
+            .map((item) => {
+              const data = item.data();
+              const rawStatus = String(data.status || "pending");
+              const status: UpgradeRequestRow["status"] =
+                rawStatus === "approved" || rawStatus === "rejected" ? rawStatus : "pending";
+              return {
+                uid: item.id,
+                memberId: String(data.memberId || ""),
+                fullName: String(data.fullName || ""),
+                email: String(data.email || ""),
+                transferNote: String(data.transferNote || ""),
+                amountVnd: Number(data.amountVnd || 20000),
+                status,
+                createdAt: toIso(data.createdAt),
+              };
+            })
+            .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+          setUpgradeRequests(reqRows);
+        } catch {
+          setUpgradeRequests([]);
+        }
+      }
       const useServerApi = await isFirebaseAdminAvailable();
       let response: Response | null = null;
       if (useServerApi) {
@@ -93,6 +137,7 @@ export default function AdminUsersPage() {
               username: String(data.username || ""),
               memberId: String(data.memberId || ""),
               status: String(data.status || "active"),
+              rank: normalizeUserRank(data.rank),
               studentIdMasked: String(data.studentIdMasked || ""),
               verificationStatus,
               studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
@@ -109,7 +154,11 @@ export default function AdminUsersPage() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Request failed");
       lookedUpIdsRef.current.clear();
-      setRows(Array.isArray(data.users) ? data.users : []);
+      setRows(
+        Array.isArray(data.users)
+          ? data.users.map((entry: Member & { rank?: unknown }) => ({ ...entry, rank: normalizeUserRank(entry.rank) }))
+          : [],
+      );
     } catch (err) { setError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load users." : "Không thể tải thành viên.")); }
     finally { setLoading(false); }
   }, []);
@@ -119,6 +168,47 @@ export default function AdminUsersPage() {
     if (userRole === "super_admin") Promise.resolve().then(() => { void load(); });
     else Promise.resolve().then(() => setLoading(false));
   }, [authLoading, accountReady, userRole, load]);
+
+  useEffect(() => {
+    if (userRole !== "super_admin" || !db || loading || rows.length === 0) return;
+    const activeCount = rows.filter((entry) => entry.status === "active").length;
+    let maxSeqId = 0;
+    for (const entry of rows) {
+      if (/^[0-9]{6}$/.test(entry.memberId) && entry.memberId !== "000000") {
+        const parsed = Number.parseInt(entry.memberId, 10);
+        if (Number.isInteger(parsed) && parsed >= 1 && parsed <= activeCount + 50) {
+          maxSeqId = Math.max(maxSeqId, parsed);
+        }
+      }
+    }
+    const targetCount = Math.min(999_999, Math.max(activeCount, maxSeqId));
+    if (targetCount <= 0) return;
+
+    const syncKey = `${rows.length}:${targetCount}`;
+    if (syncedCounterKeyRef.current === syncKey) return;
+    syncedCounterKeyRef.current = syncKey;
+
+    const database = db;
+    void (async () => {
+      try {
+        const counterRef = doc(database, "counters", "memberId");
+        const counterSnap = await getDoc(counterRef);
+        const currentNum =
+          counterSnap.exists() && typeof counterSnap.data()?.current === "number"
+            ? Math.floor(counterSnap.data()!.current)
+            : 0;
+        if (!counterSnap.exists() || currentNum < targetCount) {
+          await setDoc(counterRef, {
+            current: targetCount,
+            lastMemberId: formatMemberId(targetCount),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal if counter sync is skipped or fails transiently.
+      }
+    })();
+  }, [userRole, loading, rows]);
 
   useEffect(() => {
     if (userRole !== "super_admin" || !db || loading) return;
@@ -157,6 +247,7 @@ export default function AdminUsersPage() {
                 username: String(data.username || ""),
                 memberId: String(data.memberId || ""),
                 status: String(data.status || "active"),
+                rank: normalizeUserRank(data.rank),
                 studentIdMasked: String(data.studentIdMasked || ""),
                 verificationStatus,
                 studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
@@ -291,6 +382,77 @@ export default function AdminUsersPage() {
     }
   }
 
+  async function setMemberRank(targetUid: string, memberId: string, nextRank: UserRank, requestAction?: "approve" | "reject") {
+    if (!auth?.currentUser) return;
+    setBusy(targetUid);
+    setError("");
+    try {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/users/rank", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ uid: targetUid, rank: nextRank, ...(requestAction ? { requestAction } : {}) }),
+        });
+      }
+      if ((!response || response.status === 503) && db && user) {
+        const batch = writeBatch(db);
+        if (requestAction === "reject") {
+          batch.update(doc(db, "upgradeRequests", targetUid), {
+            status: "rejected",
+            reviewedAt: serverTimestamp(),
+            reviewerUid: user.uid,
+          });
+          await batch.commit();
+          setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "rejected" } : req)));
+          return;
+        }
+        batch.update(doc(db, "users", targetUid), {
+          rank: nextRank,
+          updatedAt: serverTimestamp(),
+        });
+        if (/^\d{6}$/.test(memberId) && memberId !== "000000") {
+          batch.update(doc(db, "publicProfiles", memberId), {
+            rank: nextRank,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const hasReq = upgradeRequests.some((req) => req.uid === targetUid);
+        if (nextRank === USER_RANK.PREMIUM && (requestAction === "approve" || hasReq)) {
+          batch.update(doc(db, "upgradeRequests", targetUid), {
+            status: "approved",
+            reviewedAt: serverTimestamp(),
+            reviewerUid: user.uid,
+          });
+        }
+        await batch.commit();
+        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: nextRank } : row)));
+        if (nextRank === USER_RANK.PREMIUM) {
+          setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "approved" } : req)));
+        }
+        return;
+      }
+      if (!response) throw new Error(isEn ? "Unable to update member rank." : "Không thể cập nhật gói tài khoản.");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Request failed");
+      if (requestAction === "reject") {
+        setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "rejected" } : req)));
+      } else {
+        const resolvedRank = normalizeUserRank(data.rank ?? nextRank);
+        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: resolvedRank } : row)));
+        if (data.requestStatus === "approved" || resolvedRank === USER_RANK.PREMIUM) {
+          setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "approved" } : req)));
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : (isEn ? "Unable to update member rank." : "Không thể cập nhật gói tài khoản."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   function verificationLabel(member: Member) {
     if (member.studentVerified || isOfficialStudentVerifiedStatus(member.verificationStatus)) {
       return { text: isEn ? "Verified student" : "Đã xác minh sinh viên", tone: "badge-green" };
@@ -356,6 +518,57 @@ export default function AdminUsersPage() {
       </p>
     )}
     {error && !loading && rows.length > 0 && <div className="alert" role="status">{error}</div>}
+    {!loading && upgradeRequests.some((req) => req.status === "pending") && (
+      <section className="card card-pad" style={{ marginBottom: 18 }}>
+        <div className="panel-head" style={{ marginBottom: 12 }}>
+          <div>
+            <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Crown size={17} aria-hidden="true" />
+              {isEn ? "Pending Premium upgrade requests" : "Yêu cầu nâng cấp Premium chờ duyệt"}
+            </h2>
+            <p className="section-subtitle">
+              {isEn ? "Confirm MoMo transfer and approve Premium rank (20,000 VND/month)." : "Kiểm tra nội dung chuyển khoản MoMo (20.000 đ/tháng) và duyệt nâng cấp gói Premium cho thành viên."}
+            </p>
+          </div>
+        </div>
+        <div className="grid">
+          {upgradeRequests.filter((req) => req.status === "pending").map((req) => (
+            <article className="card item-card" key={`req-${req.uid}`} style={{ boxShadow: "none" }}>
+              <div className="item-meta">
+                <span className="badge badge-amber">{isEn ? "Pending transfer" : "Chờ duyệt chuyển khoản"}</span>
+                <span className="badge tool-premium-badge">{req.amountVnd.toLocaleString("vi-VN")} đ</span>
+                <span>#{req.memberId || "—"}</span>
+              </div>
+              <h3>{req.fullName || req.email || req.uid}</h3>
+              <p className="muted">
+                {req.email ? `${req.email} · ` : ""}
+                {isEn ? "Transfer note:" : "Nội dung CK:"} <strong>{req.transferNote || "—"}</strong>
+              </p>
+              <div className="toolbar" style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy === req.uid}
+                  onClick={() => void setMemberRank(req.uid, req.memberId, USER_RANK.PREMIUM, "approve")}
+                >
+                  <Crown size={14} aria-hidden="true" />
+                  {isEn ? "Approve Premium" : "Duyệt lên Premium"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={busy === req.uid}
+                  onClick={() => void setMemberRank(req.uid, req.memberId, USER_RANK.FREE, "reject")}
+                >
+                  <XCircle size={14} aria-hidden="true" />
+                  {isEn ? "Reject" : "Từ chối"}
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    )}
     {loading ? (
       <LoadingSkeleton rows={5} label={isEn ? "Loading members" : "Đang tải thành viên"}/>
     ) : error ? (
@@ -379,14 +592,19 @@ export default function AdminUsersPage() {
       <div className="grid">
         {filteredRows.map((member) => {
           const verification = verificationLabel(member);
+          const isPremium = member.rank === USER_RANK.PREMIUM;
           return (
             <article className="card item-card" key={member.uid}>
               <div className="item-meta">
                 <span className={`badge ${member.status === "active" ? "badge-green" : "badge-red"}`}>{member.status}</span>
+                <span className={`badge ${isPremium ? "tool-premium-badge" : ""}`}>{isPremium ? "Premium" : "Free"}</span>
                 <span className={`badge ${verification.tone}`}>{verification.text}</span>
                 <span>#{member.memberId || "—"}</span>
               </div>
-              <h3>{member.fullName || member.email}</h3>
+              <h3 className="inline-author-name">
+                {member.fullName || member.email}
+                {isPremium && <PremiumTick size={15} />}
+              </h3>
               <p className="muted">
                 @{member.username || "—"} · {member.email || member.uid}
                 {member.studentIdMasked ? ` · MSSV ${member.studentIdMasked}` : ""}
@@ -399,6 +617,27 @@ export default function AdminUsersPage() {
                 ) : (
                   <button className="btn btn-primary" disabled={busy === member.uid} onClick={() => void setStatus(member, "active")}>
                     {isEn ? "Reactivate" : "Mở khóa"}
+                  </button>
+                )}
+                {isPremium ? (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={busy === member.uid}
+                    onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.FREE)}
+                  >
+                    <Crown size={14} aria-hidden="true" />
+                    {isEn ? "Set Free" : "Hạ về Free"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={busy === member.uid}
+                    onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.PREMIUM)}
+                  >
+                    <Crown size={14} aria-hidden="true" />
+                    {isEn ? "Grant Premium" : "Nâng Premium"}
                   </button>
                 )}
                 {member.studentVerified ? (

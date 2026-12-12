@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
 import {
   BotMessageSquare,
+  Crown,
   ExternalLink,
   Globe,
   RotateCcw,
@@ -13,6 +15,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useApp } from "@/components/providers/app-provider";
 import { auth } from "@/lib/firebase/client";
+import { AI_DAILY_LIMIT_FREE } from "@/lib/firebase/onboarding-helpers.mjs";
 
 type GroundingSource = {
   title: string;
@@ -24,6 +27,12 @@ type ChatMessage = {
   role: "user" | "model";
   text: string;
   sources?: GroundingSource[];
+};
+
+type UsageInfo = {
+  used: number;
+  limit: number | null;
+  remaining: number | null;
 };
 
 const SUGGESTIONS = {
@@ -164,13 +173,15 @@ function RichMessageText({ text }: { text: string }) {
 }
 
 export function StpAiChat() {
-  const { locale, preferences } = useApp();
+  const { locale, preferences, userRank } = useApp();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+  const [usage, setUsage] = useState<UsageInfo | null>(null);
+  const [quotaExhausted, setQuotaExhausted] = useState(false);
 
   const threadRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -261,9 +272,17 @@ export function StpAiChat() {
         reply?: string;
         sources?: GroundingSource[];
         message?: string;
+        usage?: UsageInfo;
       };
 
+      if (data.usage) {
+        setUsage(data.usage);
+      }
+
       if (!response.ok || !data.reply) {
+        if (response.status === 429) {
+          setQuotaExhausted(true);
+        }
         throw new Error(
           data.message ||
             (isEn
@@ -272,6 +291,7 @@ export function StpAiChat() {
         );
       }
 
+      setQuotaExhausted(false);
       const modelMsg: ChatMessage = {
         id: `m-${++idCounter.current}`,
         role: "model",
@@ -361,6 +381,30 @@ export function StpAiChat() {
               </div>
             </header>
 
+            <div className="ai-quota-bar">
+              {userRank === "premium" ? (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <Crown size={12} aria-hidden="true" />
+                  {isEn ? "Premium · Unlimited STP AI messages" : "Premium · Nhắn STP AI không giới hạn"}
+                </span>
+              ) : (
+                <>
+                  <span>
+                    {usage && usage.limit !== null
+                      ? (isEn
+                        ? `Free · ${usage.remaining ?? 0}/${usage.limit} messages left today`
+                        : `Free · Còn ${usage.remaining ?? 0}/${usage.limit} lượt hôm nay`)
+                      : (isEn
+                        ? `Free · Up to ${AI_DAILY_LIMIT_FREE} messages/day`
+                        : `Free · Tối đa ${AI_DAILY_LIMIT_FREE} lượt/ngày`)}
+                  </span>
+                  <Link href="/upgrade" className="ai-quota-link" onClick={() => setOpen(false)}>
+                    {isEn ? "Upgrade" : "Nâng cấp"}
+                  </Link>
+                </>
+              )}
+            </div>
+
             <div className="ai-thread" ref={threadRef}>
               {messages.length === 0 ? (
                 <div className="ai-welcome">
@@ -445,7 +489,16 @@ export function StpAiChat() {
               {error && (
                 <div className="ai-error-box" role="alert">
                   <span>{error}</span>
-                  {lastFailedPrompt && (
+                  {(quotaExhausted && userRank !== "premium") ? (
+                    <Link
+                      href="/upgrade"
+                      className="btn btn-primary ai-retry-btn"
+                      onClick={() => setOpen(false)}
+                    >
+                      <Crown size={13} aria-hidden="true" />
+                      {isEn ? "Upgrade" : "Nâng cấp"}
+                    </Link>
+                  ) : lastFailedPrompt ? (
                     <button
                       type="button"
                       className="btn btn-outline ai-retry-btn"
@@ -454,7 +507,7 @@ export function StpAiChat() {
                     >
                       {isEn ? "Retry" : "Thử lại"}
                     </button>
-                  )}
+                  ) : null}
                 </div>
               )}
             </div>

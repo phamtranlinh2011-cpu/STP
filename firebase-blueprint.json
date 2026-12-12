@@ -10,6 +10,7 @@
         "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
         "studentIdMasked": { "type": "string", "maxLength": 20 },
         "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
+        "rank": { "type": "string", "enum": ["free", "premium"] },
         "status": { "type": "string", "enum": ["pending_email", "active", "suspended"] },
         "studentVerified": { "type": "boolean" },
         "bio": { "type": "string", "maxLength": 500 },
@@ -41,6 +42,7 @@
         "coverUrl": { "type": "string", "maxLength": 2048 },
         "profileVisibility": { "type": "string", "enum": ["members", "private"] },
         "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
+        "rank": { "type": "string", "enum": ["free", "premium"] },
         "emailVerified": { "type": "boolean" },
         "studentVerified": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -453,6 +455,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["status", "operation", "amountVnd", "monthKey", "note", "createdAt"]
+    },
+    "UpgradeRequest": {
+      "title": "UpgradeRequest",
+      "description": "Member request to upgrade from Free to STP Premium (20,000 VND/month).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "memberId": { "type": "string", "maxLength": 6 },
+        "plan": { "type": "string", "enum": ["premium"] },
+        "amountVnd": { "type": "integer" },
+        "transferNote": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "fullName", "memberId", "plan", "amountVnd", "transferNote", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -466,7 +486,7 @@
     },
     "/counters/{counterId}": {
       "schema": { "$ref": "#/entities/MemberCounter" },
-      "description": "Server-managed sequential counter for assigning 6-digit member IDs via Firebase Admin SDK (client write-locked)."
+      "description": "Sequential counter for assigning 6-digit member IDs via Admin SDK or strictly validated atomic sequential onboarding transactions (protected against arbitrary or exhaustion writes)."
     },
     "/privateUsers/{uid}": {
       "schema": { "$ref": "#/entities/PrivateUser" },
@@ -603,6 +623,10 @@
     "/donationLedger/{entryId}": {
       "schema": { "$ref": "#/entities/DonationLedgerEntry" },
       "description": "Publicly readable immutable donation and server-expense ledger entries recorded by STP administrators."
+    },
+    "/upgradeRequests/{uid}": {
+      "schema": { "$ref": "#/entities/UpgradeRequest" },
+      "description": "Member requests to upgrade to STP Premium awaiting administrator verification."
     }
   }
 }

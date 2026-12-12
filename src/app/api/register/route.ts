@@ -127,6 +127,7 @@ export async function POST(request: Request) {
         username,
         bio: "",
         role: "member",
+        rank: "free",
         emailVerified: false,
         studentVerified: false,
         createdAt: FieldValue.serverTimestamp(),
@@ -134,7 +135,7 @@ export async function POST(request: Request) {
       });
       tx.create(db.collection("users").doc(uid), {
         memberId,
-        fullName, username, studentIdMasked: maskStudentId(studentId), role: "member", status: "pending_email", bio: "", studentVerified: false, createdAt: FieldValue.serverTimestamp(),
+        fullName, username, studentIdMasked: maskStudentId(studentId), role: "member", rank: "free", status: "pending_email", bio: "", studentVerified: false, createdAt: FieldValue.serverTimestamp(),
         preferences: { theme: "light", locale: "vi", emailNotifications: true, drlReminders: true, reducedMotion: false, compactMode: false }
       });
       tx.create(db.collection("privateUsers").doc(uid), {

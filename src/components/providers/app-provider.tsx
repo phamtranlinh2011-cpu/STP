@@ -2,11 +2,12 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { onIdTokenChanged, type User } from "firebase/auth";
-import { doc, getDoc, serverTimestamp, updateDoc } from "firebase/firestore";
+import { doc, getDoc, onSnapshot, serverTimestamp, updateDoc } from "firebase/firestore";
 import { MotionConfig } from "motion/react";
 import { auth, db, isFirebaseConfigured } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { ensureClientMemberOnboarding, isCompletePrivateUserRecord, resolveAdminRole } from "@/lib/firebase/onboarding";
+import { normalizeUserRank, type UserRank } from "@/lib/firebase/onboarding-helpers.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { dictionaries, type Locale } from "@/lib/i18n";
 
@@ -125,6 +126,7 @@ type AppContextValue = {
   authLoading: boolean;
   accountReady: boolean;
   userRole: string | null;
+  userRank: UserRank;
   memberId: string | null;
   mustChangePassword: boolean;
   theme: Theme;
@@ -172,6 +174,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState(() => Boolean(auth));
   const [accountReady, setAccountReady] = useState(() => !auth);
   const [userRole, setUserRole] = useState<string | null>(null);
+  const [userRank, setUserRank] = useState<UserRank>("free");
   const [memberId, setMemberId] = useState<string | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(() => {
@@ -203,6 +206,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastSyncedUid.current = null;
         lastEnsuredUid.current = null;
         setUserRole(null);
+        setUserRank("free");
         setMemberId(null);
         setMustChangePassword(false);
         setAccountReady(true);
@@ -217,6 +221,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastUserId.current = current.uid;
         lastSyncedUid.current = null;
         lastEnsuredUid.current = null;
+        setUserRank("free");
         setMemberId(null);
         setAccountReady(!current.emailVerified || !db);
         const cachedUserPrefs = readUserLocalPreferences(current.uid).prefs;
@@ -310,6 +315,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 ...(existingData || {}),
                 memberId: onboarded.memberId,
                 role: onboarded.role,
+                rank: onboarded.rank,
                 status: onboarded.status,
                 preferences: existingData?.preferences ?? onboarded.preferences,
               };
@@ -324,6 +330,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ...localEntry.prefs,
           });
           setMemberId(existingMemberId);
+          setUserRank(normalizeUserRank(existingData?.rank));
           if (existingData) {
             const remotePrefs = existingData.preferences ? normalizePreferences(existingData.preferences) : fallbackLocalPrefs;
             const resolvedPrefs = localEntry.dirtyDisplay
@@ -374,6 +381,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     return () => { authEventGeneration.current += 1; unsubscribe(); };
   }, [applyPreferencesState]);
+
+  useEffect(() => {
+    if (!db || !user || !user.emailVerified || !accountReady) return;
+    return onSnapshot(
+      doc(db, "users", user.uid),
+      snap => {
+        if (!snap.exists()) return;
+        setUserRank(normalizeUserRank(snap.data()?.rank));
+      },
+      () => undefined,
+    );
+  }, [user, accountReady]);
 
   useEffect(() => {
     applyDocumentPreferences(preferences);
@@ -486,11 +505,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setLocale = useCallback(async (value: Locale) => updatePreferences({ locale: value }), [updatePreferences]);
 
   const value = useMemo<AppContextValue>(() => ({
-    user, authLoading, accountReady, userRole, memberId, mustChangePassword,
+    user, authLoading, accountReady, userRole, userRank, memberId, mustChangePassword,
     theme: preferences.theme, locale: preferences.locale, preferences,
     t: key => dictionaries[preferences.locale][key] ?? dictionaries.vi[key],
     setTheme, setLocale, updatePreferences,
-  }), [user, authLoading, accountReady, userRole, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
+  }), [user, authLoading, accountReady, userRole, userRank, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
 
   return <AppContext.Provider value={value}>
     <MotionConfig reducedMotion={preferences.reducedMotion ? "always" : "user"}>

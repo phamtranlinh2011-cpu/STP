@@ -12,16 +12,19 @@ import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
   DEFAULT_USER_PREFERENCES,
   TERMS_VERSION,
-  deriveCandidateMemberIds,
+  USER_RANK,
   deriveFallbackStudentId,
   deriveFallbackUsername,
   formatMemberId,
   isActivePrivateUserData,
   isBootstrappedSuperAdminIdentity,
+  isPermissionDeniedError,
   maskStudentId,
   normalizeDisplayName,
+  normalizeUserRank,
   resolveAdminRole,
   resolveSyncedVerificationStatus,
+  type UserRank,
 } from "./onboarding-helpers.mjs";
 import { isFirebaseAdminAvailable } from "../server-capabilities";
 
@@ -41,6 +44,7 @@ export {
 export type ClientOnboardingResult = {
   memberId: string;
   role: "member" | "admin" | "super_admin";
+  rank: UserRank;
   status: "active" | "suspended";
   fullName: string;
   preferences?: Record<string, unknown>;
@@ -148,6 +152,7 @@ export async function ensureClientMemberOnboarding(
         return {
           memberId,
           role,
+          rank: normalizeUserRank(userData.rank),
           status: userData.status === "suspended" ? "suspended" : "active",
           fullName: normalizeDisplayName(
             typeof userData.fullName === "string" ? userData.fullName : currentUser.displayName,
@@ -188,14 +193,18 @@ async function runOnboardingRepairTransaction(
   const userRef = doc(db, "users", uid);
   const privateRef = doc(db, "privateUsers", uid);
   const pendingRef = doc(db, "pendingRegistrations", uid);
+  const counterRef = doc(db, "counters", "memberId");
 
-  let postTxPublicRepair: { memberId: string; fullName: string } | null = null;
-  const txResult = await runTransaction(db, async (transaction) => {
+  let postTxPublicRepair: { memberId: string } | null = null;
+  let startOffset = 0;
+
+  const executeTransaction = () => runTransaction(db, async (transaction) => {
     postTxPublicRepair = null;
-    const [userSnap, privateSnap, pendingSnap] = await Promise.all([
+    const [userSnap, privateSnap, pendingSnap, counterSnap] = await Promise.all([
       transaction.get(userRef),
       transaction.get(privateRef),
       transaction.get(pendingRef),
+      transaction.get(counterRef),
     ]);
 
     const existingUser = userSnap.exists() ? userSnap.data() : null;
@@ -215,9 +224,6 @@ async function runOnboardingRepairTransaction(
       typeof existingUser?.memberId === "string" && /^[0-9]{6}$/.test(existingUser.memberId) && existingUser.memberId !== "000000"
         ? existingUser.memberId
         : null;
-    const hasAnyStoredMemberId = Boolean(
-      existingUser && typeof existingUser.memberId === "string" && existingUser.memberId.length > 0,
-    );
 
     const existingPublicSnap = rawExistingMemberId
       ? await transaction.get(doc(db, "publicProfiles", rawExistingMemberId))
@@ -259,6 +265,7 @@ async function runOnboardingRepairTransaction(
       return {
         memberId: existingMemberId,
         role: existingRole,
+        rank: normalizeUserRank(existingUser.rank),
         status: "active" as const,
         fullName: existingRawFullName,
         preferences: existingUser.preferences as Record<string, unknown>,
@@ -304,17 +311,30 @@ async function runOnboardingRepairTransaction(
     const studentId = existingVerbatimStudentId
       ?? (hasExplicitStudentId ? rawStudentId!.trim().toUpperCase() : deriveFallbackStudentId(uid));
 
-    // Probe unused 6-digit publicProfiles slots before writes when no memberId is assigned yet.
+    // Probe sequential 6-digit publicProfiles slots from counters/memberId before writes.
+    const rawCounter = counterSnap.exists() ? Number(counterSnap.data()?.current ?? 0) : 0;
+    const currentCounter = Number.isInteger(rawCounter) && rawCounter >= 0 ? rawCounter : 0;
     let assignedMemberId = existingMemberId;
+    let assignedCounterNum: number | null = null;
     let resolvedPublicSnap = existingPublicSnap;
     if (!assignedMemberId) {
-      for (const candidateId of deriveCandidateMemberIds(uid, 8)) {
+      let candidateNum = Math.max(1, currentCounter + 1) + startOffset;
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        if (!Number.isInteger(candidateNum) || candidateNum < 1 || candidateNum > 999_999) {
+          throw new MemberAccountGateError(
+            "incomplete_profile",
+            "Đã đạt giới hạn mã thành viên.",
+          );
+        }
+        const candidateId = formatMemberId(candidateNum);
         const candidateSnap = await transaction.get(doc(db, "publicProfiles", candidateId));
         if (!candidateSnap.exists() || candidateSnap.data()?.uid === uid) {
           assignedMemberId = candidateId;
+          assignedCounterNum = candidateNum;
           resolvedPublicSnap = candidateSnap;
           break;
         }
+        candidateNum += 1;
       }
     }
     if (!assignedMemberId) {
@@ -363,7 +383,16 @@ async function runOnboardingRepairTransaction(
       });
     }
 
+    const resolvedRank = normalizeUserRank(existingUser?.rank);
+
     if (!resolvedPublicSnap?.exists()) {
+      if (assignedCounterNum !== null) {
+        transaction.set(counterRef, {
+          current: assignedCounterNum,
+          lastMemberId: assignedMemberId,
+          updatedAt: serverTimestamp(),
+        });
+      }
       transaction.set(doc(db, "publicProfiles", assignedMemberId), {
         memberId: assignedMemberId,
         uid,
@@ -372,6 +401,7 @@ async function runOnboardingRepairTransaction(
         bio: typeof existingUser?.bio === "string" ? existingUser.bio.slice(0, 500) : "",
         profileVisibility: existingUser?.profileVisibility === "private" ? "private" : "members",
         role,
+        rank: resolvedRank,
         emailVerified: true,
         studentVerified: false,
         createdAt: serverTimestamp(),
@@ -380,16 +410,14 @@ async function runOnboardingRepairTransaction(
     } else if (resolvedPublicSnap.data()?.uid === uid) {
       const publicData = resolvedPublicSnap.data();
       const needsPublicEmailRepair = publicData?.emailVerified !== true;
-      const needsPublicNameRepair = !hasValidStoredFullName && publicData?.fullName !== canonicalFullName;
-      if (needsPublicEmailRepair || needsPublicNameRepair) {
+      if (needsPublicEmailRepair) {
         if (wasAlreadyVerifiedBeforeTx) {
           transaction.update(doc(db, "publicProfiles", assignedMemberId), {
             emailVerified: true,
-            fullName: canonicalFullName,
             updatedAt: serverTimestamp(),
           });
         } else {
-          postTxPublicRepair = { memberId: assignedMemberId, fullName: canonicalFullName };
+          postTxPublicRepair = { memberId: assignedMemberId };
         }
       }
     }
@@ -401,6 +429,7 @@ async function runOnboardingRepairTransaction(
         username,
         studentIdMasked: maskStudentId(studentId),
         role,
+        rank: USER_RANK.FREE,
         status: "active",
         studentVerified: false,
         bio: "",
@@ -413,7 +442,7 @@ async function runOnboardingRepairTransaction(
       });
     } else {
       const userPatch: Record<string, unknown> = {};
-      if (!existingMemberId && !hasAnyStoredMemberId) {
+      if (!existingMemberId) {
         userPatch.memberId = assignedMemberId;
       }
       if (existingUser.status === "pending_email") {
@@ -436,17 +465,48 @@ async function runOnboardingRepairTransaction(
     return {
       memberId: assignedMemberId,
       role,
+      rank: resolvedRank,
       status: "active" as const,
       fullName: canonicalFullName,
       preferences: (existingUser?.preferences as Record<string, unknown> | undefined) ?? DEFAULT_USER_PREFERENCES,
     };
   });
 
+  let txResult: ClientOnboardingResult;
+  try {
+    txResult = await executeTransaction();
+  } catch (err) {
+    if (!isPermissionDeniedError(err)) {
+      throw err;
+    }
+    const counterSnap = await getDoc(counterRef).catch(() => null);
+    const rawCounter = counterSnap?.exists() ? Number(counterSnap.data()?.current ?? 0) : 0;
+    const baseNum = Math.max(1, (Number.isInteger(rawCounter) && rawCounter >= 0 ? rawCounter : 0) + 1);
+    let foundOffset = -1;
+    for (let offset = 0; offset < 25; offset += 1) {
+      const candidateNum = baseNum + offset;
+      if (candidateNum > 999_999) break;
+      try {
+        const snap = await getDoc(doc(db, "publicProfiles", formatMemberId(candidateNum)));
+        if (!snap.exists() || snap.data()?.uid === uid) {
+          foundOffset = offset;
+          break;
+        }
+      } catch {
+        // Occupied private/unreadable profile: keep scanning forward sequentially.
+      }
+    }
+    if (foundOffset < 0) {
+      throw err;
+    }
+    startOffset = foundOffset;
+    txResult = await executeTransaction();
+  }
+
   if (postTxPublicRepair) {
-    const repair = postTxPublicRepair as { memberId: string; fullName: string };
+    const repair = postTxPublicRepair as { memberId: string };
     await updateDoc(doc(db, "publicProfiles", repair.memberId), {
       emailVerified: true,
-      fullName: repair.fullName,
       updatedAt: serverTimestamp(),
     }).catch(() => undefined);
   }

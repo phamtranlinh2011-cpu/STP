@@ -12,6 +12,25 @@ export declare const VERIFICATION_STATUS: {
 
 export declare const ACTIVE_COMMUNITY_VERIFICATION_STATUSES: readonly string[];
 
+export declare type UserRank = "free" | "premium";
+
+export declare const USER_RANK: {
+  readonly FREE: "free";
+  readonly PREMIUM: "premium";
+};
+
+export declare const BOOKMARK_LIMITS: {
+  readonly free: 8;
+  readonly premium: 30;
+};
+
+export declare const AI_DAILY_LIMIT_FREE: 2;
+export declare const PREMIUM_MONTHLY_PRICE_VND: 20000;
+
+export declare function normalizeUserRank(value: unknown): UserRank;
+export declare function getBookmarkLimitForRank(rank: unknown): number;
+export declare function isPremiumToolPricing(pricing: unknown): boolean;
+
 export declare const DEFAULT_USER_PREFERENCES: {
   readonly theme: "light";
   readonly locale: "vi";

@@ -1,19 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  AI_DAILY_LIMIT_FREE,
+  BOOKMARK_LIMITS,
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+  PREMIUM_MONTHLY_PRICE_VND,
+  USER_RANK,
   VERIFICATION_STATUS,
   deriveCandidateMemberIds,
   deriveFallbackStudentId,
   deriveFallbackUsername,
   formatMemberId,
+  getBookmarkLimitForRank,
   isActivePrivateUserData,
   isBootstrappedSuperAdminIdentity,
   isCommunityVerifiedStatus,
   isFallbackStudentId,
   isOfficialStudentVerifiedStatus,
+  isPremiumToolPricing,
   maskStudentId,
   normalizeDisplayName,
+  normalizeUserRank,
   resolveAdminRole,
   resolveSyncedVerificationStatus,
 } from "../../src/lib/firebase/onboarding-helpers.mjs";
@@ -123,4 +130,29 @@ test("verification status helpers separate email verification from official stud
     isActivePrivateUserData({ verificationStatus: "pending", termsAcceptedAt: new Date(), studentId: "52200012" }),
     false,
   );
+});
+
+test("rank helpers enforce Free vs Premium limits and tool pricing", () => {
+  assert.equal(USER_RANK.FREE, "free");
+  assert.equal(USER_RANK.PREMIUM, "premium");
+  assert.equal(BOOKMARK_LIMITS.free, 8);
+  assert.equal(BOOKMARK_LIMITS.premium, 30);
+  assert.equal(AI_DAILY_LIMIT_FREE, 2);
+  assert.equal(PREMIUM_MONTHLY_PRICE_VND, 20000);
+
+  assert.equal(normalizeUserRank("premium"), "premium");
+  assert.equal(normalizeUserRank(" PREMIUM "), "premium");
+  assert.equal(normalizeUserRank("free"), "free");
+  assert.equal(normalizeUserRank(undefined), "free");
+  assert.equal(normalizeUserRank("vip"), "free");
+
+  assert.equal(getBookmarkLimitForRank("free"), 8);
+  assert.equal(getBookmarkLimitForRank(undefined), 8);
+  assert.equal(getBookmarkLimitForRank("premium"), 30);
+
+  assert.equal(isPremiumToolPricing("Premium"), true);
+  assert.equal(isPremiumToolPricing(" premium "), true);
+  assert.equal(isPremiumToolPricing("Miễn phí"), false);
+  assert.equal(isPremiumToolPricing("Free"), false);
+  assert.equal(isPremiumToolPricing(undefined), false);
 });

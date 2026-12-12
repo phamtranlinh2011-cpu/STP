@@ -4,6 +4,7 @@ import {
   isBootstrappedSuperAdminIdentity,
   isFallbackStudentId,
   isOfficialStudentVerifiedStatus,
+  normalizeUserRank,
 } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
@@ -45,6 +46,7 @@ export async function GET(request: Request) {
         username: typeof data.username === "string" ? data.username : "",
         memberId: typeof data.memberId === "string" ? data.memberId : "",
         status: typeof data.status === "string" ? data.status : "unknown",
+        rank: normalizeUserRank(data.rank),
         studentIdMasked: typeof data.studentIdMasked === "string" ? data.studentIdMasked : "",
         verificationStatus,
         studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),

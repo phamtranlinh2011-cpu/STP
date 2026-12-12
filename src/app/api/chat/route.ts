@@ -3,7 +3,12 @@ import type { Content } from "@google/genai";
 import { getGeminiClient } from "@/lib/gemini/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import {
+  AI_DAILY_LIMIT_FREE,
+  isActivePrivateUserData,
+  isBootstrappedSuperAdminIdentity,
+  normalizeUserRank,
+} from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
 
@@ -196,13 +201,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: "Tài khoản chưa hoàn tất xác minh thành viên hoặc đang bị khóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
     }
 
+    const userRank = normalizeUserRank(profile.get("rank"));
+    const isPremium = userRank === "premium";
+
     const dateKey = vietnamDateKey();
     const quotaRef = db.collection("aiChatUsage").doc(decoded.uid + "_" + dateKey);
     const usage = await db.runTransaction(async transaction => {
       const snapshot = await transaction.get(quotaRef);
       const used = Number(snapshot.data()?.count ?? 0);
       if (!Number.isInteger(used) || used < 0) throw new Error("Invalid AI quota state");
-      if (used >= 3) return { allowed: false, used };
+      if (!isPremium && used >= AI_DAILY_LIMIT_FREE) return { allowed: false, used };
       const nextUsed = used + 1;
       transaction.set(quotaRef, {
         uid: decoded.uid,
@@ -214,7 +222,14 @@ export async function POST(request: Request) {
     });
 
     if (!usage.allowed) {
-      return NextResponse.json({ message: "Bạn đã sử dụng hết 3 lượt hỏi AI hôm nay. Hãy quay lại vào ngày mai.", usage: { used: usage.used, limit: 3, remaining: 0 } }, { status: 429, headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json(
+        {
+          message: `Bạn đã sử dụng hết ${AI_DAILY_LIMIT_FREE} lượt hỏi STP AI hôm nay. Hãy nâng cấp Premium để nhắn tin không giới hạn.`,
+          rank: userRank,
+          usage: { used: usage.used, limit: AI_DAILY_LIMIT_FREE, remaining: 0 },
+        },
+        { status: 429, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
     const history = normalizeHistory(body.history);
@@ -246,7 +261,18 @@ export async function POST(request: Request) {
     }
     const sources = extractGroundingSources(response.candidates?.[0]?.groundingMetadata?.groundingChunks);
     return NextResponse.json(
-      { reply, sources, usage: { used: usage.used, limit: 3, remaining: Math.max(0, 3 - usage.used) } },
+      {
+        reply,
+        sources,
+        rank: userRank,
+        usage: isPremium
+          ? { used: usage.used, limit: null, remaining: null }
+          : {
+            used: usage.used,
+            limit: AI_DAILY_LIMIT_FREE,
+            remaining: Math.max(0, AI_DAILY_LIMIT_FREE - usage.used),
+          },
+      },
       { status: 200, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
