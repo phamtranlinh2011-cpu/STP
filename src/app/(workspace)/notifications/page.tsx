@@ -29,6 +29,7 @@ type Filter = "all" | "unread" | NoticeType;
 const PAGE_SIZE = 30;
 
 function toMillis(value: unknown): number {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 0 : value.getTime();
   if (value && typeof value === "object" && "toMillis" in value && typeof (value as { toMillis?: unknown }).toMillis === "function") return (value as { toMillis: () => number }).toMillis();
   if (typeof value === "string") return Date.parse(value) || 0;
   return 0;

@@ -51,6 +51,7 @@ export default function UpgradePage() {
   const [submitting, setSubmitting] = useState(false);
   const [copyDone, setCopyDone] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [modalError, setModalError] = useState("");
 
   const loadUpgradeRequest = useCallback(async () => {
     await Promise.resolve();
@@ -88,15 +89,13 @@ export default function UpgradePage() {
   }, [loadUpgradeRequest]);
 
   async function copyTransferNote() {
+    setModalError("");
     try {
       await navigator.clipboard.writeText(transferNote);
       setCopyDone(true);
       window.setTimeout(() => setCopyDone(false), 1800);
     } catch {
-      setFeedback({
-        type: "error",
-        text: isEn ? "Could not copy transfer note." : "Không thể sao chép nội dung chuyển khoản.",
-      });
+      setModalError(isEn ? "Could not copy transfer note." : "Không thể sao chép nội dung chuyển khoản.");
     }
   }
 
@@ -105,13 +104,11 @@ export default function UpgradePage() {
     if (!db || !user) return;
     const cleanNote = transferNote.trim().slice(0, 120);
     if (cleanNote.length < 3) {
-      setFeedback({
-        type: "error",
-        text: isEn ? "Please enter a transfer note (at least 3 characters)." : "Vui lòng nhập nội dung chuyển khoản (tối thiểu 3 ký tự).",
-      });
+      setModalError(isEn ? "Please enter a transfer note (at least 3 characters)." : "Vui lòng nhập nội dung chuyển khoản (tối thiểu 3 ký tự).");
       return;
     }
     setSubmitting(true);
+    setModalError("");
     setFeedback(null);
     try {
       const actor = await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
@@ -129,6 +126,7 @@ export default function UpgradePage() {
         createdAt: serverTimestamp(),
       });
       setRequestDoc(payload);
+      setModalError("");
       setModalOpen(false);
       setFeedback({
         type: "success",
@@ -137,12 +135,11 @@ export default function UpgradePage() {
           : "Đã gửi yêu cầu nâng cấp! Quản trị viên sẽ kiểm tra chuyển khoản và kích hoạt gói Premium cho bạn.",
       });
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err instanceof Error && err.message
+      setModalError(
+        err instanceof Error && err.message
           ? err.message
           : (isEn ? "Could not submit upgrade request." : "Không thể gửi yêu cầu nâng cấp lúc này."),
-      });
+      );
     } finally {
       setSubmitting(false);
     }
@@ -233,7 +230,7 @@ export default function UpgradePage() {
               ? `Your Premium upgrade request (${requestDoc.transferNote}) is pending admin verification.`
               : `Yêu cầu nâng cấp Premium (${requestDoc.transferNote}) đang chờ quản trị viên xác nhận.`}
           </span>
-          <button type="button" className="btn btn-outline" onClick={() => setModalOpen(true)}>
+          <button type="button" className="btn btn-outline" onClick={() => { setModalError(""); setModalOpen(true); }}>
             {isEn ? "View QR details" : "Xem lại mã QR"}
           </button>
         </div>
@@ -354,6 +351,7 @@ export default function UpgradePage() {
                 className="btn btn-primary upgrade-cta is-premium"
                 onClick={() => {
                   setFeedback(null);
+                  setModalError("");
                   setModalOpen(true);
                 }}
               >
@@ -444,7 +442,7 @@ export default function UpgradePage() {
           aria-modal="true"
           aria-labelledby="upgrade-modal-title"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !submitting) setModalOpen(false);
+            if (e.target === e.currentTarget && !submitting) { setModalError(""); setModalOpen(false); }
           }}
         >
           <div className="forum-composer-modal upgrade-modal">
@@ -465,7 +463,7 @@ export default function UpgradePage() {
                 className="forum-modal-close"
                 aria-label={isEn ? "Close" : "Đóng"}
                 disabled={submitting}
-                onClick={() => setModalOpen(false)}
+                onClick={() => { setModalError(""); setModalOpen(false); }}
               >
                 <X size={16} />
               </button>
@@ -509,12 +507,14 @@ export default function UpgradePage() {
                 </div>
               </div>
 
+              {modalError && <div className="alert" role="status">{modalError}</div>}
+
               <div className="forum-composer-actions">
                 <button
                   type="button"
                   className="btn btn-outline"
                   disabled={submitting}
-                  onClick={() => setModalOpen(false)}
+                  onClick={() => { setModalError(""); setModalOpen(false); }}
                 >
                   {isEn ? "Cancel" : "Đóng"}
                 </button>

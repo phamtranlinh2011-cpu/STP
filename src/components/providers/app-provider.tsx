@@ -388,7 +388,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       doc(db, "users", user.uid),
       snap => {
         if (!snap.exists()) return;
-        setUserRank(normalizeUserRank(snap.data()?.rank));
+        const data = snap.data();
+        setUserRank(normalizeUserRank(data?.rank));
+        if (typeof data?.memberId === "string" && /^[0-9]{6}$/.test(data.memberId) && data.memberId !== "000000") {
+          setMemberId(data.memberId);
+        }
       },
       () => undefined,
     );

@@ -39,6 +39,7 @@ export default function BookmarksPage() {
   const [items, setItems] = useState<SavedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const isEn = locale === "en";
   const maxBookmarks = getBookmarkLimitForRank(userRank);
@@ -50,7 +51,7 @@ export default function BookmarksPage() {
     await Promise.resolve();
     if (!accountReady) return;
     if (!user || !user.emailVerified) { setItems([]); setLoading(false); return; }
-    setLoading(true); setError("");
+    setLoading(true); setLoadError(""); setError("");
     try {
       const useServerApi = await isFirebaseAdminAvailable();
       if (!useServerApi && db) {
@@ -75,7 +76,7 @@ export default function BookmarksPage() {
       if (!response.ok || !Array.isArray(payload.items)) throw new Error(payload.message || (isEnRef.current ? "Unable to load saved items." : "Không thể tải danh sách đã lưu."));
       setItems(payload.items);
     } catch (err) {
-      setError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load saved items." : "Không thể tải danh sách đã lưu."));
+      setLoadError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load saved items." : "Không thể tải danh sách đã lưu."));
     } finally { setLoading(false); }
   }, [user, accountReady]);
 
@@ -111,7 +112,7 @@ export default function BookmarksPage() {
 
   return <>
     <PageHeading eyebrow="PERSONAL LIBRARY" title={isEn ? "Saved items" : "Mục đã lưu"} description={isEn ? "Keep useful news, opportunities, tools and study materials in one place." : "Lưu tin tức, cơ hội, công cụ và tài liệu hữu ích để xem lại sau."} action={<button type="button" className="btn btn-outline" onClick={() => void load()} disabled={loading}>{isEn ? "Refresh" : "Tải lại danh sách"}</button>} />
-    {!loading && !error && (
+    {!loading && !loadError && (
       <section className="card card-pad" style={{ marginBottom: 16, display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <div>
           <strong style={{ display: "block", fontSize: 14 }}>
@@ -137,7 +138,7 @@ export default function BookmarksPage() {
         )}
       </section>
     )}
-    {!loading && error && items.length > 0 && <div className="alert" role="status">{error}</div>}
-    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading saved items" : "Đang tải mục đã lưu"}/> : error ? <ErrorState title={isEn ? "Saved items could not be loaded" : "Không thể tải danh sách đã lưu"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : items.length === 0 ? <section className="card"><EmptyState icon={Bookmark} title={isEn ? "Nothing saved yet" : "Chưa có mục nào được lưu"} description={isEn ? "Use the Save button on supported items to keep them here." : "Dùng nút Lưu ở các nội dung được hỗ trợ để thêm vào đây."} /></section> : <div className="grid bookmarks-grid">{items.map((item) => <article className="card item-card bookmark-card" key={item.id}><div className="item-meta"><span className="badge badge-blue">{item.itemType}</span>{item.category && <span>· {item.category}</span>}</div><h3>{item.title}</h3><div className="toolbar"><Link className="btn btn-primary" href={bookmarkTargetHref(item)}>{isEn ? "Open" : "Mở mục này"} <ExternalLink size={13} /></Link><button className="btn btn-outline" type="button" disabled={busyId === item.id} onClick={() => void remove(item)}><Trash2 size={13} />{isEn ? "Remove" : "Bỏ lưu"}</button></div></article>)}</div>}
+    {!loading && error && <div className="alert" role="status">{error}</div>}
+    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading saved items" : "Đang tải mục đã lưu"}/> : loadError ? <ErrorState title={isEn ? "Saved items could not be loaded" : "Không thể tải danh sách đã lưu"} description={loadError} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : items.length === 0 ? <section className="card"><EmptyState icon={Bookmark} title={isEn ? "Nothing saved yet" : "Chưa có mục nào được lưu"} description={isEn ? "Use the Save button on supported items to keep them here." : "Dùng nút Lưu ở các nội dung được hỗ trợ để thêm vào đây."} /></section> : <div className="grid bookmarks-grid">{items.map((item) => <article className="card item-card bookmark-card" key={item.id}><div className="item-meta"><span className="badge badge-blue">{item.itemType}</span>{item.category && <span>· {item.category}</span>}</div><h3>{item.title}</h3><div className="toolbar"><Link className="btn btn-primary" href={bookmarkTargetHref(item)}>{isEn ? "Open" : "Mở mục này"} <ExternalLink size={13} /></Link><button className="btn btn-outline" type="button" disabled={busyId === item.id} onClick={() => void remove(item)}><Trash2 size={13} />{isEn ? "Remove" : "Bỏ lưu"}</button></div></article>)}</div>}
   </>;
 }

@@ -110,6 +110,8 @@ export default function MaterialsPage() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
 
   const [openForm, setOpenForm] = useState(false);
@@ -139,6 +141,7 @@ export default function MaterialsPage() {
       return;
     }
     setLoading(true);
+    setLoadError("");
     setError("");
     lastDocRef.current = null;
     setHasMore(false);
@@ -173,7 +176,7 @@ export default function MaterialsPage() {
       const targetPage = getHashTargetPage(rows, MATERIALS_PAGE_SIZE);
       if (targetPage) setPage(targetPage);
     } catch (err) {
-      setError(isEnRef.current ? "Unable to load materials from Firestore." : "Không thể tải danh sách tài liệu từ Firestore.");
+      setLoadError(isEnRef.current ? "Unable to load materials from Firestore." : "Không thể tải danh sách tài liệu từ Firestore.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) {
         logFirestoreError(err, OperationType.LIST, "materials");
       }
@@ -259,15 +262,15 @@ export default function MaterialsPage() {
 
   async function submitMaterial(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError("");
+    setFormError("");
     setNotice("");
 
     if (!user || !db) {
-      setError(isEn ? "Please sign in to submit a material." : "Bạn cần đăng nhập để đăng tài liệu.");
+      setFormError(isEn ? "Please sign in to submit a material." : "Bạn cần đăng nhập để đăng tài liệu.");
       return;
     }
     if (!user.emailVerified) {
-      setError(isEn ? "Verify your email before submitting a material." : "Vui lòng xác minh email trước khi đăng tài liệu.");
+      setFormError(isEn ? "Verify your email before submitting a material." : "Vui lòng xác minh email trước khi đăng tài liệu.");
       return;
     }
 
@@ -279,15 +282,15 @@ export default function MaterialsPage() {
     const validUrl = rawUrl ? safeExternalUrl(rawUrl) : null;
 
     if (cleanTitle.length < 3) {
-      setError(isEn ? "The material title must contain at least 3 characters." : "Tiêu đề tài liệu cần ít nhất 3 ký tự.");
+      setFormError(isEn ? "The material title must contain at least 3 characters." : "Tiêu đề tài liệu cần ít nhất 3 ký tự.");
       return;
     }
     if (cleanSummary.length < 10) {
-      setError(isEn ? "The summary must contain at least 10 characters." : "Mô tả tài liệu cần ít nhất 10 ký tự.");
+      setFormError(isEn ? "The summary must contain at least 10 characters." : "Mô tả tài liệu cần ít nhất 10 ký tự.");
       return;
     }
     if (rawUrl && !validUrl) {
-      setError(isEn ? "The material link must start with https:// or http://." : "Liên kết tài liệu phải bắt đầu bằng https:// hoặc http://.");
+      setFormError(isEn ? "The material link must start with https:// or http://." : "Liên kết tài liệu phải bắt đầu bằng https:// hoặc http://.");
       return;
     }
 
@@ -329,12 +332,12 @@ export default function MaterialsPage() {
       setNotice(isEn ? "Material submitted. It will appear publicly after administrator approval." : "Đã gửi tài liệu! Tài liệu đang ở trạng thái chờ quản trị viên duyệt trước khi hiển thị công khai.");
     } catch (err) {
       if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
-        setError(err.message);
+        setFormError(err.message);
       } else if (isPermissionDeniedError(err)) {
         logFirestoreError(err, OperationType.CREATE, "materials");
-        setError(isEn ? "Permission denied when submitting material. Verify your email and account status." : "Không có quyền gửi tài liệu. Hãy đảm bảo tài khoản đã xác minh email và đang hoạt động.");
+        setFormError(isEn ? "Permission denied when submitting material. Verify your email and account status." : "Không có quyền gửi tài liệu. Hãy đảm bảo tài khoản đã xác minh email và đang hoạt động.");
       } else {
-        setError(isEn ? "Unable to submit the material. Please try again." : "Không thể gửi tài liệu. Vui lòng thử lại.");
+        setFormError(isEn ? "Unable to submit the material. Please try again." : "Không thể gửi tài liệu. Vui lòng thử lại.");
       }
     } finally {
       setSubmitting(false);
@@ -440,7 +443,7 @@ export default function MaterialsPage() {
                 {isEn ? "Review materials" : "Duyệt tài liệu"}
               </Link>
             )}
-            <button type="button" className="btn btn-primary" aria-expanded={openForm} onClick={() => setOpenForm((v) => !v)}>
+            <button type="button" className="btn btn-primary" aria-expanded={openForm} onClick={() => { setFormError(""); setOpenForm((v) => !v); }}>
               <Plus size={15} aria-hidden="true" />
               {isEn ? "Submit material" : "Đăng tài liệu"}
             </button>
@@ -527,12 +530,14 @@ export default function MaterialsPage() {
               />
             </div>
 
+            {formError && <div className="alert" role="status">{formError}</div>}
+
             <div className="toolbar">
               <button className="btn btn-primary" type="submit" disabled={submitting}>
                 <Send size={14} />
                 {submitting ? (isEn ? "Submitting..." : "Đang gửi...") : (isEn ? "Submit for review" : "Gửi chờ duyệt")}
               </button>
-              <button type="button" className="btn btn-outline" onClick={() => setOpenForm(false)} disabled={submitting}>
+              <button type="button" className="btn btn-outline" onClick={() => { setFormError(""); setOpenForm(false); }} disabled={submitting}>
                 {isEn ? "Cancel" : "Hủy"}
               </button>
             </div>
@@ -540,7 +545,7 @@ export default function MaterialsPage() {
         </section>
       )}
 
-      {error && !(!loading && items.length === 0) && <div className="alert" role="status">{error}</div>}
+      {error && <div className="alert" role="status">{error}</div>}
       {notice && <div className="alert success" role="status">{notice}</div>}
 
       <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 18 }} role="search">
@@ -557,7 +562,7 @@ export default function MaterialsPage() {
         <SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn} />
       </div>
 
-      {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/> : error && !items.length ? <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={error} retryLabel={isEn ? "Try again" : "Thử lại"} retry={() => void loadPublished()}/> : filtered.length === 0 ? (
+      {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/> : loadError && !items.length ? <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={loadError} retryLabel={isEn ? "Try again" : "Thử lại"} retry={() => void loadPublished()}/> : filtered.length === 0 ? (
         <section className="card">
           <EmptyState icon={BookOpen} title={isEn ? "No approved materials" : "Chưa có tài liệu được duyệt"} description={isEn ? "Use Submit material to contribute a useful resource. It will appear after review." : "Hãy đóng góp tài liệu hữu ích bằng nút Đăng tài liệu. Tài liệu sẽ hiển thị tại đây sau khi quản trị viên duyệt."}/>
         </section>

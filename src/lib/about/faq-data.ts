@@ -58,9 +58,9 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     questionVi: "Sử dụng các tính năng trên STP có mất phí không?",
     questionEn: "Does using STP cost any money?",
     answerVi:
-      "Hoàn toàn miễn phí. Mọi tính năng như theo dõi điểm rèn luyện, đọc tin tức, đăng bài Forum, gửi tài liệu và tra cứu công cụ học tập đều không thu phí người dùng; chi phí duy trì máy chủ được công khai minh bạch tại mục Đóng góp.",
+      "Gói Free hoàn toàn miễn phí cho các tính năng cốt lõi như theo dõi điểm rèn luyện, đọc tin tức, đăng bài Forum, gửi tài liệu, mở Tool miễn phí, lưu tối đa 8 mục và nhắn STP AI tối đa 2 lần/ngày. Ngoài ra, thành viên có thể nâng cấp gói Premium (20.000 đ/tháng) để có dấu tick xác thực sau tên, mở khóa Tool Premium, nâng kho lưu lên 30 mục và nhắn STP AI không giới hạn.",
     answerEn:
-      "It is completely free. Tracking conduct points, reading news, posting on the Forum, sharing study materials, and browsing tools incur no user fees; server costs are transparently funded through voluntary community donations.",
+      "The Free tier is completely free for core features including conduct point tracking, reading news, Forum posts, submitting materials, Free tools, up to 8 saved bookmarks, and 2 STP AI messages per day. Members can optionally upgrade to Premium (20,000 VND/month) for a verified checkmark beside their name, Premium tools access, 30 saved bookmarks, and unlimited STP AI messages.",
   },
   {
     id: "email-vs-student-verification",

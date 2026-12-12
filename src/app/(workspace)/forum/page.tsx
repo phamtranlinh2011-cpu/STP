@@ -89,6 +89,8 @@ export default function ForumPage() {
   const [sortBy, setSortBy] = useState<SortOption>("newest");
   const [latestCommentAt, setLatestCommentAt] = useState<Record<string, number>>({});
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [composerError, setComposerError] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [comments, setComments] = useState<Record<string, Comment[]>>({});
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
@@ -280,6 +282,7 @@ export default function ForumPage() {
     await Promise.resolve();
     if (!db) { setLoading(false); return; }
     setLoading(true);
+    setLoadError("");
     setError("");
     lastDocRef.current = null;
     fetchedCommentPostsRef.current.clear();
@@ -303,7 +306,7 @@ export default function ForumPage() {
       setPosts(signedRows);
       setLikeCounts(Object.fromEntries(rows.map(post => [post.id, Math.max(0, Number(post.reactionCount) || 0)])));
     } catch (err) {
-      setError(isEnRef.current ? "Unable to load forum posts." : "Không thể tải bài viết từ Firestore.");
+      setLoadError(isEnRef.current ? "Unable to load forum posts." : "Không thể tải bài viết từ Firestore.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) logFirestoreError(err, OperationType.LIST, "forumPosts");
     } finally { setLoading(false); }
   }, [signPostMedia]);
@@ -437,7 +440,7 @@ export default function ForumPage() {
 
   function resetComposer() {
     clearPreviewUrl();
-    setTitle(""); setContent(""); setCategory("Học tập"); setImageFile(null); setImageLink(""); setError(""); setOpen(false);
+    setTitle(""); setContent(""); setCategory("Học tập"); setImageFile(null); setImageLink(""); setComposerError(""); setOpen(false);
   }
 
   function parseHttpsImageLink(raw: string): string | null {
@@ -457,14 +460,14 @@ export default function ForumPage() {
     event.target.value = "";
     if (!file) return;
     if (!["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(file.type.toLowerCase())) {
-      setError(isEn ? "Only JPG, PNG or WebP images are supported." : "Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.");
+      setComposerError(isEn ? "Only JPG, PNG or WebP images are supported." : "Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.");
       return;
     }
     if (file.size > 4 * 1024 * 1024) {
-      setError(isEn ? "Image size must not exceed 4 MB." : "Ảnh không được vượt quá 4 MB.");
+      setComposerError(isEn ? "Image size must not exceed 4 MB." : "Ảnh không được vượt quá 4 MB.");
       return;
     }
-    setError("");
+    setComposerError("");
     void optimizeImageFile(file, 1600, 0.82)
       .catch(() => file)
       .then((chosen) => {
@@ -479,17 +482,17 @@ export default function ForumPage() {
 
   async function submitPost(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!user || !db) return setError(isEn ? "Sign in to publish a post." : "Bạn cần đăng nhập để đăng bài.");
-    if (!user.emailVerified) return setError(isEn ? "Verify your email before posting." : "Vui lòng xác minh email trước khi đăng bài.");
+    if (!user || !db) return setComposerError(isEn ? "Sign in to publish a post." : "Bạn cần đăng nhập để đăng bài.");
+    if (!user.emailVerified) return setComposerError(isEn ? "Verify your email before posting." : "Vui lòng xác minh email trước khi đăng bài.");
     const cleanTitle = title.trim().slice(0, 120);
     const cleanContent = content.trim().slice(0, 6000);
     const cleanCategory = category.trim().slice(0, 60);
-    if (cleanTitle.length < 6 || cleanContent.length < 15) return setError(isEn ? "Title must contain at least 6 characters and content at least 15." : "Tiêu đề cần ít nhất 6 ký tự và nội dung ít nhất 15 ký tự.");
+    if (cleanTitle.length < 6 || cleanContent.length < 15) return setComposerError(isEn ? "Title must contain at least 6 characters and content at least 15." : "Tiêu đề cần ít nhất 6 ký tự và nội dung ít nhất 15 ký tự.");
     const parsedImageLink = imageFile ? "" : parseHttpsImageLink(imageLink);
     if (parsedImageLink === null) {
-      return setError(isEn ? "Image link must be a valid https:// URL (max 2048 characters)." : "Liên kết ảnh phải bắt đầu bằng https:// và hợp lệ (tối đa 2048 ký tự).");
+      return setComposerError(isEn ? "Image link must be a valid https:// URL (max 2048 characters)." : "Liên kết ảnh phải bắt đầu bằng https:// và hợp lệ (tối đa 2048 ký tự).");
     }
-    setPublishing(true); setError("");
+    setPublishing(true); setComposerError("");
     let uploadedPath: string | null = null;
     let phase: "actor" | "upload" | "publish" = "actor";
     try {
@@ -543,14 +546,14 @@ export default function ForumPage() {
       }
       const errCode = getFirebaseErrorCode(err);
       if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
-        setError(err.message);
+        setComposerError(err.message);
       } else if (phase === "upload" || errCode.startsWith("storage/")) {
-        setError(err instanceof Error && err.message ? err.message : (isEn ? "Image upload failed. Please try again." : "Không tải được ảnh. Vui lòng thử lại."));
+        setComposerError(err instanceof Error && err.message ? err.message : (isEn ? "Image upload failed. Please try again." : "Không tải được ảnh. Vui lòng thử lại."));
       } else if (isPermissionDeniedError(err)) {
         logFirestoreError(err, OperationType.CREATE, "forumPosts");
-        setError(isEn ? "Unable to publish: Firestore denied permission. Ensure your email is verified and profile activation succeeded." : "Không thể đăng bài: Firestore từ chối quyền truy cập. Hãy đảm bảo tài khoản đã xác minh email và kích hoạt hồ sơ thành công.");
+        setComposerError(isEn ? "Unable to publish: Firestore denied permission. Ensure your email is verified and profile activation succeeded." : "Không thể đăng bài: Firestore từ chối quyền truy cập. Hãy đảm bảo tài khoản đã xác minh email và kích hoạt hồ sơ thành công.");
       } else {
-        setError(err instanceof Error && err.message ? err.message : (isEn ? "Unable to publish this post. Please try again." : "Không thể đăng bài. Vui lòng thử lại."));
+        setComposerError(err instanceof Error && err.message ? err.message : (isEn ? "Unable to publish this post. Please try again." : "Không thể đăng bài. Vui lòng thử lại."));
       }
     } finally { setPublishing(false); }
   }
@@ -868,11 +871,11 @@ export default function ForumPage() {
   }
 
   return <>
-    <PageHeading eyebrow="COMMUNITY DISCUSSION" title="Forum" description={isEn ? "A space for STP members to discuss, ask questions and share knowledge." : "Không gian trao đổi, hỏi đáp và chia sẻ kiến thức dành cho thành viên STP."} action={<button ref={writeBtnRef} type="button" className="btn btn-primary" onClick={() => { setError(""); setNotice(""); setOpen(true); }}><Plus size={15} aria-hidden="true"/>{isEn ? "Write a post" : "Viết bài"}</button>} />
-    {error && !(!loading && posts.length === 0) && <div className="alert" role="status">{error}</div>}
+    <PageHeading eyebrow="COMMUNITY DISCUSSION" title="Forum" description={isEn ? "A space for STP members to discuss, ask questions and share knowledge." : "Không gian trao đổi, hỏi đáp và chia sẻ kiến thức dành cho thành viên STP."} action={<button ref={writeBtnRef} type="button" className="btn btn-primary" onClick={() => { setComposerError(""); setNotice(""); setOpen(true); }}><Plus size={15} aria-hidden="true"/>{isEn ? "Write a post" : "Viết bài"}</button>} />
+    {error && <div className="alert" role="status">{error}</div>}
     {notice && <div className="alert success" role="status">{notice}</div>}
     <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => { setQueryText(event.target.value); setPage(1); }} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
-    <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : error && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={error} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : pagedPosts.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
+    <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : loadError && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={loadError} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : pagedPosts.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
       {user?.uid === post.authorId && <div className="forum-post-actions"><button type="button" className="forum-icon-action" aria-label={isEn ? "Edit post" : "Sửa bài viết"} title={isEn ? "Edit" : "Sửa"} onClick={() => editPost(post)}><PencilLine size={16} aria-hidden="true"/></button><button type="button" className="forum-icon-action is-danger" aria-label={isEn ? "Delete post" : "Xóa bài viết"} title={isEn ? "Delete" : "Xóa"} onClick={() => deletePost(post)}><Trash2 size={16} aria-hidden="true"/></button></div>}
       <div className="item-meta forum-post-meta"><span className="badge badge-blue">{localizedCategory(post.category, isEn)}</span><span aria-hidden="true">·</span><span className="inline-author-name">{post.authorName}{user?.uid === post.authorId && userRank === "premium" && <PremiumTick isEn={isEn} size={14} />}</span><span aria-hidden="true">·</span><span>{formatDate(post.createdAt)}</span>{Boolean(post.updatedAt) && <span className="forum-edited">· {isEn ? "Edited" : "Đã chỉnh sửa"}</span>}</div>
       <h3 className="forum-post-title">{post.title}</h3>
@@ -886,7 +889,7 @@ export default function ForumPage() {
       </div></div>
       {expanded[post.id] && <div className="comment-thread"><h4>{isEn ? "Discussion" : "Thảo luận"}</h4>{!comments[post.id] ? <LoadingSkeleton rows={2} label={isEn ? "Loading comments" : "Đang tải bình luận"}/> : comments[post.id].length === 0 ? <p className="muted">{isEn ? "No comments yet." : "Chưa có bình luận."}</p> : comments[post.id].map((comment) => <div className="comment-row" key={comment.id}><strong className="inline-author-name">{comment.authorName}{user?.uid === comment.authorId && userRank === "premium" && <PremiumTick isEn={isEn} size={13} />}</strong><p>{comment.content}</p><span>{formatDate(comment.createdAt)}</span></div>)}{user && <div className="comment-compose"><textarea rows={2} maxLength={2000} value={commentDrafts[post.id] || ""} onChange={(event) => setCommentDrafts((current) => ({ ...current, [post.id]: event.target.value }))} placeholder={isEn ? "Write a comment..." : "Viết bình luận..."} aria-label={isEn ? "Write a comment" : "Viết bình luận"}/><button type="button" className="btn btn-primary" disabled={busyId === post.id || !(commentDrafts[post.id] || "").trim()} onClick={() => void submitComment(post.id)}><Send size={14} aria-hidden="true"/>{isEn ? "Send" : "Gửi"}</button></div>}</div>}
     </article>)}</div>
-    {!loading && !(error && posts.length === 0) && (
+    {!loading && !(loadError && posts.length === 0) && (
       <Pagination
         currentPage={currentPage}
         totalPages={totalPages}
@@ -911,7 +914,7 @@ export default function ForumPage() {
           <div className="forum-attachment-picker"><label className="btn btn-outline forum-attach-btn"><ImagePlus size={16} aria-hidden="true"/>{isEn ? "Attach image" : "Đính kèm ảnh"}<input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" onChange={onChooseImage}/></label><span>{isEn ? "JPG, PNG or WebP · up to 4 MB" : "JPG, PNG hoặc WebP · tối đa 4 MB"}</span></div>
           {!imageFile && <div className="field"><label htmlFor="forum-image-link">{isEn ? "Or paste an HTTPS image link (optional)" : "Hoặc dán liên kết ảnh HTTPS (tùy chọn)"}</label><input id="forum-image-link" type="url" value={imageLink} maxLength={2048} onChange={(event) => setImageLink(event.target.value)} placeholder="https://example.com/photo.jpg"/></div>}
           {(imagePreview || parseHttpsImageLink(imageLink)) && <div className="forum-image-preview"><Image src={imagePreview || parseHttpsImageLink(imageLink) || ""} alt={isEn ? "Selected attachment preview" : "Xem trước ảnh đính kèm"} width={600} height={400} sizes="(max-width: 760px) 100vw, 560px" unoptimized/><button type="button" className="forum-preview-remove" onClick={() => { clearPreviewUrl(); setImageFile(null); setImageLink(""); }} aria-label={isEn ? "Remove image" : "Bỏ ảnh"}><X size={15} aria-hidden="true"/></button></div>}
-          {error && <div className="alert" role="status">{error}</div>}
+          {composerError && <div className="alert" role="status">{composerError}</div>}
           <div className="forum-composer-actions"><button type="button" className="btn btn-outline" onClick={resetComposer} disabled={publishing}>{isEn ? "Cancel" : "Hủy"}</button><button type="submit" className="btn btn-primary" disabled={publishing || title.trim().length < 6 || content.trim().length < 15}>{publishing ? (isEn ? "Publishing..." : "Đang đăng...") : <><Send size={14} aria-hidden="true"/>{isEn ? "Publish post" : "Đăng bài"}</>}</button></div>
         </form>
       </section>

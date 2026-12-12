@@ -1159,7 +1159,7 @@ service cloud.firestore {
         ) || (
           isSelf(uid)
           && isVerifiedUser()
-          && existing().status in ['pending', 'rejected']
+          && existing().status in ['pending', 'rejected', 'approved']
           && incoming().keys().hasAll(['uid', 'fullName', 'memberId', 'plan', 'amountVnd', 'transferNote', 'status', 'createdAt'])
           && incoming().keys().hasOnly(['uid', 'fullName', 'memberId', 'plan', 'amountVnd', 'transferNote', 'status', 'createdAt'])
           && incoming().uid == request.auth.uid

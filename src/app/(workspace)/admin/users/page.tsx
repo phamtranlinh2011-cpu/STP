@@ -65,6 +65,7 @@ export default function AdminUsersPage() {
   const [upgradeRequests, setUpgradeRequests] = useState<UpgradeRequestRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -73,8 +74,8 @@ export default function AdminUsersPage() {
 
   const load = useCallback(async () => {
     await Promise.resolve();
-    if (!auth?.currentUser) { setLoading(false); setError(isEnRef.current ? "Sign in again to continue." : "Vui lòng đăng nhập lại."); return; }
-    setLoading(true); setError("");
+    if (!auth?.currentUser) { setLoading(false); setLoadError(isEnRef.current ? "Sign in again to continue." : "Vui lòng đăng nhập lại."); return; }
+    setLoading(true); setLoadError(""); setError("");
     try {
       if (db) {
         try {
@@ -159,7 +160,7 @@ export default function AdminUsersPage() {
           ? data.users.map((entry: Member & { rank?: unknown }) => ({ ...entry, rank: normalizeUserRank(entry.rank) }))
           : [],
       );
-    } catch (err) { setError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load users." : "Không thể tải thành viên.")); }
+    } catch (err) { setLoadError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load users." : "Không thể tải thành viên.")); }
     finally { setLoading(false); }
   }, []);
 
@@ -341,6 +342,23 @@ export default function AdminUsersPage() {
         });
       }
       if ((!response || response.status === 503) && db && user) {
+        const [privateSnap, userSnap] = await Promise.all([
+          getDoc(doc(db, "privateUsers", member.uid)),
+          getDoc(doc(db, "users", member.uid)),
+        ]);
+        if (!privateSnap.exists() || !userSnap.exists()) {
+          throw new Error(
+            isEn
+              ? "Member records are incomplete. Ask the member to sign in again first."
+              : "Hồ sơ thành viên chưa đầy đủ. Hãy yêu cầu thành viên đăng nhập lại trước.",
+          );
+        }
+        const resolvedMemberId =
+          typeof userSnap.data()?.memberId === "string"
+            && /^\d{6}$/.test(userSnap.data()!.memberId)
+            && userSnap.data()!.memberId !== "000000"
+            ? userSnap.data()!.memberId
+            : member.memberId;
         const nextStatus = verified
           ? VERIFICATION_STATUS.STUDENT_VERIFIED
           : member.hasSelfDeclaredStudentId
@@ -357,11 +375,14 @@ export default function AdminUsersPage() {
           studentVerified: verified,
           updatedAt: serverTimestamp(),
         });
-        if (/^\d{6}$/.test(member.memberId) && member.memberId !== "000000") {
-          batch.update(doc(db, "publicProfiles", member.memberId), {
-            studentVerified: verified,
-            updatedAt: serverTimestamp(),
-          });
+        if (/^\d{6}$/.test(resolvedMemberId) && resolvedMemberId !== "000000") {
+          const publicSnap = await getDoc(doc(db, "publicProfiles", resolvedMemberId));
+          if (publicSnap.exists() && publicSnap.data()?.uid === member.uid) {
+            batch.update(doc(db, "publicProfiles", resolvedMemberId), {
+              studentVerified: verified,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
         await batch.commit();
         setRows((current) => current.map((row) => row.uid === member.uid ? { ...row, studentVerified: verified, verificationStatus: nextStatus } : row));
@@ -400,6 +421,10 @@ export default function AdminUsersPage() {
       if ((!response || response.status === 503) && db && user) {
         const batch = writeBatch(db);
         if (requestAction === "reject") {
+          const reqSnap = await getDoc(doc(db, "upgradeRequests", targetUid));
+          if (!reqSnap.exists()) {
+            throw new Error(isEn ? "Upgrade request no longer exists." : "Yêu cầu nâng cấp không còn tồn tại.");
+          }
           batch.update(doc(db, "upgradeRequests", targetUid), {
             status: "rejected",
             reviewedAt: serverTimestamp(),
@@ -409,23 +434,43 @@ export default function AdminUsersPage() {
           setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "rejected" } : req)));
           return;
         }
+        const userSnap = await getDoc(doc(db, "users", targetUid));
+        if (!userSnap.exists()) {
+          throw new Error(
+            isEn
+              ? "Member profile document is missing. Ask the member to sign in again first."
+              : "Không tìm thấy hồ sơ thành viên. Hãy yêu cầu thành viên đăng nhập lại trước.",
+          );
+        }
+        const effectiveMemberId =
+          typeof userSnap.data()?.memberId === "string"
+            && /^\d{6}$/.test(userSnap.data()!.memberId)
+            && userSnap.data()!.memberId !== "000000"
+            ? userSnap.data()!.memberId
+            : memberId;
         batch.update(doc(db, "users", targetUid), {
           rank: nextRank,
           updatedAt: serverTimestamp(),
         });
-        if (/^\d{6}$/.test(memberId) && memberId !== "000000") {
-          batch.update(doc(db, "publicProfiles", memberId), {
-            rank: nextRank,
-            updatedAt: serverTimestamp(),
-          });
+        if (/^\d{6}$/.test(effectiveMemberId) && effectiveMemberId !== "000000") {
+          const publicSnap = await getDoc(doc(db, "publicProfiles", effectiveMemberId));
+          if (publicSnap.exists() && publicSnap.data()?.uid === targetUid) {
+            batch.update(doc(db, "publicProfiles", effectiveMemberId), {
+              rank: nextRank,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
         const hasReq = upgradeRequests.some((req) => req.uid === targetUid);
         if (nextRank === USER_RANK.PREMIUM && (requestAction === "approve" || hasReq)) {
-          batch.update(doc(db, "upgradeRequests", targetUid), {
-            status: "approved",
-            reviewedAt: serverTimestamp(),
-            reviewerUid: user.uid,
-          });
+          const reqSnap = await getDoc(doc(db, "upgradeRequests", targetUid));
+          if (reqSnap.exists()) {
+            batch.update(doc(db, "upgradeRequests", targetUid), {
+              status: "approved",
+              reviewedAt: serverTimestamp(),
+              reviewerUid: user.uid,
+            });
+          }
         }
         await batch.commit();
         setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: nextRank } : row)));
@@ -517,7 +562,8 @@ export default function AdminUsersPage() {
           : `Đang hiển thị ${filteredRows.length} / ${rows.length} thành viên`}
       </p>
     )}
-    {error && !loading && rows.length > 0 && <div className="alert" role="status">{error}</div>}
+    {error && !loading && <div className="alert" role="status">{error}</div>}
+    {loadError && !loading && rows.length > 0 && <div className="alert" role="status">{loadError}</div>}
     {!loading && upgradeRequests.some((req) => req.status === "pending") && (
       <section className="card card-pad" style={{ marginBottom: 18 }}>
         <div className="panel-head" style={{ marginBottom: 12 }}>
@@ -571,8 +617,8 @@ export default function AdminUsersPage() {
     )}
     {loading ? (
       <LoadingSkeleton rows={5} label={isEn ? "Loading members" : "Đang tải thành viên"}/>
-    ) : error ? (
-      <ErrorState title={isEn ? "Members could not be loaded" : "Không thể tải thành viên"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/>
+    ) : loadError && rows.length === 0 ? (
+      <ErrorState title={isEn ? "Members could not be loaded" : "Không thể tải thành viên"} description={loadError} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/>
     ) : rows.length === 0 ? (
       <section className="card"><EmptyState icon={Users} title={isEn ? "No members found" : "Không có thành viên"} description={isEn ? "Verified member profiles will appear here." : "Thành viên đã đăng ký sẽ xuất hiện tại đây."}/></section>
     ) : filteredRows.length === 0 ? (
