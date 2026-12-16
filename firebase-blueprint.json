@@ -1,0 +1,659 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private-to-owner member profile and user preferences for STP.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
+        "studentIdMasked": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
+        "rank": { "type": "string", "enum": ["free", "premium"] },
+        "status": { "type": "string", "enum": ["pending_email", "active", "suspended"] },
+        "studentVerified": { "type": "boolean" },
+        "bio": { "type": "string", "maxLength": 500 },
+        "avatarUrl": { "type": "string", "maxLength": 2048 },
+        "coverUrl": { "type": "string", "maxLength": 2048 },
+        "receivedLikesCount": { "type": "integer" },
+        "profileVisibility": { "type": "string", "enum": ["members", "private"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "emailVerifiedAt": { "type": "string", "format": "date-time" },
+        "preferences": {
+          "type": "object",
+          "description": "Theme, language, notification, and display preferences."
+        }
+      },
+      "required": ["fullName", "username", "role", "status", "bio", "createdAt", "preferences"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Publicly viewable member profile keyed by 6-digit member ID (000001-999999).",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
+        "bio": { "type": "string", "maxLength": 500 },
+        "avatarUrl": { "type": "string", "maxLength": 2048 },
+        "coverUrl": { "type": "string", "maxLength": 2048 },
+        "profileVisibility": { "type": "string", "enum": ["members", "private"] },
+        "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
+        "rank": { "type": "string", "enum": ["free", "premium"] },
+        "emailVerified": { "type": "boolean" },
+        "studentVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "uid", "fullName", "username", "bio", "role", "emailVerified", "createdAt"]
+    },
+    "MemberCounter": {
+      "title": "MemberCounter",
+      "description": "Atomic sequential counter for 6-digit member IDs.",
+      "type": "object",
+      "properties": {
+        "current": { "type": "integer" },
+        "lastMemberId": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["current", "lastMemberId", "updatedAt"]
+    },
+    "PrivateUser": {
+      "title": "PrivateUser",
+      "description": "Sensitive account verification metadata restricted to owner or admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "studentId": { "type": "string", "minLength": 5, "maxLength": 20 },
+        "accountType": { "type": "string", "maxLength": 32 },
+        "verificationStatus": { "type": "string", "enum": ["pending", "pending_email", "email_verified", "pending_review", "student_verified"] },
+        "termsVersion": { "type": "string", "maxLength": 32 },
+        "termsAcceptedAt": { "type": "string", "format": "date-time" },
+        "emailVerifiedAt": { "type": "string", "format": "date-time" },
+        "studentVerifiedAt": { "type": "string", "format": "date-time" },
+        "studentVerifiedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["email", "verificationStatus"]
+    },
+    "PendingRegistration": {
+      "title": "PendingRegistration",
+      "description": "Temporary owner-only registration metadata stored until email verification completes.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]{3,20}$" },
+        "studentId": { "type": "string", "minLength": 5, "maxLength": 20 },
+        "studentIdMasked": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "username", "studentId", "createdAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-managed administrator role markers.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["admin", "super_admin"] },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "grantedAt"]
+    },
+    "IdentifierClaim": {
+      "title": "IdentifierClaim",
+      "description": "Server-managed HMAC-hashed uniqueness claim for email, username, or student ID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "ClientIdentifierClaim": {
+      "title": "ClientIdentifierClaim",
+      "description": "Legacy deprecated client claim collection locked against all client reads and writes (server uses HMAC claims only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "ForumPost": {
+      "title": "ForumPost",
+      "description": "Community discussion post created by a verified member.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 6, "maxLength": 120 },
+        "content": { "type": "string", "minLength": 15, "maxLength": 6000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["published", "hidden", "archived"] },
+        "reactionCount": { "type": "integer" },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "imagePath": { "type": "string", "maxLength": 256 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastCommentAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "content", "category", "authorId", "authorName", "status", "reactionCount", "createdAt"]
+    },
+    "ForumComment": {
+      "title": "ForumComment",
+      "description": "Comment or threaded reply on a published forum post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128 },
+        "parentCommentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "replyToAuthorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "replyToAuthorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "authorName", "content", "createdAt"]
+    },
+    "NewsItem": {
+      "title": "NewsItem",
+      "description": "Editorial news article managed by administrators.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "publishedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "summary", "category", "status", "publishedAt"]
+    },
+    "OpportunityItem": {
+      "title": "OpportunityItem",
+      "description": "Verified student opportunity listing.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "details": { "type": "string", "maxLength": 8000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "reward": { "type": "string", "maxLength": 120 },
+        "deadline": { "type": "string", "format": "date-time" },
+        "sourceUrl": { "type": "string", "maxLength": 2048 },
+        "imageUrl": { "type": "string", "maxLength": 2048 },
+        "imagePath": { "type": "string", "maxLength": 256 },
+        "verified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "summary", "category", "status", "createdAt"]
+    },
+    "ToolItem": {
+      "title": "ToolItem",
+      "description": "Verified student tool or utility listing managed by administrators.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "pricing": { "type": "string", "maxLength": 120 },
+        "sourceUrl": { "type": "string", "maxLength": 2048 },
+        "hasProtectedUrl": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "summary", "category", "status", "createdAt"]
+    },
+    "ToolSecret": {
+      "title": "ToolSecret",
+      "description": "Server-only external destination URLs for Premium tools, unreadable from client SDKs.",
+      "type": "object",
+      "properties": {
+        "sourceUrl": { "type": "string", "maxLength": 2048 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sourceUrl", "updatedAt"]
+    },
+    "MaterialItem": {
+      "title": "MaterialItem",
+      "description": "Student study material submission that requires administrator approval before public listing.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "format": { "type": "string", "maxLength": 60 },
+        "sourceUrl": { "type": "string", "maxLength": 2048 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "published", "rejected", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "summary", "category", "authorId", "authorName", "status", "createdAt"]
+    },
+    "DrlConnection": {
+      "title": "DrlConnection",
+      "description": "Student DRL connector state per user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["disconnected", "connected", "error"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "status", "updatedAt"]
+    },
+    "DrlRecord": {
+      "title": "DrlRecord",
+      "description": "Semester training points record for a student.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "semester": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "score": { "type": "number" },
+        "studyScore": { "type": "number" },
+        "disciplineScore": { "type": "number" },
+        "activityScore": { "type": "number" },
+        "citizenScore": { "type": "number" },
+        "leadershipScore": { "type": "number" },
+        "bonusScore": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "semester", "score", "syncedAt"]
+    },
+    "DrlScan": {
+      "title": "DrlScan",
+      "description": "Audit record of a DRL sync scan.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "completed", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "status", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "User notification document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "isRead": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["like", "comment", "follow", "announcement", "system", "drl"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 60 },
+        "targetType": { "type": "string", "enum": ["profile", "forumPost", "forumComment", "news", "opportunity", "tool", "material"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "href": { "type": "string", "maxLength": 300, "pattern": "^/[A-Za-z0-9_./?=&%#-]*$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "body", "isRead", "createdAt"]
+    },
+    "ReportItem": {
+      "title": "ReportItem",
+      "description": "Moderation report submitted by a verified member.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["forumPost", "forumComment", "news", "opportunity", "tool", "material", "profile"] },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "reviewing", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetId", "targetType", "reason", "status", "createdAt"]
+    },
+    "ForumReaction": {
+      "title": "ForumReaction",
+      "description": "Per-user like reaction on a published forum post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "uid", "createdAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Saved content bookmark owned by a verified member.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "itemType": { "type": "string", "enum": ["news", "opportunity", "tool", "material", "forumPost"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "path": { "type": "string", "enum": ["/news", "/opportunities", "/tools", "/materials", "/forum"] },
+        "category": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "itemId", "itemType", "title", "path", "createdAt"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Member-to-member block relationship.",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string", "maxLength": 128 },
+        "blockedUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockedUid", "createdAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Member-to-member follow relationship.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string", "maxLength": 128 },
+        "followingUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerUid", "followingUid", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit log entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["admin", "super_admin"] },
+        "action": { "type": "string", "maxLength": 64 },
+        "entityType": { "type": "string", "maxLength": 40 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorRole", "action", "entityType", "entityId", "summary", "createdAt"]
+    },
+    "AuthLoginAttempt": {
+      "title": "AuthLoginAttempt",
+      "description": "Server-only rate limiting state for username sign-in.",
+      "type": "object",
+      "properties": {
+        "windowStartedAt": { "type": "number" },
+        "attempts": { "type": "integer" },
+        "blockedUntil": { "type": "number" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["windowStartedAt", "attempts", "blockedUntil", "expiresAt"]
+    },
+    "AuthRegistrationAttempt": {
+      "title": "AuthRegistrationAttempt",
+      "description": "Server-only rate limiting state for registration attempts.",
+      "type": "object",
+      "properties": {
+        "windowStartedAt": { "type": "number" },
+        "count": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["windowStartedAt", "count", "expiresAt"]
+    },
+    "AccountDeletionRequest": {
+      "title": "AccountDeletionRequest",
+      "description": "Member request to delete their STP account pending administrator review.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "status": { "type": "string", "enum": ["pending", "reviewing", "approved", "processing", "failed", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "email", "status", "createdAt"]
+    },
+    "RateLimitState": {
+      "title": "RateLimitState",
+      "description": "Server-only sliding window and progressive cooldown state shared across serverless instances.",
+      "type": "object",
+      "properties": {
+        "bucket": { "type": "string", "maxLength": 64 },
+        "windowStartedAt": { "type": "number" },
+        "count": { "type": "integer" },
+        "excessHits": { "type": "integer" },
+        "blockedUntil": { "type": "number" },
+        "lastSeenAt": { "type": "number" },
+        "ttlMs": { "type": "number" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bucket", "windowStartedAt", "count", "excessHits", "blockedUntil", "lastSeenAt", "ttlMs"]
+    },
+    "UsageCounter": {
+      "title": "UsageCounter",
+      "description": "Server-only daily or per-minute usage counters for AI chat, media uploads, media signing, and search.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 16 },
+        "windowStartedAt": { "type": "number" },
+        "count": { "type": "integer" },
+        "bytes": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "count"]
+    },
+    "DonationTransparency": {
+      "title": "DonationTransparency",
+      "description": "Publicly auditable server hosting cost goal, monthly auto-reset counter, and cumulative received/spent donation totals managed by STP admins.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["published"] },
+        "purpose": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "monthlyTargetVnd": { "type": "integer" },
+        "activeMonthKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "monthlyReceivedVnd": { "type": "integer" },
+        "totalReceivedVnd": { "type": "integer" },
+        "totalUsedVnd": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status", "purpose", "monthlyTargetVnd", "activeMonthKey", "monthlyReceivedVnd", "totalReceivedVnd", "totalUsedVnd", "updatedAt"]
+    },
+    "DonationLedgerEntry": {
+      "title": "DonationLedgerEntry",
+      "description": "Immutable append-only public ledger entry for manual +/- donation receipts and server operating expenses.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["published"] },
+        "operation": { "type": "string", "enum": ["add_received", "add_spent", "subtract_received", "subtract_used"] },
+        "amountVnd": { "type": "integer" },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "note": { "type": "string", "maxLength": 200 },
+        "applyToMonth": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status", "operation", "amountVnd", "monthKey", "note", "createdAt"]
+    },
+    "UpgradeRequest": {
+      "title": "UpgradeRequest",
+      "description": "Member request to upgrade from Free to STP Premium (20,000 VND/month).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "memberId": { "type": "string", "maxLength": 6 },
+        "plan": { "type": "string", "enum": ["premium"] },
+        "amountVnd": { "type": "integer" },
+        "transferNote": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "fullName", "memberId", "plan", "amountVnd", "transferNote", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Member profiles and persisted preferences."
+    },
+    "/publicProfiles/{memberId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public member profiles indexed by 6-digit member ID (000001-999999)."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/MemberCounter" },
+      "description": "Sequential counter for assigning 6-digit member IDs via Admin SDK or strictly validated atomic sequential onboarding transactions (protected against arbitrary or exhaustion writes)."
+    },
+    "/privateUsers/{uid}": {
+      "schema": { "$ref": "#/entities/PrivateUser" },
+      "description": "Private PII and verification records."
+    },
+    "/pendingRegistrations/{uid}": {
+      "schema": { "$ref": "#/entities/PendingRegistration" },
+      "description": "Temporary owner-only registration metadata prior to email verification."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Trusted administrator membership registry."
+    },
+    "/emailClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/IdentifierClaim" },
+      "description": "Hashed Gmail uniqueness claims."
+    },
+    "/usernameClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/IdentifierClaim" },
+      "description": "Hashed username uniqueness claims."
+    },
+    "/studentIdClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/IdentifierClaim" },
+      "description": "Hashed student ID uniqueness claims."
+    },
+    "/clientUsernameClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/ClientIdentifierClaim" },
+      "description": "Deprecated client username claims, locked from client read/write (server HMAC claims used instead)."
+    },
+    "/clientStudentIdClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/ClientIdentifierClaim" },
+      "description": "Deprecated client student ID claims, locked from client read/write (server HMAC claims used instead)."
+    },
+    "/forumPosts/{postId}": {
+      "schema": { "$ref": "#/entities/ForumPost" },
+      "description": "Community forum posts."
+    },
+    "/forumComments/{commentId}": {
+      "schema": { "$ref": "#/entities/ForumComment" },
+      "description": "Comments linked to published forum posts (created server-side via /api/forum/comment)."
+    },
+    "/forumReactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/ForumReaction" },
+      "description": "Member likes on published forum posts (server-mediated via /api/forum/reaction)."
+    },
+    "/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "Saved bookmarks per member (creation server-mediated via /api/bookmarks to enforce rank quotas)."
+    },
+    "/userBlocks/{blockId}": {
+      "schema": { "$ref": "#/entities/UserBlock" },
+      "description": "Member block records (server-mediated via /api/social/block)."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Member follow relationships (server-mediated via /api/social/follow)."
+    },
+    "/news/{newsId}": {
+      "schema": { "$ref": "#/entities/NewsItem" },
+      "description": "Published STP news articles."
+    },
+    "/opportunities/{opportunityId}": {
+      "schema": { "$ref": "#/entities/OpportunityItem" },
+      "description": "Published student opportunities."
+    },
+    "/tools/{toolId}": {
+      "schema": { "$ref": "#/entities/ToolItem" },
+      "description": "Published student tools and utilities."
+    },
+    "/toolSecrets/{toolId}": {
+      "schema": { "$ref": "#/entities/ToolSecret" },
+      "description": "Server-only Premium tool URLs unlocked exclusively via /api/tools/[id]/access."
+    },
+    "/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/MaterialItem" },
+      "description": "Community study materials pending admin approval or published."
+    },
+    "/drlConnections/{uid}": {
+      "schema": { "$ref": "#/entities/DrlConnection" },
+      "description": "Per-user DRL connector configuration."
+    },
+    "/drlRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/DrlRecord" },
+      "description": "User training point records."
+    },
+    "/drlScans/{scanId}": {
+      "schema": { "$ref": "#/entities/DrlScan" },
+      "description": "User DRL sync history."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Server- or administrator-created user notifications."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReportItem" },
+      "description": "User moderation reports."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Administrative audit log records."
+    },
+    "/authLoginAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/AuthLoginAttempt" },
+      "description": "Server-only rate limiting records for username login."
+    },
+    "/authRegistrationAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/AuthRegistrationAttempt" },
+      "description": "Server-only rate limiting records for registration."
+    },
+    "/accountDeletionRequests/{uid}": {
+      "schema": { "$ref": "#/entities/AccountDeletionRequest" },
+      "description": "Account deletion requests submitted by members."
+    },
+    "/rateLimits/{limitId}": {
+      "schema": { "$ref": "#/entities/RateLimitState" },
+      "description": "Server-only transactional rate-limit documents shared across instances."
+    },
+    "/mediaUploadUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageCounter" },
+      "description": "Server-only daily image upload quota counters."
+    },
+    "/mediaSignUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageCounter" },
+      "description": "Server-only per-minute signed URL request quota counters."
+    },
+    "/searchUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageCounter" },
+      "description": "Server-only per-minute global search quota counters."
+    },
+    "/aiChatUsage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageCounter" },
+      "description": "Server-only daily AI assistant quota counters."
+    },
+    "/donationTransparency/{docId}": {
+      "schema": { "$ref": "#/entities/DonationTransparency" },
+      "description": "Publicly readable donation transparency summary document ('summary') managed by STP administrators."
+    },
+    "/donationLedger/{entryId}": {
+      "schema": { "$ref": "#/entities/DonationLedgerEntry" },
+      "description": "Publicly readable immutable donation and server-expense ledger entries recorded by STP administrators."
+    },
+    "/upgradeRequests/{uid}": {
+      "schema": { "$ref": "#/entities/UpgradeRequest" },
+      "description": "Member requests to upgrade to STP Premium awaiting administrator verification."
+    }
+  }
+}

@@ -1,0 +1,497 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { collection, doc, getDoc, getDocs, limit, orderBy, query, startAfter, where, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
+import { ArrowUpRight, BriefcaseBusiness, CalendarClock, Check, Clipboard, Eye, Search, X } from "lucide-react";
+import { PageHeading } from "@/components/ui/page-heading";
+import { BookmarkButton } from "@/components/layout/bookmark-button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { ErrorState } from "@/components/ui/error-state";
+import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
+import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
+import { SafeRichText } from "@/components/ui/safe-rich-text";
+import { db } from "@/lib/firebase/client";
+import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
+import { formatDate, safeExternalUrl } from "@/lib/utils";
+import { useApp } from "@/components/providers/app-provider";
+import { normalizeSearchText } from "@/lib/search-index.mjs";
+import { stripInlineFormatTags } from "@/lib/rich-text.mjs";
+import { sortContentItems, toTimestampMs } from "@/lib/sort-items.mjs";
+import { getHashTargetPage, includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
+
+type Opportunity = {
+  id: string;
+  title: string;
+  summary: string;
+  details?: string;
+  category: string;
+  reward?: string;
+  deadline?: unknown;
+  sourceUrl?: string;
+  imageUrl?: string;
+  imagePath?: string;
+  verified?: boolean;
+  status?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+};
+
+const categories = [
+  { value: "all", vi: "Tất cả", en: "All" }, { value: "Freelance", vi: "Freelance", en: "Freelance" },
+  { value: "Part-time", vi: "Part-time", en: "Part-time" }, { value: "Cuộc thi", vi: "Cuộc thi", en: "Competitions" },
+  { value: "Bounty", vi: "Bounty", en: "Bounties" }, { value: "Học bổng", vi: "Học bổng", en: "Scholarships" },
+  { value: "Thực tập", vi: "Thực tập", en: "Internships" },
+];
+const OPPORTUNITIES_PAGE_SIZE = 8;
+const OPPORTUNITIES_BATCH_SIZE = 40;
+
+function isSignedGcsUrl(url: string) {
+  return url.includes("storage.googleapis.com") && /[?&](X-Goog-Signature|GoogleAccessId)=/.test(url);
+}
+
+export default function OpportunitiesPage() {
+  const { user, locale } = useApp();
+  const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
+  const [items, setItems] = useState<Opportunity[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("all");
+  const [sortBy, setSortBy] = useState<SortOption>("newest");
+  const [error, setError] = useState("");
+  const [selectedItem, setSelectedItem] = useState<Opportunity | null>(null);
+  const [detailImgFailed, setDetailImgFailed] = useState(false);
+  const [copyLinkDone, setCopyLinkDone] = useState(false);
+  const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const listTopRef = useRef<HTMLDivElement | null>(null);
+  const syncedHashRef = useRef("");
+  const handledDeepLinkRef = useRef("");
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const openerElRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
+
+  const signOpportunityMedia = useCallback(async (rows: Opportunity[]) => {
+    const keepHttpsOnly = (list: Opportunity[]) =>
+      list.map((item) => {
+        if (item.imageUrl && item.imageUrl.startsWith("https://") && !isSignedGcsUrl(item.imageUrl)) return item;
+        return { ...item, imageUrl: undefined };
+      });
+    const ids = rows.filter((item) => item.imagePath || item.imageUrl).map((item) => item.id).slice(0, 30);
+    if (!user || ids.length === 0) return keepHttpsOnly(rows);
+    try {
+      if (!(await isFirebaseAdminAvailable())) return keepHttpsOnly(rows);
+      const token = await user.getIdToken();
+      const response = await fetch("/api/media/sign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ opportunityIds: ids }),
+        cache: "no-store",
+      });
+      if (!response.ok) return keepHttpsOnly(rows);
+      const payload = (await response.json()) as { signedOpportunities?: Array<{ opportunityId: string; signedUrl: string }> };
+      const signed = new Map((payload.signedOpportunities || []).map((entry) => [entry.opportunityId, entry.signedUrl]));
+      return rows.map((item) => {
+        const signedUrl = signed.get(item.id);
+        if (signedUrl) return { ...item, imageUrl: signedUrl };
+        if (item.imageUrl && item.imageUrl.startsWith("https://") && !isSignedGcsUrl(item.imageUrl)) return item;
+        return { ...item, imageUrl: undefined };
+      });
+    } catch {
+      return keepHttpsOnly(rows);
+    }
+  }, [user]);
+
+  const load = useCallback(async () => {
+    await Promise.resolve();
+    const en = isEnRef.current;
+    if (!db) { setLoading(false); setError(en ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
+    setLoading(true); setError("");
+    lastDocRef.current = null;
+    setHasMore(false);
+    try {
+      let rows: Opportunity[];
+      try {
+        const snapshot = await getDocs(query(collection(db, "opportunities"), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(OPPORTUNITIES_BATCH_SIZE)));
+        rows = snapshot.docs.map(document => ({ id: document.id, ...document.data() } as Opportunity));
+        lastDocRef.current = snapshot.docs[snapshot.docs.length - 1] ?? null;
+        setHasMore(snapshot.docs.length === OPPORTUNITIES_BATCH_SIZE);
+      } catch (indexErr) {
+        const code = typeof indexErr === "object" && indexErr && "code" in indexErr ? String((indexErr as { code?: unknown }).code) : "";
+        if (code !== "failed-precondition" && !(indexErr instanceof Error && /index/i.test(indexErr.message))) throw indexErr;
+        const fallback = await getDocs(query(collection(db, "opportunities"), where("status", "==", "published"), limit(OPPORTUNITIES_BATCH_SIZE)));
+        rows = fallback.docs.map(document => ({ id: document.id, ...document.data() } as Opportunity)).sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
+      }
+      try { rows = await includeSearchTarget(db, "opportunities", rows); } catch { /* Keep the published list available if a selected search result cannot be loaded. */ }
+      const signedRows = await signOpportunityMedia(rows);
+      setItems(signedRows);
+      const targetPage = getHashTargetPage(signedRows, OPPORTUNITIES_PAGE_SIZE);
+      if (targetPage) setPage(targetPage);
+    } catch (cause) {
+      setError(isEnRef.current ? "Unable to load opportunities. Check your connection and retry." : "Không thể tải cơ hội. Hãy kiểm tra kết nối và thử lại.");
+      if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) logFirestoreError(cause, OperationType.LIST, "opportunities");
+    } finally { setLoading(false); }
+  }, [signOpportunityMedia]);
+
+  const loadMore = useCallback(async () => {
+    if (!db || !lastDocRef.current || loadingMore) return;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const snapshot = await getDocs(
+        query(collection(db, "opportunities"), where("status", "==", "published"), orderBy("createdAt", "desc"), startAfter(lastDocRef.current), limit(OPPORTUNITIES_BATCH_SIZE)),
+      );
+      lastDocRef.current = snapshot.docs[snapshot.docs.length - 1] ?? lastDocRef.current;
+      setHasMore(snapshot.docs.length === OPPORTUNITIES_BATCH_SIZE);
+      const rawRows = snapshot.docs.map(document => ({ id: document.id, ...document.data() } as Opportunity));
+      if (rawRows.length > 0) {
+        const signedRows = await signOpportunityMedia(rawRows);
+        setItems(current => {
+          const seen = new Set(current.map(item => item.id));
+          const appended = signedRows.filter(item => !seen.has(item.id));
+          return appended.length > 0 ? [...current, ...appended] : current;
+        });
+      }
+    } catch (cause) {
+      setError(isEnRef.current ? "Unable to load more opportunities." : "Không thể tải thêm cơ hội cũ hơn.");
+      if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) logFirestoreError(cause, OperationType.LIST, "opportunities");
+    } finally { setLoadingMore(false); }
+  }, [loadingMore, signOpportunityMedia]);
+
+  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
+
+  const syncOpportunityPostUrl = useCallback((postId: string | null) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (postId) {
+      url.searchParams.set("post", postId);
+    } else {
+      url.searchParams.delete("post");
+    }
+    const nextSearch = url.searchParams.toString();
+    const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ""}${url.hash}`;
+    window.history.replaceState(null, "", nextUrl);
+  }, []);
+
+  const openDetail = useCallback((item: Opportunity, updateUrl = true) => {
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+      openerElRef.current = document.activeElement;
+    }
+    setDetailImgFailed(false);
+    setCopyLinkDone(false);
+    setSelectedItem(item);
+    handledDeepLinkRef.current = item.id;
+    if (updateUrl) syncOpportunityPostUrl(item.id);
+  }, [syncOpportunityPostUrl]);
+
+  const closeDetail = useCallback(() => {
+    setSelectedItem(null);
+    setCopyLinkDone(false);
+    syncOpportunityPostUrl(null);
+    window.requestAnimationFrame(() => openerElRef.current?.focus());
+  }, [syncOpportunityPostUrl]);
+
+  useEffect(() => {
+    if (loading || !db || typeof window === "undefined") return;
+    const postId = new URLSearchParams(window.location.search).get("post")?.trim() || "";
+    if (!postId || !/^[A-Za-z0-9_-]{1,128}$/.test(postId) || handledDeepLinkRef.current === postId) return;
+    handledDeepLinkRef.current = postId;
+
+    const existing = items.find((entry) => entry.id === postId);
+    if (existing) {
+      Promise.resolve().then(() => {
+        setDetailImgFailed(false);
+        setSelectedItem(existing);
+      });
+      return;
+    }
+
+    const database = db;
+    void (async () => {
+      try {
+        const snap = await getDoc(doc(database, "opportunities", postId));
+        if (!snap.exists()) return;
+        const data = snap.data() as Opportunity;
+        if (data.status !== "published") return;
+        const [signedItem] = await signOpportunityMedia([{ ...data, id: snap.id }]);
+        setItems((current) => (current.some((entry) => entry.id === signedItem.id) ? current : [signedItem, ...current]));
+        setDetailImgFailed(false);
+        setSelectedItem(signedItem);
+      } catch {
+        // Ignore unavailable deep-linked post without disrupting the feed.
+      }
+    })();
+  }, [loading, items, signOpportunityMedia]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const postId = new URLSearchParams(window.location.search).get("post")?.trim() || "";
+      if (!postId) {
+        setSelectedItem(null);
+        return;
+      }
+      const found = items.find((entry) => entry.id === postId);
+      if (found) {
+        handledDeepLinkRef.current = postId;
+        setDetailImgFailed(false);
+        setSelectedItem(found);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [items]);
+
+  useEffect(() => {
+    if (!selectedItem) return;
+    const frame = window.requestAnimationFrame(() => closeBtnRef.current?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeDetail();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [selectedItem, closeDetail]);
+
+  const activeSelectedItem = useMemo(
+    () => (selectedItem ? items.find((entry) => entry.id === selectedItem.id) || selectedItem : null),
+    [items, selectedItem],
+  );
+
+  const filtered = useMemo(() => {
+    const needle = normalizeSearchText(search);
+    const matched = items.filter((item) => {
+      if (category !== "all" && item.category !== category) return false;
+      const haystack = normalizeSearchText(
+        `${item.title} ${item.summary} ${stripInlineFormatTags(item.details || "")} ${item.category} ${item.reward || ""}`,
+      );
+      return haystack.includes(needle);
+    });
+    return sortContentItems(matched, sortBy, {
+      getCreatedAt: item => item.createdAt,
+      getInteractionAt: (item, createdMs) => Math.max(toTimestampMs(item.updatedAt), createdMs),
+    });
+  }, [items, category, search, sortBy]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / OPPORTUNITIES_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pagedItems = useMemo(
+    () => filtered.slice((currentPage - 1) * OPPORTUNITIES_PAGE_SIZE, currentPage * OPPORTUNITIES_PAGE_SIZE),
+    [filtered, currentPage],
+  );
+
+  useEffect(() => {
+    if (loading || typeof window === "undefined") return;
+    const hash = window.location.hash;
+    if (!hash) {
+      syncedHashRef.current = "";
+      return;
+    }
+    if (syncedHashRef.current === hash) return;
+    const targetPage = getHashTargetPage(filtered, OPPORTUNITIES_PAGE_SIZE);
+    if (targetPage) {
+      syncedHashRef.current = hash;
+      Promise.resolve().then(() => setPage(targetPage));
+    }
+  }, [loading, filtered]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const targetPage = getHashTargetPage(filtered, OPPORTUNITIES_PAGE_SIZE);
+      if (targetPage) setPage(targetPage);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [filtered]);
+
+  useSearchTargetHighlight(pagedItems);
+
+  function handlePageChange(nextPage: number) {
+    setPage(nextPage);
+    scrollToListAnchor(listTopRef.current);
+  }
+
+  function handleSortChange(nextSort: SortOption) {
+    setSortBy(nextSort);
+    setPage(1);
+  }
+
+  async function copyOpportunityLink(id: string) {
+    try {
+      const shareUrl = `${window.location.origin}/opportunities?post=${encodeURIComponent(id)}`;
+      await navigator.clipboard.writeText(shareUrl);
+      setCopyLinkDone(true);
+      window.setTimeout(() => setCopyLinkDone(false), 1800);
+    } catch {
+      setError(isEn ? "Could not copy the opportunity link." : "Không thể sao chép liên kết cơ hội.");
+    }
+  }
+
+  const activeSafeUrl = activeSelectedItem ? safeExternalUrl(activeSelectedItem.sourceUrl) : null;
+  const activeCategoryLabel = activeSelectedItem
+    ? (isEn ? (categories.find((c) => c.value === activeSelectedItem.category)?.en || activeSelectedItem.category) : activeSelectedItem.category)
+    : "";
+
+  return <>
+    <PageHeading eyebrow="STUDENT OPPORTUNITIES" title={isEn ? "Opportunities & earning" : "Kiếm tiền & cơ hội"} description={isEn ? "Explore jobs, prize competitions, bounties, scholarships and internships." : "Khám phá việc làm, cuộc thi có thưởng, bounty, học bổng và chương trình thực tập."}/>
+    <div ref={listTopRef} className="card card-pad pagination-anchor" style={{marginBottom:18}}><div className="toolbar search-sort-row" role="search"><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={isEn ? "Search jobs, competitions, scholarships..." : "Tìm công việc, cuộc thi, học bổng..."} aria-label={isEn ? "Search opportunities" : "Tìm kiếm cơ hội"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div><div className="toolbar" style={{marginTop:13}} aria-label={isEn ? "Opportunity categories" : "Danh mục cơ hội"}>{categories.map(item => <button key={item.value} type="button" aria-pressed={category === item.value} onClick={() => { setCategory(item.value); setPage(1); }} className={`btn ${category === item.value ? "btn-primary" : "btn-outline"}`} style={{minHeight:33,padding:"0 12px"}}>{isEn ? item.en : item.vi}</button>)}</div></div>
+    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading opportunities" : "Đang tải cơ hội"}/> : error && items.length === 0 ? <ErrorState title={isEn ? "Opportunities could not be loaded" : "Không thể tải cơ hội"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={BriefcaseBusiness} title={isEn ? "No opportunities found" : "Chưa có cơ hội được đăng"} description={isEn ? "Verified opportunities published by STP editors will appear here." : "Ban quản trị STP sẽ cập nhật cơ hội đã kiểm tra nguồn và hạn đăng ký tại đây."}/></section> : <>
+      {error && <div className="alert" role="status">{error}</div>}
+      <div className="grid two-col-equal">{pagedItems.map(item => {
+        const categoryLabel = isEn ? (categories.find(c => c.value === item.category)?.en || item.category) : item.category;
+        return (
+          <article
+            className="card item-card opp-post-card"
+            key={item.id}
+            id={item.id}
+            onClick={(event) => {
+              const target = event.target as HTMLElement | null;
+              if (target?.closest("button, a, [role='dialog']")) return;
+              openDetail(item);
+            }}
+          >
+            <div className="item-meta">
+              <span className="badge badge-blue">{categoryLabel}</span>
+              {item.verified && <span className="badge badge-green">{isEn ? "Source verified" : "Đã xác minh nguồn"}</span>}
+            </div>
+            <button type="button" className="opp-card-title-btn" onClick={() => openDetail(item)}>
+              <h3>{item.title}</h3>
+            </button>
+            <p className="opp-card-summary">{item.summary}</p>
+            <div className="item-footer">
+              <span>{item.reward || (isEn ? "View details" : "Xem chi tiết")}</span>
+              <span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{isEn ? "Deadline:" : "Hạn:"} {formatDate(item.deadline)}</span>
+            </div>
+            <div className="toolbar" style={{marginTop:14}}>
+              <BookmarkButton itemId={item.id} itemType="opportunity" title={item.title} path="/opportunities" category={item.category}/>
+              <button type="button" className="btn btn-outline forum-state-btn" onClick={() => openDetail(item)}>
+                <Eye size={14} aria-hidden="true"/>
+                {isEn ? "View post" : "Xem chi tiết"}
+              </button>
+            </div>
+          </article>
+        );
+      })}</div>
+      <Pagination
+        currentPage={currentPage}
+        totalPages={totalPages}
+        totalItems={filtered.length}
+        pageSize={OPPORTUNITIES_PAGE_SIZE}
+        onPageChange={handlePageChange}
+        isEn={isEn}
+        itemLabel={isEn ? "opportunities" : "cơ hội"}
+        hasMore={hasMore}
+        loadingMore={loadingMore}
+        onLoadMore={() => void loadMore()}
+      />
+    </>}
+    <div className="notice" style={{marginTop:18}}>{isEn ? "STP only aggregates opportunities and links to official sources. Verify organizers and terms carefully. Never send money or OTP codes to untrusted recruiters." : "STP chỉ tổng hợp cơ hội và dẫn tới nguồn chính thức. Hãy kiểm tra kỹ đơn vị tổ chức, điều khoản và không chuyển tiền/OTP cho bên tuyển dụng không đáng tin cậy."}</div>
+
+    {activeSelectedItem && (
+      <div
+        className="forum-modal-backdrop"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) closeDetail();
+        }}
+      >
+        <section
+          className="forum-composer-modal opp-detail-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="opp-detail-title"
+        >
+          <div className="forum-composer-head">
+            <div>
+              <div className="opp-detail-meta" style={{marginBottom:6}}>
+                <span className="badge badge-blue">{activeCategoryLabel}</span>
+                {activeSelectedItem.verified && <span className="badge badge-green">{isEn ? "Source verified" : "Đã xác minh nguồn"}</span>}
+              </div>
+              <h2 id="opp-detail-title">{activeSelectedItem.title}</h2>
+            </div>
+            <button
+              ref={closeBtnRef}
+              type="button"
+              className="forum-modal-close"
+              onClick={closeDetail}
+              aria-label={isEn ? "Close" : "Đóng"}
+            >
+              <X size={19} aria-hidden="true"/>
+            </button>
+          </div>
+
+          <div className="opp-detail-body">
+            <div className="opp-detail-reward-box">
+              <div>
+                <span className="opp-detail-reward-label">{isEn ? "Reward / Support" : "Tiền thưởng / Mức hỗ trợ"}</span>
+                <span className="opp-detail-reward-value">{activeSelectedItem.reward || (isEn ? "Open details" : "Thỏa thuận / Chi tiết bên dưới")}</span>
+              </div>
+              <span className="opp-detail-deadline">
+                <CalendarClock size={14} aria-hidden="true"/>
+                {activeSelectedItem.deadline
+                  ? `${isEn ? "Deadline:" : "Hạn:"} ${formatDate(activeSelectedItem.deadline)}`
+                  : `${isEn ? "Posted:" : "Đăng ngày:"} ${formatDate(activeSelectedItem.createdAt)}`}
+              </span>
+            </div>
+
+            {activeSelectedItem.imageUrl && !detailImgFailed && (
+              <div className="opp-detail-image-wrap">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={activeSelectedItem.imageUrl}
+                  alt={activeSelectedItem.title}
+                  className="opp-detail-image"
+                  referrerPolicy="no-referrer"
+                  onError={() => setDetailImgFailed(true)}
+                />
+              </div>
+            )}
+
+            <SafeRichText
+              className="opp-detail-rich-text"
+              text={activeSelectedItem.details?.trim() ? activeSelectedItem.details : activeSelectedItem.summary}
+            />
+
+            <div className="opp-detail-actions">
+              <BookmarkButton
+                itemId={activeSelectedItem.id}
+                itemType="opportunity"
+                title={activeSelectedItem.title}
+                path="/opportunities"
+                category={activeSelectedItem.category}
+              />
+              <div className="opp-detail-actions-right">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => void copyOpportunityLink(activeSelectedItem.id)}
+                >
+                  {copyLinkDone ? <Check size={14} aria-hidden="true" /> : <Clipboard size={14} aria-hidden="true" />}
+                  {copyLinkDone
+                    ? (isEn ? "Copied link" : "Đã sao chép")
+                    : (isEn ? "Copy link" : "Sao chép liên kết")}
+                </button>
+                {activeSafeUrl && (
+                  <a href={activeSafeUrl} target="_blank" rel="noopener noreferrer" className="btn btn-outline">
+                    {isEn ? "Official source" : "Nguồn chính thức"}
+                    <ArrowUpRight size={14} aria-hidden="true"/>
+                  </a>
+                )}
+                <button type="button" className="btn btn-primary" onClick={closeDetail}>
+                  {isEn ? "Close" : "Đóng"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    )}
+  </>;
+}

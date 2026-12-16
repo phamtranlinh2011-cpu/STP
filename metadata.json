@@ -1,0 +1,6 @@
+{
+  "name": "STP",
+  "description": "Share Training Points — Student community platform to track training points (DRL), share moderated learning materials, discover tools and opportunities, and chat with STP AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

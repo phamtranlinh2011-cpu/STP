@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 132" role="img" aria-labelledby="title desc">
+  <title id="title">STP — Share Training Points</title>
+  <desc id="desc">STP brand with a flowing blue and red S ribbon.</desc>
+  <defs>
+    <linearGradient id="bg" x1="8" y1="4" x2="118" y2="124" gradientUnits="userSpaceOnUse"><stop stop-color="#0E397C"/><stop offset=".58" stop-color="#1557AE"/><stop offset="1" stop-color="#2676D0"/></linearGradient>
+    <linearGradient id="red" x1="27" y1="90" x2="106" y2="75" gradientUnits="userSpaceOnUse"><stop stop-color="#FF5965"/><stop offset="1" stop-color="#D91F35"/></linearGradient>
+  </defs>
+  <rect x="5" y="5" width="122" height="122" rx="34" fill="url(#bg)"/>
+  <path d="M96 35C84 23 63 20 45 27C25 35 20 51 32 62C39 69 50 72 65 77L79 82C89 86 89 95 80 101C65 111 41 106 28 94" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M28 94C44 109 68 113 86 104C99 97 106 86 102 74" fill="none" stroke="url(#red)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="153" y="79" font-family="Arial, Helvetica, sans-serif" font-size="66" font-weight="800" letter-spacing="4" fill="#123D7A">STP</text>
+  <text x="157" y="108" font-family="Arial, Helvetica, sans-serif" font-size="17" font-weight="700" letter-spacing="2.2" fill="#62738D">SHARE TRAINING POINTS</text>
+</svg>

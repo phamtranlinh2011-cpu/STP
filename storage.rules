@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // All uploaded media (avatars, profile covers, forum images, news images, and attachments)
+    // is server-mediated exclusively through /api/media/upload (with decode/re-encode + quota checks)
+    // and served via short-lived V4 signed URLs after membership verification (/api/media/sign, /api/profile/[id]).
+    // Direct client reads and writes against Firebase Storage are denied.
+    match /avatars/{uid}/{fileName} { allow read, write: if false; }
+    match /profile-covers/{uid}/{fileName} { allow read, write: if false; }
+    match /forum-images/{uid}/{fileName} { allow read, write: if false; }
+    match /opportunity-images/{uid}/{fileName} { allow read, write: if false; }
+    match /attachments/{uid}/{fileName} { allow read, write: if false; }
+    match /news-images/{fileName} { allow read, write: if false; }
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}

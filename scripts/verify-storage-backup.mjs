@@ -1,0 +1,16 @@
+import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { decryptBackup } from "./lib/backup-crypto.mjs";
+import { validateStorageBackupPayload } from "./lib/storage-backup.mjs";
+const inputPath = process.argv.find((arg, index) => index > 1 && !arg.startsWith("--"));
+if (!inputPath) throw new Error("Usage: npm run verify:storage-backup -- backups/file.stpstorage");
+const key = process.env.STP_BACKUP_ENCRYPTION_KEY;
+if (!key) throw new Error("STP_BACKUP_ENCRYPTION_KEY is required.");
+const bytes = await fs.readFile(inputPath);
+const digest = createHash("sha256").update(bytes).digest("hex");
+const checksum = (await fs.readFile(`${inputPath}.sha256`, "utf8")).trim().split(/\s+/)[0]?.toLowerCase();
+if (!/^[a-f0-9]{64}$/.test(checksum || "") || checksum !== digest) throw new Error("Storage backup SHA-256 checksum mismatch.");
+const backup = decryptBackup(JSON.parse(bytes.toString("utf8")), key);
+const summary = validateStorageBackupPayload(backup);
+if (summary.objects !== Number(backup.objectCount)) throw new Error("Storage backup object count mismatch.");
+console.log(`Verified encrypted Storage backup: ${backup.projectId}/${backup.bucketName}, ${summary.objects} object(s), ${summary.totalBytes} bytes, SHA-256 ${digest}`);

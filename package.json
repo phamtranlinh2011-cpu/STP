@@ -1,0 +1,57 @@
+{
+  "name": "stp-share-training-points",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3000 -H 0.0.0.0",
+    "build": "next build",
+    "start": "next start -p 3000 -H 0.0.0.0",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "emulators": "npx firebase-tools emulators:start --only auth,firestore,storage",
+    "admin:bootstrap": "node --env-file=.env.local scripts/bootstrap-admin.mjs",
+    "audit:source": "node scripts/audit-source.mjs",
+    "backup:firestore": "node --env-file=.env.local scripts/backup-firestore.mjs",
+    "restore:firestore": "node --env-file=.env.local scripts/restore-firestore.mjs",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "test:rules": "node --test --test-concurrency=1 tests/rules/*.test.mjs",
+    "reindex:search": "node --env-file=.env.local scripts/reindex-search.mjs",
+    "harden:storage:dry": "node --env-file=.env.local scripts/harden-storage-migration.mjs",
+    "harden:storage:apply": "node --env-file=.env.local scripts/harden-storage-migration.mjs --confirm",
+    "process:account-deletions": "node --env-file=.env.local scripts/process-account-deletions.mjs",
+    "verify:backup": "node --env-file=.env.local scripts/verify-backup.mjs",
+    "test": "node --test tests/unit/*.test.mjs",
+    "backup:key": "node scripts/generate-backup-key.mjs",
+    "backup:storage": "node --env-file=.env.local scripts/backup-storage.mjs",
+    "restore:storage": "node --env-file=.env.local scripts/restore-storage.mjs",
+    "verify:storage-backup": "node --env-file=.env.local scripts/verify-storage-backup.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^3.8.0",
+    "firebase": "^13.4.0",
+    "firebase-admin": "^13.7.0",
+    "lucide-react": "^1.88.0",
+    "motion": "^15.0.1",
+    "next": "^16.5.1",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.3.1",
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "eslint": "^9.38.0",
+    "eslint-config-next": "^16.5.1",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "allowScripts": {
+    "@firebase/util@1.15.3": true,
+    "protobufjs@7.6.6": true
+  }
+}

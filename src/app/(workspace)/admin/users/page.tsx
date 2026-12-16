@@ -1,0 +1,955 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { collection, deleteField, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, startAfter, updateDoc, where, writeBatch, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
+import { BadgeCheck, Crown, ExternalLink, RefreshCw, Search, ShieldAlert, Users, X, XCircle } from "lucide-react";
+import { auth, db } from "@/lib/firebase/client";
+import {
+  USER_RANK,
+  VERIFICATION_STATUS,
+  formatMemberId,
+  isFallbackStudentId,
+  isOfficialStudentVerifiedStatus,
+  isPermissionDeniedError,
+  normalizeUserRank,
+  type UserRank,
+} from "@/lib/firebase/onboarding-helpers.mjs";
+import { logAdminAction } from "@/lib/audit-client";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
+import { normalizeSearchText } from "@/lib/search-index.mjs";
+import { PageHeading } from "@/components/ui/page-heading";
+import { EmptyState } from "@/components/ui/empty-state";
+import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
+import { ErrorState } from "@/components/ui/error-state";
+import { ConfirmModal } from "@/components/ui/confirm-modal";
+import { PremiumTick } from "@/components/ui/rank-badge";
+import { useApp } from "@/components/providers/app-provider";
+
+function toIso(val: unknown): string | null {
+  if (val && typeof val === "object" && "toDate" in val && typeof (val as { toDate?: unknown }).toDate === "function") {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return typeof val === "string" ? val : null;
+}
+
+type Member = {
+  uid: string;
+  email: string;
+  fullName: string;
+  username: string;
+  memberId: string;
+  role: string;
+  status: string;
+  rank: UserRank;
+  studentIdMasked: string;
+  verificationStatus: string;
+  studentVerified: boolean;
+  hasSelfDeclaredStudentId: boolean;
+  createdAt: string | null;
+};
+type UpgradeRequestRow = {
+  uid: string;
+  memberId: string;
+  fullName: string;
+  email: string;
+  transferNote: string;
+  amountVnd: number;
+  status: "pending" | "approved" | "rejected";
+  createdAt: string | null;
+};
+type StatusFilter = "all" | "active" | "suspended";
+
+export default function AdminUsersPage() {
+  const { user, authLoading, accountReady, locale, userRole } = useApp();
+  const isEn = locale === "en";
+  const isEnRef = useRef(isEn);
+  useEffect(() => { isEnRef.current = isEn; }, [isEn]);
+  const [rows, setRows] = useState<Member[]>([]);
+  const [upgradeRequests, setUpgradeRequests] = useState<UpgradeRequestRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [pendingSuspend, setPendingSuspend] = useState<Member | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const lookedUpIdsRef = useRef<Set<string>>(new Set());
+  const syncedCounterKeyRef = useRef<string | null>(null);
+  const lastClientDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const orderedClientSupportedRef = useRef(true);
+
+  const load = useCallback(async () => {
+    await Promise.resolve();
+    if (!auth?.currentUser) { setLoading(false); setLoadError(isEnRef.current ? "Sign in again to continue." : "Vui lòng đăng nhập lại."); return; }
+    setLoading(true); setLoadError(""); setError("");
+    lastClientDocRef.current = null;
+    setHasMore(false);
+    setNextCursor(null);
+    try {
+      if (db) {
+        try {
+          const reqSnap = await getDocs(query(collection(db, "upgradeRequests"), limit(100)));
+          const reqRows = reqSnap.docs
+            .map((item) => {
+              const data = item.data();
+              const rawStatus = String(data.status || "pending");
+              const status: UpgradeRequestRow["status"] =
+                rawStatus === "approved" || rawStatus === "rejected" ? rawStatus : "pending";
+              return {
+                uid: item.id,
+                memberId: String(data.memberId || ""),
+                fullName: String(data.fullName || ""),
+                email: String(data.email || ""),
+                transferNote: String(data.transferNote || ""),
+                amountVnd: Number(data.amountVnd || 20000),
+                status,
+                createdAt: toIso(data.createdAt),
+              };
+            })
+            .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+          setUpgradeRequests(reqRows);
+        } catch {
+          setUpgradeRequests([]);
+        }
+      }
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/users/list?limit=100", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      }
+      if ((!response || response.status === 503) && db) {
+        const database = db;
+        let snap;
+        try {
+          snap = await getDocs(query(collection(database, "users"), orderBy("createdAt", "desc"), limit(100)));
+          orderedClientSupportedRef.current = true;
+          lastClientDocRef.current = snap.docs[snap.docs.length - 1] ?? null;
+          setHasMore(snap.docs.length === 100);
+        } catch {
+          snap = await getDocs(query(collection(database, "users"), limit(100)));
+          orderedClientSupportedRef.current = false;
+        }
+        const members = await Promise.all(
+          snap.docs.map(async (item) => {
+            const data = item.data();
+            let email = "";
+            let verificationStatus = "pending";
+            let rawStudentId = "";
+            try {
+              const privateSnap = await getDoc(doc(database, "privateUsers", item.id));
+              if (privateSnap.exists()) {
+                email = String(privateSnap.data()?.email || "");
+                verificationStatus = String(privateSnap.data()?.verificationStatus || "pending");
+                rawStudentId = String(privateSnap.data()?.studentId || "").trim();
+              }
+            } catch { /* email optional if privateUsers doc missing */ }
+            return {
+              uid: item.id,
+              email,
+              fullName: String(data.fullName || ""),
+              username: String(data.username || ""),
+              memberId: String(data.memberId || ""),
+              role: String(data.role || "member"),
+              status: String(data.status || "active"),
+              rank: normalizeUserRank(data.rank),
+              studentIdMasked: String(data.studentIdMasked || ""),
+              verificationStatus,
+              studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
+              hasSelfDeclaredStudentId: rawStudentId.length >= 5 && !isFallbackStudentId(rawStudentId),
+              createdAt: toIso(data.createdAt),
+            } satisfies Member;
+          }),
+        );
+        lookedUpIdsRef.current.clear();
+        setRows(members);
+        return;
+      }
+      if (!response) throw new Error(isEnRef.current ? "Unable to load users." : "Không thể tải thành viên.");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Request failed");
+      lookedUpIdsRef.current.clear();
+      setRows(
+        Array.isArray(data.users)
+          ? data.users.map((entry: Member & { rank?: unknown; role?: unknown }) => ({
+              ...entry,
+              role: typeof entry.role === "string" ? entry.role : "member",
+              rank: normalizeUserRank(entry.rank),
+            }))
+          : [],
+      );
+      setHasMore(Boolean(data.hasMore && data.nextCursor));
+      setNextCursor(typeof data.nextCursor === "string" ? data.nextCursor : null);
+    } catch (err) { setLoadError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load users." : "Không thể tải thành viên.")); }
+    finally { setLoading(false); }
+  }, []);
+
+  const loadMore = useCallback(async () => {
+    if (!auth?.currentUser || !hasMore || loadingMore) return;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi && nextCursor) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch(`/api/admin/users/list?limit=100&cursor=${encodeURIComponent(nextCursor)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        });
+      }
+      if ((!response || response.status === 503) && db && lastClientDocRef.current && orderedClientSupportedRef.current) {
+        const database = db;
+        const snap = await getDocs(
+          query(collection(database, "users"), orderBy("createdAt", "desc"), startAfter(lastClientDocRef.current), limit(100)),
+        );
+        lastClientDocRef.current = snap.docs[snap.docs.length - 1] ?? lastClientDocRef.current;
+        setHasMore(snap.docs.length === 100);
+        const members = await Promise.all(
+          snap.docs.map(async (item) => {
+            const data = item.data();
+            let email = "";
+            let verificationStatus = "pending";
+            let rawStudentId = "";
+            try {
+              const privateSnap = await getDoc(doc(database, "privateUsers", item.id));
+              if (privateSnap.exists()) {
+                email = String(privateSnap.data()?.email || "");
+                verificationStatus = String(privateSnap.data()?.verificationStatus || "pending");
+                rawStudentId = String(privateSnap.data()?.studentId || "").trim();
+              }
+            } catch { /* email optional */ }
+            return {
+              uid: item.id,
+              email,
+              fullName: String(data.fullName || ""),
+              username: String(data.username || ""),
+              memberId: String(data.memberId || ""),
+              role: String(data.role || "member"),
+              status: String(data.status || "active"),
+              rank: normalizeUserRank(data.rank),
+              studentIdMasked: String(data.studentIdMasked || ""),
+              verificationStatus,
+              studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
+              hasSelfDeclaredStudentId: rawStudentId.length >= 5 && !isFallbackStudentId(rawStudentId),
+              createdAt: toIso(data.createdAt),
+            } satisfies Member;
+          }),
+        );
+        setRows((current) => {
+          const seen = new Set(current.map((entry) => entry.uid));
+          return [...current, ...members.filter((entry) => !seen.has(entry.uid))];
+        });
+        return;
+      }
+      if (!response) return;
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Request failed");
+      const appended: Member[] = Array.isArray(data.users)
+        ? data.users.map((entry: Member & { rank?: unknown; role?: unknown }) => ({
+            ...entry,
+            role: typeof entry.role === "string" ? entry.role : "member",
+            rank: normalizeUserRank(entry.rank),
+          }))
+        : [];
+      setRows((current) => {
+        const seen = new Set(current.map((entry) => entry.uid));
+        return [...current, ...appended.filter((entry) => !seen.has(entry.uid))];
+      });
+      setHasMore(Boolean(data.hasMore && data.nextCursor));
+      setNextCursor(typeof data.nextCursor === "string" ? data.nextCursor : null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : (isEnRef.current ? "Unable to load more members." : "Không thể tải thêm thành viên."));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [hasMore, loadingMore, nextCursor]);
+
+  useEffect(() => {
+    if (authLoading || !accountReady) return;
+    if (userRole === "super_admin") Promise.resolve().then(() => { void load(); });
+    else Promise.resolve().then(() => setLoading(false));
+  }, [authLoading, accountReady, userRole, load]);
+
+  useEffect(() => {
+    if (userRole !== "super_admin" || !db || loading || rows.length === 0) return;
+    const activeCount = rows.filter((entry) => entry.status === "active").length;
+    let maxSeqId = 0;
+    for (const entry of rows) {
+      if (/^[0-9]{6}$/.test(entry.memberId) && entry.memberId !== "000000") {
+        const parsed = Number.parseInt(entry.memberId, 10);
+        if (Number.isInteger(parsed) && parsed >= 1 && parsed <= activeCount + 50) {
+          maxSeqId = Math.max(maxSeqId, parsed);
+        }
+      }
+    }
+    const targetCount = Math.min(999_999, Math.max(activeCount, maxSeqId));
+    if (targetCount <= 0) return;
+
+    const syncKey = `${rows.length}:${targetCount}`;
+    if (syncedCounterKeyRef.current === syncKey) return;
+    syncedCounterKeyRef.current = syncKey;
+
+    const database = db;
+    void (async () => {
+      try {
+        const counterRef = doc(database, "counters", "memberId");
+        const counterSnap = await getDoc(counterRef);
+        const currentNum =
+          counterSnap.exists() && typeof counterSnap.data()?.current === "number"
+            ? Math.floor(counterSnap.data()!.current)
+            : 0;
+        if (!counterSnap.exists() || currentNum < targetCount) {
+          await setDoc(counterRef, {
+            current: targetCount,
+            lastMemberId: formatMemberId(targetCount),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal if counter sync is skipped or fails transiently.
+      }
+    })();
+  }, [userRole, loading, rows]);
+
+  useEffect(() => {
+    if (userRole !== "super_admin" || !db || loading) return;
+    const rawDigits = searchQuery.trim().replace(/^#/, "");
+    if (!/^\d{1,6}$/.test(rawDigits)) return;
+    const paddedId = rawDigits.padStart(6, "0");
+    if (paddedId === "000000" || rows.some(row => row.memberId === paddedId) || lookedUpIdsRef.current.has(paddedId)) {
+      return;
+    }
+    lookedUpIdsRef.current.add(paddedId);
+    let active = true;
+    const database = db;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const snap = await getDocs(query(collection(database, "users"), where("memberId", "==", paddedId), limit(5)));
+          if (!active || snap.empty) return;
+          const extras = await Promise.all(
+            snap.docs.map(async (item) => {
+              const data = item.data();
+              let email = "";
+              let verificationStatus = "pending";
+              let rawStudentId = "";
+              try {
+                const privateSnap = await getDoc(doc(database, "privateUsers", item.id));
+                if (privateSnap.exists()) {
+                  email = String(privateSnap.data()?.email || "");
+                  verificationStatus = String(privateSnap.data()?.verificationStatus || "pending");
+                  rawStudentId = String(privateSnap.data()?.studentId || "").trim();
+                }
+              } catch { /* email optional */ }
+              return {
+                uid: item.id,
+                email,
+                fullName: String(data.fullName || ""),
+                username: String(data.username || ""),
+                memberId: String(data.memberId || ""),
+                role: String(data.role || "member"),
+                status: String(data.status || "active"),
+                rank: normalizeUserRank(data.rank),
+                studentIdMasked: String(data.studentIdMasked || ""),
+                verificationStatus,
+                studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
+                hasSelfDeclaredStudentId: rawStudentId.length >= 5 && !isFallbackStudentId(rawStudentId),
+                createdAt: toIso(data.createdAt),
+              } satisfies Member;
+            }),
+          );
+          if (!active) return;
+          setRows((current) => {
+            const seen = new Set(current.map(entry => entry.uid));
+            const additions = extras.filter(entry => !seen.has(entry.uid));
+            return additions.length > 0 ? [...additions, ...current] : current;
+          });
+        } catch {
+          // Non-fatal if exact ID query cannot run.
+        }
+      })();
+    }, 220);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, userRole, loading, rows]);
+
+  const filteredRows = useMemo(() => {
+    const trimmed = searchQuery.trim();
+    const lowerQuery = trimmed.toLocaleLowerCase("vi-VN");
+    const normalizedQuery = normalizeSearchText(trimmed);
+    const idDigits = trimmed.replace(/^#/, "");
+    const isNumericIdQuery = /^\d{1,6}$/.test(idDigits);
+    const paddedIdQuery = isNumericIdQuery ? idDigits.padStart(6, "0") : "";
+
+    return rows.filter((member) => {
+      if (statusFilter !== "all" && member.status !== statusFilter) return false;
+      if (!trimmed) return true;
+
+      if (isNumericIdQuery) {
+        if (member.memberId === paddedIdQuery || member.memberId.includes(idDigits)) {
+          return true;
+        }
+      }
+
+      const rawHaystack = `${member.memberId} #${member.memberId} ${member.fullName} ${member.username} ${member.email} ${member.uid}`.toLocaleLowerCase("vi-VN");
+      if (rawHaystack.includes(lowerQuery)) return true;
+
+      if (normalizedQuery) {
+        const normalizedName = normalizeSearchText(`${member.fullName} ${member.username}`);
+        if (normalizedName.includes(normalizedQuery)) return true;
+      }
+
+      return false;
+    });
+  }, [rows, searchQuery, statusFilter]);
+
+  async function setStatus(member: Member, status: "active" | "suspended") {
+    if (!auth?.currentUser) return;
+    if (member.uid === auth.currentUser.uid) {
+      setError(isEn ? "You cannot suspend your own account." : "Bạn không thể tự tạm khóa tài khoản của chính mình.");
+      return;
+    }
+    setBusy(member.uid); setError(""); setNotice("");
+    try {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/users/status", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ uid: member.uid, status }) });
+      }
+      if ((!response || response.status === 503) && db) {
+        await updateDoc(doc(db, "users", member.uid), { status, updatedAt: serverTimestamp() });
+        await logAdminAction(
+          status === "suspended" ? "account.suspend" : "account.activate",
+          "user",
+          member.uid,
+          `${status === "suspended" ? "Tạm khóa" : "Mở khóa"} tài khoản ${member.fullName || member.username || member.uid}`,
+        );
+        setRows((current) => current.map((row) => row.uid === member.uid ? { ...row, status } : row));
+        setNotice(
+          status === "suspended"
+            ? (isEn ? `Suspended ${member.fullName || member.username || member.uid}.` : `Đã tạm khóa tài khoản ${member.fullName || member.username || member.uid}.`)
+            : (isEn ? `Reactivated ${member.fullName || member.username || member.uid}.` : `Đã mở khóa tài khoản ${member.fullName || member.username || member.uid}.`),
+        );
+        return;
+      }
+      if (!response) throw new Error(isEn ? "Unable to update account." : "Không thể cập nhật tài khoản.");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Request failed");
+      setRows((current) => current.map((row) => row.uid === member.uid ? { ...row, status } : row));
+      setNotice(
+        status === "suspended"
+          ? (isEn ? `Suspended ${member.fullName || member.username || member.uid}.` : `Đã tạm khóa tài khoản ${member.fullName || member.username || member.uid}.`)
+          : (isEn ? `Reactivated ${member.fullName || member.username || member.uid}.` : `Đã mở khóa tài khoản ${member.fullName || member.username || member.uid}.`),
+      );
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        setError(
+          isEn
+            ? "Permission denied updating account status. Protected admin accounts cannot be suspended from the client, and your account must be an active Super Admin in admins/{uid}."
+            : "Không đủ quyền đổi trạng thái tài khoản. Không thể tạm khóa tài khoản quản trị viên, và tài khoản thực hiện cần có quyền Super Admin hợp lệ trong admins/{uid}.",
+        );
+      } else {
+        setError(err instanceof Error ? err.message : (isEn ? "Unable to update account." : "Không thể cập nhật tài khoản."));
+      }
+    } finally {
+      setPendingSuspend(null);
+      setBusy(null);
+    }
+  }
+
+  async function setStudentVerification(member: Member, verified: boolean) {
+    if (!auth?.currentUser) return;
+    setBusy(member.uid); setError(""); setNotice("");
+    try {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/users/verify-student", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ uid: member.uid, verified }),
+        });
+      }
+      if ((!response || response.status === 503) && db && user) {
+        const [privateSnap, userSnap] = await Promise.all([
+          getDoc(doc(db, "privateUsers", member.uid)),
+          getDoc(doc(db, "users", member.uid)),
+        ]);
+        if (!privateSnap.exists() || !userSnap.exists()) {
+          throw new Error(
+            isEn
+              ? "Member records are incomplete. Ask the member to sign in again first."
+              : "Hồ sơ thành viên chưa đầy đủ. Hãy yêu cầu thành viên đăng nhập lại trước.",
+          );
+        }
+        const resolvedMemberId =
+          typeof userSnap.data()?.memberId === "string"
+            && /^\d{6}$/.test(userSnap.data()!.memberId)
+            && userSnap.data()!.memberId !== "000000"
+            ? userSnap.data()!.memberId
+            : member.memberId;
+        const nextStatus = verified
+          ? VERIFICATION_STATUS.STUDENT_VERIFIED
+          : member.hasSelfDeclaredStudentId
+            ? VERIFICATION_STATUS.PENDING_REVIEW
+            : VERIFICATION_STATUS.EMAIL_VERIFIED;
+        const batch = writeBatch(db);
+        batch.update(doc(db, "privateUsers", member.uid), {
+          verificationStatus: nextStatus,
+          ...(verified
+            ? { studentVerifiedAt: serverTimestamp(), studentVerifiedBy: user.uid }
+            : { studentVerifiedAt: deleteField(), studentVerifiedBy: deleteField() }),
+        });
+        batch.update(doc(db, "users", member.uid), {
+          studentVerified: verified,
+          updatedAt: serverTimestamp(),
+        });
+        if (/^\d{6}$/.test(resolvedMemberId) && resolvedMemberId !== "000000") {
+          const publicSnap = await getDoc(doc(db, "publicProfiles", resolvedMemberId));
+          if (publicSnap.exists() && publicSnap.data()?.uid === member.uid) {
+            batch.update(doc(db, "publicProfiles", resolvedMemberId), {
+              studentVerified: verified,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+        await logAdminAction(
+          verified ? "account.verify_student" : "account.unverify_student",
+          "user",
+          member.uid,
+          `${verified ? "Xác minh sinh viên" : "Hủy xác minh sinh viên"} cho ${member.fullName || member.username || member.uid}`,
+        );
+        setRows((current) => current.map((row) => row.uid === member.uid ? { ...row, studentVerified: verified, verificationStatus: nextStatus } : row));
+        setNotice(verified
+          ? (isEn ? "Student verification granted." : "Đã xác minh sinh viên.")
+          : (isEn ? "Student verification revoked." : "Đã hủy xác minh sinh viên."));
+        return;
+      }
+      if (!response) throw new Error(isEn ? "Unable to update student verification." : "Không thể cập nhật xác minh sinh viên.");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Request failed");
+      setRows((current) => current.map((row) => row.uid === member.uid ? {
+        ...row,
+        studentVerified: data.studentVerified === true,
+        verificationStatus: typeof data.verificationStatus === "string" ? data.verificationStatus : row.verificationStatus,
+      } : row));
+      setNotice(verified
+        ? (isEn ? "Student verification granted." : "Đã xác minh sinh viên.")
+        : (isEn ? "Student verification revoked." : "Đã hủy xác minh sinh viên."));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : (isEn ? "Unable to update student verification." : "Không thể cập nhật xác minh sinh viên."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function setMemberRank(targetUid: string, memberId: string, nextRank: UserRank, requestAction?: "approve" | "reject") {
+    if (!auth?.currentUser) return;
+    setBusy(targetUid);
+    setError("");
+    setNotice("");
+    try {
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await auth.currentUser.getIdToken();
+        response = await fetch("/api/admin/users/rank", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ uid: targetUid, rank: nextRank, ...(requestAction ? { requestAction } : {}) }),
+        });
+      }
+      if ((!response || response.status === 503) && db && user) {
+        const batch = writeBatch(db);
+        if (requestAction === "reject") {
+          const reqSnap = await getDoc(doc(db, "upgradeRequests", targetUid));
+          if (!reqSnap.exists()) {
+            throw new Error(isEn ? "Upgrade request no longer exists." : "Yêu cầu nâng cấp không còn tồn tại.");
+          }
+          batch.update(doc(db, "upgradeRequests", targetUid), {
+            status: "rejected",
+            reviewedAt: serverTimestamp(),
+            reviewerUid: user.uid,
+          });
+          await batch.commit();
+          await logAdminAction("upgrade_request.reject", "upgradeRequest", targetUid, `Từ chối yêu cầu nâng cấp Premium của ${targetUid}`);
+          setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "rejected" } : req)));
+          setNotice(isEn ? "Rejected Premium upgrade request." : "Đã từ chối yêu cầu nâng cấp Premium.");
+          return;
+        }
+        const userSnap = await getDoc(doc(db, "users", targetUid));
+        if (!userSnap.exists()) {
+          throw new Error(
+            isEn
+              ? "Member profile document is missing. Ask the member to sign in again first."
+              : "Không tìm thấy hồ sơ thành viên. Hãy yêu cầu thành viên đăng nhập lại trước.",
+          );
+        }
+        const effectiveMemberId =
+          typeof userSnap.data()?.memberId === "string"
+            && /^\d{6}$/.test(userSnap.data()!.memberId)
+            && userSnap.data()!.memberId !== "000000"
+            ? userSnap.data()!.memberId
+            : memberId;
+        batch.update(doc(db, "users", targetUid), {
+          rank: nextRank,
+          updatedAt: serverTimestamp(),
+        });
+        if (/^\d{6}$/.test(effectiveMemberId) && effectiveMemberId !== "000000") {
+          const publicSnap = await getDoc(doc(db, "publicProfiles", effectiveMemberId));
+          if (publicSnap.exists() && publicSnap.data()?.uid === targetUid) {
+            batch.update(doc(db, "publicProfiles", effectiveMemberId), {
+              rank: nextRank,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        const hasReq = upgradeRequests.some((req) => req.uid === targetUid);
+        if (nextRank === USER_RANK.PREMIUM && (requestAction === "approve" || hasReq)) {
+          const reqSnap = await getDoc(doc(db, "upgradeRequests", targetUid));
+          if (reqSnap.exists()) {
+            batch.update(doc(db, "upgradeRequests", targetUid), {
+              status: "approved",
+              reviewedAt: serverTimestamp(),
+              reviewerUid: user.uid,
+            });
+          }
+        }
+        await batch.commit();
+        await logAdminAction(
+          requestAction === "approve" ? "upgrade_request.approve" : "account.rank_update",
+          "user",
+          targetUid,
+          `Cập nhật gói tài khoản ${targetUid} sang ${nextRank.toUpperCase()}`,
+        );
+        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: nextRank } : row)));
+        if (nextRank === USER_RANK.PREMIUM) {
+          setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "approved" } : req)));
+        }
+        setNotice(isEn ? `Updated member tier to ${nextRank.toUpperCase()}.` : `Đã cập nhật gói tài khoản sang ${nextRank.toUpperCase()}.`);
+        return;
+      }
+      if (!response) throw new Error(isEn ? "Unable to update member rank." : "Không thể cập nhật gói tài khoản.");
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "Request failed");
+      if (requestAction === "reject") {
+        setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "rejected" } : req)));
+        setNotice(isEn ? "Rejected Premium upgrade request." : "Đã từ chối yêu cầu nâng cấp Premium.");
+      } else {
+        const resolvedRank = normalizeUserRank(data.rank ?? nextRank);
+        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: resolvedRank } : row)));
+        if (data.requestStatus === "approved" || resolvedRank === USER_RANK.PREMIUM) {
+          setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "approved" } : req)));
+        }
+        setNotice(isEn ? `Updated member tier to ${resolvedRank.toUpperCase()}.` : `Đã cập nhật gói tài khoản sang ${resolvedRank.toUpperCase()}.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : (isEn ? "Unable to update member rank." : "Không thể cập nhật gói tài khoản."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function verificationLabel(member: Member) {
+    if (member.studentVerified || isOfficialStudentVerifiedStatus(member.verificationStatus)) {
+      return { text: isEn ? "Verified student" : "Đã xác minh sinh viên", tone: "badge-green" };
+    }
+    if (member.verificationStatus === VERIFICATION_STATUS.PENDING_REVIEW) {
+      return { text: isEn ? "Pending ID review" : "Chờ duyệt MSSV", tone: "badge-amber" };
+    }
+    if (member.verificationStatus === VERIFICATION_STATUS.EMAIL_VERIFIED) {
+      return { text: isEn ? "Email verified only" : "Đã xác minh email", tone: "" };
+    }
+    return { text: isEn ? "Pending" : "Chờ xác minh", tone: "badge-red" };
+  }
+
+  if (authLoading || !accountReady) return <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"}/>;
+  if (userRole !== "super_admin") return <section className="card card-pad"><EmptyState icon={ShieldAlert} title={isEn ? "Super admin only" : "Chỉ Super Admin"} description={isEn ? "Only a super administrator can manage member accounts." : "Chỉ Super Admin mới được xem và quản lý trạng thái thành viên."}/></section>;
+
+  return <>
+    <PageHeading
+      eyebrow="ADMIN ACCESS"
+      title={isEn ? "Member management" : "Quản lý thành viên"}
+      description={isEn ? "Search by member ID or name, suspend or reactivate accounts, and review official student verification." : "Tìm kiếm thành viên theo mã ID hoặc tên, quản lý trạng thái tài khoản và duyệt xác minh sinh viên."}
+      action={<button className="btn btn-outline" onClick={() => void load()}><RefreshCw size={14}/>{isEn ? "Refresh" : "Tải lại"}</button>}
+    />
+    {!loading && rows.length > 0 && (
+      <div className="toolbar search-sort-row" style={{ marginBottom: 16 }} role="search">
+        <div className="search-wrap">
+          <Search size={16} aria-hidden="true"/>
+          <input
+            className="search-input"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            placeholder={isEn ? "Search by member ID (e.g. 000001), name, username, or email..." : "Tìm theo mã ID (vd: 000001), tên, username hoặc email..."}
+            aria-label={isEn ? "Search members by ID or name" : "Tìm kiếm thành viên theo ID hoặc tên"}
+          />
+        </div>
+        <select
+          className="search-input"
+          style={{ width: "auto", minWidth: 165 }}
+          value={statusFilter}
+          onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
+          aria-label={isEn ? "Filter by account status" : "Lọc theo trạng thái tài khoản"}
+        >
+          <option value="all">{isEn ? "All statuses" : "Tất cả trạng thái"}</option>
+          <option value="active">{isEn ? "Active" : "Đang hoạt động"}</option>
+          <option value="suspended">{isEn ? "Suspended" : "Đã tạm khóa"}</option>
+        </select>
+        {(searchQuery || statusFilter !== "all") && (
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => { setSearchQuery(""); setStatusFilter("all"); }}
+          >
+            <X size={14} aria-hidden="true"/>{isEn ? "Clear" : "Xóa lọc"}
+          </button>
+        )}
+      </div>
+    )}
+    {!loading && rows.length > 0 && (
+      <p className="muted" style={{ margin: "0 0 12px", fontSize: 12 }}>
+        {isEn
+          ? `Showing ${filteredRows.length} of ${rows.length} loaded members`
+          : `Đang hiển thị ${filteredRows.length} / ${rows.length} thành viên`}
+      </p>
+    )}
+    {notice && !loading && <div className="alert success" role="status">{notice}</div>}
+    {error && !loading && <div className="alert" role="status">{error}</div>}
+    {loadError && !loading && rows.length > 0 && <div className="alert" role="status">{loadError}</div>}
+    {!loading && upgradeRequests.some((req) => req.status === "pending") && (
+      <section className="card card-pad" style={{ marginBottom: 18 }}>
+        <div className="panel-head" style={{ marginBottom: 12 }}>
+          <div>
+            <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Crown size={17} aria-hidden="true" />
+              {isEn ? "Pending Premium upgrade requests" : "Yêu cầu nâng cấp Premium chờ duyệt"}
+            </h2>
+            <p className="section-subtitle">
+              {isEn ? "Confirm MoMo transfer and approve Premium rank (20,000 VND/month)." : "Kiểm tra nội dung chuyển khoản MoMo (20.000 đ/tháng) và duyệt nâng cấp gói Premium cho thành viên."}
+            </p>
+          </div>
+        </div>
+        <div className="grid">
+          {upgradeRequests.filter((req) => req.status === "pending").map((req) => (
+            <article className="card item-card" key={`req-${req.uid}`} style={{ boxShadow: "none" }}>
+              <div className="item-meta">
+                <span className="badge badge-amber">{isEn ? "Pending transfer" : "Chờ duyệt chuyển khoản"}</span>
+                <span className="badge tool-premium-badge">{req.amountVnd.toLocaleString("vi-VN")} đ</span>
+                <span>#{req.memberId || "—"}</span>
+              </div>
+              <h3>{req.fullName || req.email || req.uid}</h3>
+              <p className="muted">
+                {req.email ? `${req.email} · ` : ""}
+                {isEn ? "Transfer note:" : "Nội dung CK:"} <strong>{req.transferNote || "—"}</strong>
+              </p>
+              <div className="toolbar" style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy === req.uid}
+                  onClick={() => void setMemberRank(req.uid, req.memberId, USER_RANK.PREMIUM, "approve")}
+                >
+                  <Crown size={14} aria-hidden="true" />
+                  {isEn ? "Approve Premium" : "Duyệt lên Premium"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={busy === req.uid}
+                  onClick={() => void setMemberRank(req.uid, req.memberId, USER_RANK.FREE, "reject")}
+                >
+                  <XCircle size={14} aria-hidden="true" />
+                  {isEn ? "Reject" : "Từ chối"}
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    )}
+    {loading ? (
+      <LoadingSkeleton rows={5} label={isEn ? "Loading members" : "Đang tải thành viên"}/>
+    ) : loadError && rows.length === 0 ? (
+      <ErrorState title={isEn ? "Members could not be loaded" : "Không thể tải thành viên"} description={loadError} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/>
+    ) : rows.length === 0 ? (
+      <section className="card"><EmptyState icon={Users} title={isEn ? "No members found" : "Không có thành viên"} description={isEn ? "Verified member profiles will appear here." : "Thành viên đã đăng ký sẽ xuất hiện tại đây."}/></section>
+    ) : filteredRows.length === 0 ? (
+      <section className="card card-pad">
+        <EmptyState
+          icon={Search}
+          title={isEn ? "No matching members" : "Không tìm thấy thành viên phù hợp"}
+          description={isEn ? "Try searching with another member ID, name, username, or email." : "Hãy thử lại với mã thành viên, họ tên, username hoặc email khác."}
+        />
+        <div className="profile-center-action">
+          <button type="button" className="btn btn-outline" onClick={() => { setSearchQuery(""); setStatusFilter("all"); }}>
+            {isEn ? "Reset search" : "Hiển thị tất cả thành viên"}
+          </button>
+        </div>
+      </section>
+    ) : (
+      <>
+        <div className="grid">
+        {filteredRows.map((member) => {
+          const verification = verificationLabel(member);
+          const isPremium = member.rank === USER_RANK.PREMIUM;
+          const isSelfRow = member.uid === user?.uid;
+          const isProtectedAdmin = member.role === "super_admin" || member.role === "admin";
+          return (
+            <article className="card item-card" key={member.uid}>
+              <div className="item-meta">
+                <span className={`badge ${member.status === "suspended" ? "badge-red" : member.status === "pending_email" ? "badge-amber" : "badge-green"}`}>
+                  {member.status === "suspended"
+                    ? (isEn ? "Suspended" : "Đã tạm khóa")
+                    : member.status === "pending_email"
+                      ? (isEn ? "Pending email" : "Chờ xác minh email")
+                      : (isEn ? "Active" : "Hoạt động")}
+                </span>
+                <span className={`badge ${isPremium ? "tool-premium-badge" : ""}`}>{isPremium ? "Premium" : "Free"}</span>
+                {isProtectedAdmin && (
+                  <span className="badge badge-blue">
+                    {member.role === "super_admin" ? "Super Admin" : "Admin"}
+                  </span>
+                )}
+                {isSelfRow && (
+                  <span className="badge">{isEn ? "You" : "Bạn"}</span>
+                )}
+                <span className={`badge ${verification.tone}`}>{verification.text}</span>
+                <span>#{member.memberId || "—"}</span>
+              </div>
+              <h3 className="inline-author-name">
+                {member.fullName || member.email}
+                {isPremium && <PremiumTick isEn={isEn} size={15} />}
+              </h3>
+              <p className="muted">
+                @{member.username || "—"} · {member.email || member.uid}
+                {member.studentIdMasked ? ` · MSSV ${member.studentIdMasked}` : ""}
+              </p>
+              <div className="toolbar" style={{ marginTop: 12 }}>
+                {member.status !== "suspended" ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busy === member.uid || isSelfRow || isProtectedAdmin}
+                    title={isSelfRow
+                      ? (isEn ? "You cannot suspend your own account." : "Không thể tự tạm khóa tài khoản của chính mình.")
+                      : isProtectedAdmin
+                        ? (isEn ? "Protected administrator account." : "Không thể tạm khóa tài khoản quản trị viên.")
+                        : undefined}
+                    onClick={() => setPendingSuspend(member)}
+                  >
+                    {isEn ? "Suspend" : "Tạm khóa"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={busy === member.uid || isSelfRow || isProtectedAdmin}
+                    onClick={() => void setStatus(member, "active")}
+                  >
+                    {isEn ? "Reactivate" : "Mở khóa"}
+                  </button>
+                )}
+                {isPremium ? (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={busy === member.uid}
+                    onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.FREE)}
+                  >
+                    <Crown size={14} aria-hidden="true" />
+                    {isEn ? "Set Free" : "Hạ về Free"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={busy === member.uid}
+                    onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.PREMIUM)}
+                  >
+                    <Crown size={14} aria-hidden="true" />
+                    {isEn ? "Grant Premium" : "Nâng Premium"}
+                  </button>
+                )}
+                {member.studentVerified ? (
+                  <button
+                    className="btn btn-outline"
+                    disabled={busy === member.uid}
+                    onClick={() => void setStudentVerification(member, false)}
+                  >
+                    <BadgeCheck size={14} aria-hidden="true"/>
+                    {isEn ? "Revoke student badge" : "Hủy xác minh SV"}
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-outline"
+                    disabled={busy === member.uid || !member.hasSelfDeclaredStudentId}
+                    title={!member.hasSelfDeclaredStudentId
+                      ? (isEn ? "Account uses a temporary fallback ID without a declared student ID." : "Tài khoản đang dùng mã tạm thời, chưa khai báo mã sinh viên.")
+                      : undefined}
+                    onClick={() => void setStudentVerification(member, true)}
+                  >
+                    <BadgeCheck size={14} aria-hidden="true"/>
+                    {isEn ? "Verify student" : "Xác minh SV"}
+                  </button>
+                )}
+                {member.memberId && (
+                  <Link className="btn btn-outline" href={`/profile/${member.memberId}`}>
+                    <ExternalLink size={14} aria-hidden="true"/>{isEn ? "Profile" : "Xem hồ sơ"}
+                  </Link>
+                )}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      {hasMore && (
+        <div className="admin-load-more-row">
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={loadingMore}
+            onClick={() => void loadMore()}
+          >
+            {loadingMore ? (isEn ? "Loading more..." : "Đang tải thêm...") : (isEn ? "Load more members" : "Tải thêm thành viên")}
+          </button>
+        </div>
+      )}
+    </>
+    )}
+    <ConfirmModal
+      open={Boolean(pendingSuspend)}
+      eyebrow="ADMIN SECURITY"
+      title={isEn ? "Suspend member account?" : "Tạm khóa tài khoản thành viên?"}
+      description={
+        pendingSuspend
+          ? (isEn
+              ? `Account ${pendingSuspend.fullName || pendingSuspend.username || pendingSuspend.uid} will immediately lose access to workspace features until reactivated.`
+              : `Tài khoản ${pendingSuspend.fullName || pendingSuspend.username || pendingSuspend.uid} sẽ bị chặn truy cập các tính năng trên STP cho đến khi được mở khóa lại.`)
+          : ""
+      }
+      confirmLabel={isEn ? "Confirm suspend" : "Xác nhận tạm khóa"}
+      cancelLabel={isEn ? "Cancel" : "Hủy"}
+      tone="danger"
+      busy={Boolean(pendingSuspend && busy === pendingSuspend.uid)}
+      onClose={() => setPendingSuspend(null)}
+      onConfirm={async () => {
+        if (pendingSuspend) {
+          await setStatus(pendingSuspend, "suspended");
+        }
+      }}
+    />
+  </>;
+}
+
