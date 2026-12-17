@@ -10,6 +10,7 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
+import { GUEST_PREVIEW_LIMIT, GuestPreviewBanner, GuestPreviewGate } from "@/components/ui/guest-preview-gate";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { formatDateTime } from "@/lib/utils";
@@ -23,8 +24,9 @@ const NEWS_PAGE_SIZE = 9;
 const NEWS_BATCH_SIZE = 30;
 
 export default function NewsPage() {
-  const { locale } = useApp();
+  const { user, authLoading, accountReady, locale } = useApp();
   const isEn = locale === "en";
+  const isGuest = !authLoading && !user;
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [items, setItems] = useState<NewsItem[]>([]);
@@ -45,6 +47,7 @@ export default function NewsPage() {
   }, []);
 
   const load = useCallback(async () => {
+    if (authLoading || !accountReady) return;
     await Promise.resolve();
     const en = isEnRef.current;
     if (!db) { setLoading(false); setError(en ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
@@ -64,7 +67,9 @@ export default function NewsPage() {
         const fallback = await getDocs(query(collection(db, "news"), where("status", "==", "published"), limit(NEWS_BATCH_SIZE)));
         rows = fallback.docs.map(document => ({ id: document.id, ...document.data() } as NewsItem)).sort((a, b) => toTimestampMs(b.publishedAt) - toTimestampMs(a.publishedAt));
       }
-      try { rows = await includeSearchTarget(db, "news", rows); } catch { /* Search result target is optional; keep the published feed usable. */ }
+      if (user) {
+        try { rows = await includeSearchTarget(db, "news", rows); } catch { /* Search result target is optional; keep the published feed usable. */ }
+      }
       setItems(rows);
       const targetPage = getHashTargetPage(rows, NEWS_PAGE_SIZE);
       if (targetPage) setPage(targetPage);
@@ -72,7 +77,7 @@ export default function NewsPage() {
       setError(isEnRef.current ? "Unable to load news. Check your connection and retry." : "Không thể tải tin tức. Hãy kiểm tra kết nối và thử lại.");
       if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) logFirestoreError(cause, OperationType.LIST, "news");
     } finally { setLoading(false); }
-  }, []);
+  }, [accountReady, authLoading, user]);
 
   const loadMore = useCallback(async () => {
     if (!db || !lastDocRef.current || loadingMore) return;
@@ -98,7 +103,10 @@ export default function NewsPage() {
     } finally { setLoadingMore(false); }
   }, [loadingMore]);
 
-  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
+  useEffect(() => {
+    if (authLoading || !accountReady) return;
+    Promise.resolve().then(() => { void load(); });
+  }, [accountReady, authLoading, load]);
 
   const filtered = useMemo(() => {
     const needle = normalizeSearchText(search);
@@ -152,24 +160,52 @@ export default function NewsPage() {
     setPage(1);
   }
 
+  const visibleItems = isGuest ? items.slice(0, GUEST_PREVIEW_LIMIT) : pagedItems;
+  const hiddenNews = isGuest ? items.slice(GUEST_PREVIEW_LIMIT) : [];
+  const blurredNewsTeasers = hiddenNews.slice(0, 3);
+
   return <>
     <PageHeading eyebrow="STP EDITORIAL" title={isEn ? "News" : "Tin tức"} description={isEn ? "Updates, events, scholarships and useful information for students." : "Cập nhật thông báo, sự kiện, học bổng và thông tin hữu ích cho sinh viên."}/>
-    <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 18 }} role="search"><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={isEn ? "Search news..." : "Tìm kiếm tin tức..."} aria-label={isEn ? "Search news" : "Tìm kiếm tin tức"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
-    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading news" : "Đang tải tin tức"}/> : error && items.length === 0 ? <ErrorState title={isEn ? "News could not be loaded" : "Không thể tải tin tức"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={Newspaper} title={isEn ? "No news found" : "Chưa có tin tức"} description={isEn ? "Published news will appear here." : "Tin tức sẽ xuất hiện tại đây khi ban biên tập STP xuất bản nội dung."}/></section> : <>
+    {isGuest ? (
+      <GuestPreviewBanner isEn={isEn} section="news" />
+    ) : (
+      <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 18 }} role="search"><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={isEn ? "Search news..." : "Tìm kiếm tin tức..."} aria-label={isEn ? "Search news" : "Tìm kiếm tin tức"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
+    )}
+    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading news" : "Đang tải tin tức"}/> : error && items.length === 0 ? <ErrorState title={isEn ? "News could not be loaded" : "Không thể tải tin tức"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : (isGuest ? items.length === 0 : filtered.length === 0) ? <section className="card"><EmptyState icon={Newspaper} title={isEn ? "No news found" : "Chưa có tin tức"} description={isEn ? "Published news will appear here." : "Tin tức sẽ xuất hiện tại đây khi ban biên tập STP xuất bản nội dung."}/></section> : <>
       {error && <div className="alert" role="status">{error}</div>}
-      <div className="grid three-col">{pagedItems.map(item => <article className="card item-card" key={item.id} id={item.id}><div className="item-meta"><span className="badge badge-blue">{item.category}</span></div><h3>{item.title}</h3><p>{item.summary}</p><div className="item-footer"><span><CalendarDays size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatDateTime(item.publishedAt, isEn ? "en-US" : "vi-VN")}</span><BookmarkButton itemId={item.id} itemType="news" title={item.title} path="/news" category={item.category}/></div></article>)}</div>
-      <Pagination
-        currentPage={currentPage}
-        totalPages={totalPages}
-        totalItems={filtered.length}
-        pageSize={NEWS_PAGE_SIZE}
-        onPageChange={handlePageChange}
-        isEn={isEn}
-        itemLabel={isEn ? "news items" : "tin"}
-        hasMore={hasMore}
-        loadingMore={loadingMore}
-        onLoadMore={() => void loadMore()}
-      />
+      <div className="grid three-col">{visibleItems.map(item => <article className="card item-card" key={item.id} id={item.id}><div className="item-meta"><span className="badge badge-blue">{item.category}</span></div><h3>{item.title}</h3><p>{item.summary}</p><div className="item-footer"><span><CalendarDays size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatDateTime(item.publishedAt, isEn ? "en-US" : "vi-VN")}</span><BookmarkButton itemId={item.id} itemType="news" title={item.title} path="/news" category={item.category}/></div></article>)}</div>
+      {isGuest ? (
+        <GuestPreviewGate
+          isEn={isEn}
+          section="news"
+          hiddenCount={hiddenNews.length}
+          blurredContent={blurredNewsTeasers.length > 0 ? (
+            <div className="grid three-col">
+              {blurredNewsTeasers.map((item) => (
+                <article className="card item-card" key={item.id}>
+                  <div className="item-meta"><span className="badge badge-blue">{item.category}</span></div>
+                  <h3>{item.title}</h3>
+                  <p>{item.summary}</p>
+                  <div className="item-footer"><span><CalendarDays size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatDateTime(item.publishedAt, isEn ? "en-US" : "vi-VN")}</span></div>
+                </article>
+              ))}
+            </div>
+          ) : undefined}
+        />
+      ) : (
+        <Pagination
+          currentPage={currentPage}
+          totalPages={totalPages}
+          totalItems={filtered.length}
+          pageSize={NEWS_PAGE_SIZE}
+          onPageChange={handlePageChange}
+          isEn={isEn}
+          itemLabel={isEn ? "news items" : "tin"}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadMore()}
+        />
+      )}
     </>}
   </>;
 }

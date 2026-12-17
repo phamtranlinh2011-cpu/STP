@@ -36,6 +36,7 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
+import { GUEST_PREVIEW_LIMIT, GuestActionPrompt, GuestPreviewBanner, GuestPreviewGate } from "@/components/ui/guest-preview-gate";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
@@ -84,8 +85,9 @@ const MATERIALS_BATCH_SIZE = 40;
 const MY_MATERIALS_PAGE_SIZE = 5;
 
 export default function MaterialsPage() {
-  const { user, accountReady, userRole, locale } = useApp();
+  const { user, authLoading, accountReady, userRole, locale } = useApp();
   const isEn = locale === "en";
+  const isGuest = !authLoading && !user;
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [items, setItems] = useState<MaterialItem[]>([]);
@@ -102,6 +104,7 @@ export default function MaterialsPage() {
   const [loadError, setLoadError] = useState("");
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
+  const [guestPromptOpen, setGuestPromptOpen] = useState(false);
 
   const [openForm, setOpenForm] = useState(false);
   const [title, setTitle] = useState("");
@@ -124,6 +127,7 @@ export default function MaterialsPage() {
   }, []);
 
   const loadPublished = useCallback(async () => {
+    if (authLoading || !accountReady) return;
     await Promise.resolve();
     if (!db) {
       setLoading(false);
@@ -156,10 +160,12 @@ export default function MaterialsPage() {
           throw indexErr;
         }
       }
-      try {
-        rows = await includeSearchTarget(db, "materials", rows);
-      } catch {
-        /* Search result target is optional; keep the feed usable. */
+      if (user) {
+        try {
+          rows = await includeSearchTarget(db, "materials", rows);
+        } catch {
+          /* Search result target is optional; keep the feed usable. */
+        }
       }
       setItems(rows);
       const targetPage = getHashTargetPage(rows, MATERIALS_PAGE_SIZE);
@@ -172,7 +178,7 @@ export default function MaterialsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [accountReady, authLoading, user]);
 
   const loadMorePublished = useCallback(async () => {
     if (!db || !lastDocRef.current || loadingMore) return;
@@ -209,12 +215,13 @@ export default function MaterialsPage() {
   }, [loadingMore]);
 
   useEffect(() => {
+    if (authLoading || !accountReady) return;
     let active = true;
     Promise.resolve().then(() => {
       if (active) void loadPublished();
     });
     return () => { active = false; };
-  }, [loadPublished]);
+  }, [accountReady, authLoading, loadPublished]);
 
   useEffect(() => {
     let active = true;
@@ -419,6 +426,10 @@ export default function MaterialsPage() {
     scrollToListAnchor(myListTopRef.current);
   }
 
+  const visibleItems = isGuest ? items.slice(0, GUEST_PREVIEW_LIMIT) : pagedItems;
+  const hiddenMaterials = isGuest ? items.slice(GUEST_PREVIEW_LIMIT) : [];
+  const blurredMaterialTeasers = hiddenMaterials.slice(0, 4);
+
   return (
     <>
       <PageHeading
@@ -432,13 +443,34 @@ export default function MaterialsPage() {
                 {isEn ? "Review materials" : "Duyệt tài liệu"}
               </Link>
             )}
-            <button type="button" className="btn btn-primary" aria-expanded={openForm} onClick={() => { setFormError(""); setOpenForm((v) => !v); }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              aria-expanded={isGuest ? guestPromptOpen : openForm}
+              onClick={() => {
+                if (isGuest) {
+                  setGuestPromptOpen((v) => !v);
+                  return;
+                }
+                setFormError("");
+                setOpenForm((v) => !v);
+              }}
+            >
               <Plus size={15} aria-hidden="true" />
               {isEn ? "Submit material" : "Đăng tài liệu"}
             </button>
           </div>
         }
       />
+
+      {isGuest && guestPromptOpen && (
+        <div style={{ marginBottom: 14 }}>
+          <GuestActionPrompt
+            isEn={isEn}
+            message={isEn ? "Sign in or create an account to contribute study materials." : "Đăng nhập hoặc đăng ký tài khoản để đóng góp tài liệu học tập."}
+          />
+        </div>
+      )}
 
       {openForm && (
         <section className="card card-pad" style={{ marginBottom: 18 }}>
@@ -537,28 +569,32 @@ export default function MaterialsPage() {
       {error && <div className="alert" role="status">{error}</div>}
       {notice && <div className="alert success" role="status">{notice}</div>}
 
-      <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 18 }} role="search">
-        <div className="search-wrap">
-          <Search size={16} aria-hidden="true" />
-          <input
-            className="search-input"
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-            placeholder={isEn ? "Search textbooks, outlines, slides or authors..." : "Tìm giáo trình, đề cương, slide, tác giả..."}
-            aria-label={isEn ? "Search learning materials" : "Tìm kiếm tài liệu học tập"}
-          />
+      {isGuest ? (
+        <GuestPreviewBanner isEn={isEn} section="materials" />
+      ) : (
+        <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 18 }} role="search">
+          <div className="search-wrap">
+            <Search size={16} aria-hidden="true" />
+            <input
+              className="search-input"
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+              placeholder={isEn ? "Search textbooks, outlines, slides or authors..." : "Tìm giáo trình, đề cương, slide, tác giả..."}
+              aria-label={isEn ? "Search learning materials" : "Tìm kiếm tài liệu học tập"}
+            />
+          </div>
+          <SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn} />
         </div>
-        <SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn} />
-      </div>
+      )}
 
-      {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/> : loadError && !items.length ? <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={loadError} retryLabel={isEn ? "Try again" : "Thử lại"} retry={() => void loadPublished()}/> : filtered.length === 0 ? (
+      {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading materials" : "Đang tải tài liệu"}/> : loadError && !items.length ? <ErrorState title={isEn ? "Materials could not be loaded" : "Không thể tải tài liệu"} description={loadError} retryLabel={isEn ? "Try again" : "Thử lại"} retry={() => void loadPublished()}/> : (isGuest ? items.length === 0 : filtered.length === 0) ? (
         <section className="card">
           <EmptyState icon={BookOpen} title={isEn ? "No approved materials" : "Chưa có tài liệu được duyệt"} description={isEn ? "Use Submit material to contribute a useful resource. It will appear after review." : "Hãy đóng góp tài liệu hữu ích bằng nút Đăng tài liệu. Tài liệu sẽ hiển thị tại đây sau khi quản trị viên duyệt."}/>
         </section>
       ) : (
         <>
           <div className="grid two-col-equal">
-            {pagedItems.map((item) => {
+            {visibleItems.map((item) => {
               const safeUrl = safeExternalUrl(item.sourceUrl);
               return (
                 <article className="card item-card" key={item.id} id={item.id}>
@@ -589,18 +625,49 @@ export default function MaterialsPage() {
               );
             })}
           </div>
-          <Pagination
-            currentPage={currentPage}
-            totalPages={totalPages}
-            totalItems={filtered.length}
-            pageSize={MATERIALS_PAGE_SIZE}
-            onPageChange={handlePageChange}
-            isEn={isEn}
-            itemLabel={isEn ? "materials" : "tài liệu"}
-            hasMore={hasMore}
-            loadingMore={loadingMore}
-            onLoadMore={() => void loadMorePublished()}
-          />
+          {isGuest ? (
+            <GuestPreviewGate
+              isEn={isEn}
+              section="materials"
+              hiddenCount={hiddenMaterials.length}
+              blurredContent={blurredMaterialTeasers.length > 0 ? (
+                <div className="grid two-col-equal">
+                  {blurredMaterialTeasers.map((item) => (
+                    <article className="card item-card" key={item.id}>
+                      <div className="item-meta">
+                        <span className="badge badge-blue">{localizeMaterialLabel(item.category, isEn)}</span>
+                        <span className="badge badge-green">{isEn ? "Approved" : "Đã duyệt"}</span>
+                        <span>·</span>
+                        <span>{item.authorName}</span>
+                      </div>
+                      <h3>{item.title}</h3>
+                      <p>{item.summary}</p>
+                      <div className="item-footer">
+                        <span>{localizeMaterialLabel(item.format || "Tài liệu tham khảo", isEn)}</span>
+                        <span>
+                          <CalendarClock size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
+                          {formatDateTime(item.createdAt, isEn ? "en-US" : "vi-VN")}
+                        </span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : undefined}
+            />
+          ) : (
+            <Pagination
+              currentPage={currentPage}
+              totalPages={totalPages}
+              totalItems={filtered.length}
+              pageSize={MATERIALS_PAGE_SIZE}
+              onPageChange={handlePageChange}
+              isEn={isEn}
+              itemLabel={isEn ? "materials" : "tài liệu"}
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={() => void loadMorePublished()}
+            />
+          )}
         </>
       )}
 

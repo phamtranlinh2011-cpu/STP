@@ -377,16 +377,27 @@ function AdminPageInner() {
     if (user && oppIdsToSign.length > 0) {
       try {
         if (await isFirebaseAdminAvailable()) {
-          const token = await user.getIdToken();
+          let token = await user.getIdToken();
+          let refreshedToken = false;
           const signedMap = new Map<string, string>();
           for (let offset = 0; offset < oppIdsToSign.length; offset += 30) {
             const chunk = oppIdsToSign.slice(offset, offset + 30);
-            const signRes = await fetch("/api/media/sign", {
+            let signRes = await fetch("/api/media/sign", {
               method: "POST",
               headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
               body: JSON.stringify({ opportunityIds: chunk }),
               cache: "no-store",
             });
+            if ((signRes.status === 401 || signRes.status === 403) && !refreshedToken) {
+              refreshedToken = true;
+              token = await user.getIdToken(true);
+              signRes = await fetch("/api/media/sign", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ opportunityIds: chunk }),
+                cache: "no-store",
+              });
+            }
             if (signRes.ok) {
               const signPayload = (await signRes.json()) as {
                 signedOpportunities?: Array<{ opportunityId: string; signedUrl: string }>;
@@ -2363,11 +2374,25 @@ function AdminPageInner() {
                         <div className="opp-detail-image-wrap">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
+                            key={previewOpp.imageUrl}
                             src={previewOpp.imageUrl}
                             alt={previewOpp.title}
                             className="opp-detail-image"
                             referrerPolicy="no-referrer"
-                            onError={() => setPreviewOppImgFailed(true)}
+                            onError={() => {
+                              if (previewOpp.imagePath || isSignedGcsUrl(previewOpp.imageUrl || "")) {
+                                void signOpportunityRows([{ ...previewOpp, imageUrl: undefined }]).then(([refreshed]) => {
+                                  if (refreshed?.imageUrl && refreshed.imageUrl !== previewOpp.imageUrl) {
+                                    setPreviewOpp(refreshed);
+                                    setOpportunities((prev) => prev.map((row) => (row.id === refreshed.id ? refreshed : row)));
+                                    return;
+                                  }
+                                  setPreviewOppImgFailed(true);
+                                });
+                                return;
+                              }
+                              setPreviewOppImgFailed(true);
+                            }}
                           />
                         </div>
                       )}

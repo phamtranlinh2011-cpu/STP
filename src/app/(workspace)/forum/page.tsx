@@ -19,6 +19,7 @@ import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { PremiumTick } from "@/components/ui/rank-badge";
+import { GUEST_PREVIEW_LIMIT, GuestActionPrompt, GuestPreviewBanner, GuestPreviewGate } from "@/components/ui/guest-preview-gate";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
@@ -86,8 +87,9 @@ const FORUM_PAGE_SIZE = 8;
 const FORUM_BATCH_SIZE = 40;
 
 export default function ForumPage() {
-  const { user, accountReady, userRole, userRank, locale } = useApp();
+  const { user, authLoading, accountReady, userRole, userRank, locale } = useApp();
   const isEn = locale === "en";
+  const isGuest = !authLoading && !user;
   const isAdmin = userRole === "admin" || userRole === "super_admin";
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
@@ -118,6 +120,7 @@ export default function ForumPage() {
   const [imagePreview, setImagePreview] = useState("");
   const [imageLink, setImageLink] = useState("");
   const [notice, setNotice] = useState("");
+  const [guestActionPrompt, setGuestActionPrompt] = useState("");
   const [editingPost, setEditingPost] = useState<Post | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editCategory, setEditCategory] = useState("Học tập");
@@ -203,15 +206,17 @@ export default function ForumPage() {
 
   const loadDeepLinkedPost = useCallback((postId: string, loadedPosts: Post[]) => {
     if (!db || handledPostRef.current === postId) return;
-    const rawIndex = loadedPosts.findIndex(post => post.id === postId);
+    const previewPool = isGuest ? loadedPosts.slice(0, GUEST_PREVIEW_LIMIT) : loadedPosts;
+    const rawIndex = previewPool.findIndex(post => post.id === postId);
     if (rawIndex >= 0) {
       handledPostRef.current = postId;
       Promise.resolve().then(() => {
         setExpanded(current => current[postId] ? current : ({ ...current, [postId]: true }));
-        void loadComments(postId);
+        if (!isGuest) void loadComments(postId);
       });
       return;
     }
+    if (isGuest) return;
     handledPostRef.current = postId;
     void getDoc(doc(db, "forumPosts", postId)).then(async snap => {
       if (!snap.exists() || snap.data().status !== "published") return;
@@ -223,7 +228,7 @@ export default function ForumPage() {
       setExpanded(current => ({ ...current, [postId]: true }));
       void loadComments(postId);
     }).catch(() => setError(isEnRef.current ? "Unable to open the requested post." : "Không thể mở bài viết được yêu cầu."));
-  }, [loadComments, signPostMedia]);
+  }, [isGuest, loadComments, signPostMedia]);
 
   useEffect(() => {
     return () => {
@@ -299,6 +304,7 @@ export default function ForumPage() {
   }, [reportingPost, reportBusy]);
 
   const loadPosts = useCallback(async () => {
+    if (authLoading || !accountReady) return;
     await Promise.resolve();
     if (!db) { setLoading(false); return; }
     setLoading(true);
@@ -328,7 +334,7 @@ export default function ForumPage() {
       setLoadError(isEnRef.current ? "Unable to load forum posts." : "Không thể tải bài viết từ Firestore.");
       if (err instanceof Error && /permission|insufficient/i.test(err.message)) logFirestoreError(err, OperationType.LIST, "forumPosts");
     } finally { setLoading(false); }
-  }, [signPostMedia]);
+  }, [accountReady, authLoading, signPostMedia]);
 
   const loadMorePosts = useCallback(async () => {
     if (!db || !lastDocRef.current || loadingMore) return;
@@ -367,12 +373,13 @@ export default function ForumPage() {
   }, [loadingMore, signPostMedia]);
 
   useEffect(() => {
+    if (authLoading || !accountReady) return;
     let active = true;
     Promise.resolve().then(() => {
       if (active) void loadPosts();
     });
     return () => { active = false; };
-  }, [loadPosts]);
+  }, [accountReady, authLoading, loadPosts]);
 
   useEffect(() => {
     let active = true;
@@ -527,7 +534,7 @@ export default function ForumPage() {
   async function toggleComments(postId: string) {
     const next = !expanded[postId];
     setExpanded((current) => ({ ...current, [postId]: next }));
-    if (next) await loadComments(postId);
+    if (next && user) await loadComments(postId);
   }
 
   function openReplyComposer(postId: string, targetComment: Comment) {
@@ -739,7 +746,11 @@ export default function ForumPage() {
   }
 
   async function toggleLike(postId: string) {
-    if (!user || !db) return setError(isEn ? "Sign in to react to a post." : "Đăng nhập để thích bài viết.");
+    if (!user) {
+      setGuestActionPrompt(isEn ? "Sign in or register to like posts in the Forum." : "Đăng nhập hoặc đăng ký tài khoản để thả tim bài viết.");
+      return;
+    }
+    if (!db) return setError(isEn ? "Sign in to react to a post." : "Đăng nhập để thích bài viết.");
     if (!user.emailVerified) return setError(isEn ? "Verify your email before reacting to a post." : "Vui lòng xác minh email trước khi thích bài viết.");
     if (busyId === postId) return;
     setBusyId(postId);
@@ -777,7 +788,11 @@ export default function ForumPage() {
 
   function reportPost(post: Post) {
     setNotice("");
-    if (!user || !db) {
+    if (!user) {
+      setGuestActionPrompt(isEn ? "Sign in or register to report posts." : "Đăng nhập hoặc đăng ký tài khoản để báo cáo bài viết.");
+      return;
+    }
+    if (!db) {
       setError(isEn ? "Sign in to report a post." : "Đăng nhập để báo cáo bài viết.");
       return;
     }
@@ -1044,17 +1059,36 @@ export default function ForumPage() {
     setPage(1);
   }
 
+  const visiblePosts = isGuest ? posts.slice(0, GUEST_PREVIEW_LIMIT) : pagedPosts;
+  const hiddenPosts = isGuest ? posts.slice(GUEST_PREVIEW_LIMIT) : [];
+  const blurredPostTeasers = hiddenPosts.slice(0, 3);
+
   return <>
-    <PageHeading eyebrow="COMMUNITY DISCUSSION" title="Forum" description={isEn ? "A space for STP members to discuss, ask questions and share knowledge." : "Không gian trao đổi, hỏi đáp và chia sẻ kiến thức dành cho thành viên STP."} action={<button ref={writeBtnRef} type="button" className="btn btn-primary" onClick={() => { setComposerError(""); setNotice(""); setOpen(true); }}><Plus size={15} aria-hidden="true"/>{isEn ? "Write a post" : "Viết bài"}</button>} />
+    <PageHeading eyebrow="COMMUNITY DISCUSSION" title="Forum" description={isEn ? "A space for STP members to discuss, ask questions and share knowledge." : "Không gian trao đổi, hỏi đáp và chia sẻ kiến thức dành cho thành viên STP."} action={<button ref={writeBtnRef} type="button" className="btn btn-primary" onClick={() => { if (isGuest) { setGuestActionPrompt(isEn ? "Sign in or register to publish a new post on the Forum." : "Đăng nhập hoặc đăng ký tài khoản để đăng bài viết mới trên Forum."); return; } setComposerError(""); setNotice(""); setOpen(true); }}><Plus size={15} aria-hidden="true"/>{isEn ? "Write a post" : "Viết bài"}</button>} />
+    {isGuest && guestActionPrompt && (
+      <div style={{ marginBottom: 14 }}>
+        <GuestActionPrompt isEn={isEn} message={guestActionPrompt} />
+      </div>
+    )}
     {error && <div className="alert" role="status">{error}</div>}
     {notice && <div className="alert success" role="status">{notice}</div>}
-    <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => { setQueryText(event.target.value); setPage(1); }} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
-    <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : loadError && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={loadError} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : pagedPosts.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
+    {isGuest ? (
+      <GuestPreviewBanner isEn={isEn} section="forum" />
+    ) : (
+      <div ref={listTopRef} className="toolbar search-sort-row pagination-anchor" style={{ marginBottom: 17 }} role="search"><div className="search-wrap"><Search size={16} aria-hidden="true"/><input className="search-input" value={queryText} onChange={(event) => { setQueryText(event.target.value); setPage(1); }} placeholder={isEn ? "Search posts..." : "Tìm trong bài viết..."} aria-label={isEn ? "Search forum posts" : "Tìm kiếm bài viết Forum"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div>
+    )}
+    <div className="grid forum-post-list">{loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading forum posts" : "Đang tải bài viết Forum"}/> : loadError && posts.length === 0 ? <ErrorState title={isEn ? "Forum could not be loaded" : "Không thể tải Forum"} description={loadError} retry={() => void loadPosts()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : (isGuest ? posts.length === 0 : filtered.length === 0) ? <section className="card"><EmptyState icon={MessagesSquare} title={isEn ? "No matching posts" : "Chưa có bài viết phù hợp"} description={isEn ? "Be the first to share something useful." : "Hãy là người đầu tiên chia sẻ kiến thức với cộng đồng STP."}/></section> : visiblePosts.map((post) => <article className="card item-card forum-post-card" key={post.id} id={post.id}>
       {(user?.uid === post.authorId || isAdmin) && <div className="forum-post-actions">{user?.uid === post.authorId && <button type="button" className="forum-icon-action" aria-label={isEn ? "Edit post" : "Sửa bài viết"} title={isEn ? "Edit" : "Sửa"} onClick={() => editPost(post)}><PencilLine size={16} aria-hidden="true"/></button>}<button type="button" className="forum-icon-action is-danger" aria-label={isEn ? "Delete post" : "Xóa bài viết"} title={isEn ? "Delete" : "Xóa"} onClick={() => deletePost(post)}><Trash2 size={16} aria-hidden="true"/></button></div>}
       <div className="item-meta forum-post-meta"><span className="badge badge-blue">{localizedCategory(post.category, isEn)}</span><span aria-hidden="true">·</span><span className="inline-author-name">{post.authorName}{user?.uid === post.authorId && userRank === "premium" && <PremiumTick isEn={isEn} size={14} />}</span><span aria-hidden="true">·</span><time className="forum-post-time">{formatDateTime(post.createdAt, isEn ? "en-US" : "vi-VN")}</time>{Boolean(post.updatedAt) && <span className="forum-edited" title={formatDateTime(post.updatedAt, isEn ? "en-US" : "vi-VN")}>· {isEn ? "Edited" : "Đã chỉnh sửa"}</span>}</div>
       <h3 className="forum-post-title">{post.title}</h3>
       <p className="forum-post-content">{post.content.length > 1000 ? post.content.slice(0, 1000) + "…" : post.content}</p>
-      {post.imageUrl && <a href={post.imageUrl} target="_blank" rel="noreferrer" className="forum-attachment-link"><Image className="forum-attachment-image" src={post.imageUrl} alt={isEn ? "Post attachment" : "Ảnh đính kèm bài viết"} width={1200} height={900} sizes="(max-width: 760px) 100vw, 640px" loading="lazy" decoding="async" unoptimized/></a>}
+      {post.imageUrl ? (
+        <a href={post.imageUrl} target="_blank" rel="noreferrer" className="forum-attachment-link"><Image className="forum-attachment-image" src={post.imageUrl} alt={isEn ? "Post attachment" : "Ảnh đính kèm bài viết"} width={1200} height={900} sizes="(max-width: 760px) 100vw, 640px" loading="lazy" decoding="async" unoptimized/></a>
+      ) : isGuest && post.imagePath ? (
+        <div style={{ marginTop: 12 }}>
+          <GuestActionPrompt isEn={isEn} message={isEn ? "Sign in or register to view this post's attached image." : "Đăng nhập hoặc đăng ký để xem ảnh đính kèm của bài viết này."} />
+        </div>
+      ) : null}
       <div className="forum-post-footer"><div className="forum-post-actions-row">
         <button type="button" className={`btn forum-state-btn ${liked[post.id] ? "is-active" : "btn-outline"}`} disabled={busyId === post.id} aria-pressed={Boolean(liked[post.id])} onClick={() => void toggleLike(post.id)}><ThumbsUp size={15} fill={liked[post.id] ? "currentColor" : "none"} aria-hidden="true"/><span>{liked[post.id] ? (isEn ? "Liked" : "Đã thích") : (isEn ? "Like" : "Thích")}</span><span className="forum-count">{likeCounts[post.id] ?? post.reactionCount ?? 0}</span></button>
         <button type="button" className={`btn btn-outline forum-state-btn ${expanded[post.id] ? "is-open" : ""}`} aria-expanded={Boolean(expanded[post.id])} onClick={() => void toggleComments(post.id)}><MessageCircle size={15} aria-hidden="true"/>{expanded[post.id] ? (isEn ? "Hide comments" : "Ẩn bình luận") : (isEn ? "Comments" : "Bình luận")}{comments[post.id] ? <span className="forum-count">{comments[post.id].length}</span> : null}</button>
@@ -1062,6 +1096,17 @@ export default function ForumPage() {
         {user?.uid !== post.authorId && <button type="button" className="btn btn-outline forum-state-btn" onClick={() => reportPost(post)}><Flag size={14} aria-hidden="true"/>{isEn ? "Report" : "Báo cáo"}</button>}
       </div></div>
       {expanded[post.id] && (() => {
+        if (isGuest) {
+          return (
+            <div className="comment-thread">
+              <h4>{isEn ? "Discussion" : "Thảo luận"}</h4>
+              <GuestActionPrompt
+                isEn={isEn}
+                message={isEn ? "Sign in or register to view comments and join the discussion." : "Đăng nhập hoặc đăng ký tài khoản để xem bình luận và tham gia thảo luận."}
+              />
+            </div>
+          );
+        }
         const dateLocale = isEn ? "en-US" : "vi-VN";
         const postComments = comments[post.id];
         const threads = postComments ? buildCommentThreads(postComments) : [];
@@ -1343,18 +1388,45 @@ export default function ForumPage() {
       })()}
     </article>)}</div>
     {!loading && !(loadError && posts.length === 0) && (
-      <Pagination
-        currentPage={currentPage}
-        totalPages={totalPages}
-        totalItems={filtered.length}
-        pageSize={FORUM_PAGE_SIZE}
-        onPageChange={handlePageChange}
-        isEn={isEn}
-        itemLabel={isEn ? "posts" : "bài viết"}
-        hasMore={hasMore}
-        loadingMore={loadingMore}
-        onLoadMore={() => void loadMorePosts()}
-      />
+      isGuest ? (
+        posts.length > 0 && (
+          <GuestPreviewGate
+            isEn={isEn}
+            section="forum"
+            hiddenCount={hiddenPosts.length}
+            blurredContent={blurredPostTeasers.length > 0 ? (
+              <div className="grid forum-post-list">
+                {blurredPostTeasers.map((post) => (
+                  <article className="card item-card forum-post-card" key={post.id}>
+                    <div className="item-meta forum-post-meta">
+                      <span className="badge badge-blue">{localizedCategory(post.category, isEn)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-author-name">{post.authorName}</span>
+                      <span aria-hidden="true">·</span>
+                      <time className="forum-post-time">{formatDateTime(post.createdAt, isEn ? "en-US" : "vi-VN")}</time>
+                    </div>
+                    <h3 className="forum-post-title">{post.title}</h3>
+                    <p className="forum-post-content">{post.content.length > 260 ? `${post.content.slice(0, 260)}…` : post.content}</p>
+                  </article>
+                ))}
+              </div>
+            ) : undefined}
+          />
+        )
+      ) : (
+        <Pagination
+          currentPage={currentPage}
+          totalPages={totalPages}
+          totalItems={filtered.length}
+          pageSize={FORUM_PAGE_SIZE}
+          onPageChange={handlePageChange}
+          isEn={isEn}
+          itemLabel={isEn ? "posts" : "bài viết"}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadMorePosts()}
+        />
+      )
     )}
 
     {open && <div className="forum-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !publishing) resetComposer(); }}>

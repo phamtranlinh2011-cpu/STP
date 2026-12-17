@@ -91,7 +91,7 @@ function docTimestampMs(value: unknown): number {
   return 0;
 }
 
-const GUEST_OPEN_PATHS = new Set(["/", "/about", "/terms", "/privacy"]);
+const GUEST_OPEN_PATHS = new Set(["/", "/about", "/terms", "/privacy", "/news", "/opportunities", "/tools", "/materials", "/forum"]);
 const LEGAL_OPEN_PATHS = new Set(["/terms", "/privacy"]);
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {

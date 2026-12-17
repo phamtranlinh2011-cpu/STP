@@ -11,6 +11,7 @@ import { ErrorState } from "@/components/ui/error-state";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { SortDropdown, type SortOption } from "@/components/ui/sort-dropdown";
 import { SafeRichText } from "@/components/ui/safe-rich-text";
+import { GUEST_PREVIEW_LIMIT, GuestActionPrompt, GuestPreviewBanner, GuestPreviewGate } from "@/components/ui/guest-preview-gate";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
@@ -51,9 +52,28 @@ function isSignedGcsUrl(url: string) {
   return url.includes("storage.googleapis.com") && /[?&](X-Goog-Signature|GoogleAccessId)=/.test(url);
 }
 
+function isProtectedStorageOpportunityUrl(url?: string) {
+  if (!url) return false;
+  if (isSignedGcsUrl(url)) return true;
+  try {
+    const parsed = new URL(url);
+    if (!["storage.googleapis.com", "firebasestorage.googleapis.com"].includes(parsed.hostname)) {
+      return false;
+    }
+    return decodeURIComponent(parsed.pathname).includes("/opportunity-images/");
+  } catch {
+    return false;
+  }
+}
+
+function canResignOpportunityImage(item: Pick<Opportunity, "imagePath" | "imageUrl">) {
+  return Boolean(item.imagePath || isProtectedStorageOpportunityUrl(item.imageUrl));
+}
+
 export default function OpportunitiesPage() {
-  const { user, locale } = useApp();
+  const { user, authLoading, accountReady, locale } = useApp();
   const isEn = locale === "en";
+  const isGuest = !authLoading && !user;
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
   const [items, setItems] = useState<Opportunity[]>([]);
@@ -67,6 +87,7 @@ export default function OpportunitiesPage() {
   const [error, setError] = useState("");
   const [selectedItem, setSelectedItem] = useState<Opportunity | null>(null);
   const [detailImgFailed, setDetailImgFailed] = useState(false);
+  const [refreshingDetailImgId, setRefreshingDetailImgId] = useState<string | null>(null);
   const [copyLinkDone, setCopyLinkDone] = useState(false);
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
@@ -74,41 +95,92 @@ export default function OpportunitiesPage() {
   const handledDeepLinkRef = useRef("");
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const openerElRef = useRef<HTMLElement | null>(null);
+  const detailSignAttemptedRef = useRef<Set<string>>(new Set());
+  const detailErrorRetriedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
+
+  const fetchSignedOpportunityMap = useCallback(async (ids: string[], options?: { skipHealthCheck?: boolean }) => {
+    const signed = new Map<string, string>();
+    if (!user || ids.length === 0) return signed;
+    if (!options?.skipHealthCheck && !(await isFirebaseAdminAvailable())) {
+      return signed;
+    }
+    let token = await user.getIdToken();
+    let refreshedToken = false;
+    for (let offset = 0; offset < ids.length; offset += 30) {
+      const chunk = ids.slice(offset, offset + 30);
+      let response = await fetch("/api/media/sign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ opportunityIds: chunk }),
+        cache: "no-store",
+      });
+      if ((response.status === 401 || response.status === 403) && !refreshedToken) {
+        refreshedToken = true;
+        token = await user.getIdToken(true);
+        response = await fetch("/api/media/sign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ opportunityIds: chunk }),
+          cache: "no-store",
+        });
+      }
+      if (!response.ok) continue;
+      const payload = (await response.json()) as { signedOpportunities?: Array<{ opportunityId: string; signedUrl: string }> };
+      for (const entry of payload.signedOpportunities || []) {
+        if (entry.opportunityId && entry.signedUrl) {
+          signed.set(entry.opportunityId, entry.signedUrl);
+        }
+      }
+    }
+    return signed;
+  }, [user]);
 
   const signOpportunityMedia = useCallback(async (rows: Opportunity[]) => {
     const keepHttpsOnly = (list: Opportunity[]) =>
       list.map((item) => {
-        if (item.imageUrl && item.imageUrl.startsWith("https://") && !isSignedGcsUrl(item.imageUrl)) return item;
+        if (item.imageUrl && item.imageUrl.startsWith("https://") && !isProtectedStorageOpportunityUrl(item.imageUrl)) return item;
         return { ...item, imageUrl: undefined };
       });
-    const ids = rows.filter((item) => item.imagePath || item.imageUrl).map((item) => item.id).slice(0, 30);
+    const ids = rows.filter((item) => canResignOpportunityImage(item)).map((item) => item.id);
     if (!user || ids.length === 0) return keepHttpsOnly(rows);
     try {
-      if (!(await isFirebaseAdminAvailable())) return keepHttpsOnly(rows);
-      const token = await user.getIdToken();
-      const response = await fetch("/api/media/sign", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ opportunityIds: ids }),
-        cache: "no-store",
-      });
-      if (!response.ok) return keepHttpsOnly(rows);
-      const payload = (await response.json()) as { signedOpportunities?: Array<{ opportunityId: string; signedUrl: string }> };
-      const signed = new Map((payload.signedOpportunities || []).map((entry) => [entry.opportunityId, entry.signedUrl]));
+      const signed = await fetchSignedOpportunityMap(ids);
       return rows.map((item) => {
         const signedUrl = signed.get(item.id);
         if (signedUrl) return { ...item, imageUrl: signedUrl };
-        if (item.imageUrl && item.imageUrl.startsWith("https://") && !isSignedGcsUrl(item.imageUrl)) return item;
+        if (item.imageUrl && item.imageUrl.startsWith("https://") && !isProtectedStorageOpportunityUrl(item.imageUrl)) return item;
         return { ...item, imageUrl: undefined };
       });
     } catch {
       return keepHttpsOnly(rows);
     }
-  }, [user]);
+  }, [fetchSignedOpportunityMap, user]);
+
+  const refreshOpportunityImage = useCallback(async (opportunityId: string, options?: { force?: boolean }) => {
+    if (!user || authLoading || !accountReady) return null;
+    if (!options?.force && detailSignAttemptedRef.current.has(opportunityId)) return null;
+    detailSignAttemptedRef.current.add(opportunityId);
+    setRefreshingDetailImgId(opportunityId);
+    try {
+      const signed = await fetchSignedOpportunityMap([opportunityId], { skipHealthCheck: true });
+      const freshUrl = signed.get(opportunityId) || null;
+      if (freshUrl) {
+        setItems((current) => current.map((entry) => (entry.id === opportunityId ? { ...entry, imageUrl: freshUrl } : entry)));
+        setSelectedItem((current) => (current?.id === opportunityId ? { ...current, imageUrl: freshUrl } : current));
+        setDetailImgFailed(false);
+      }
+      return freshUrl;
+    } catch {
+      return null;
+    } finally {
+      setRefreshingDetailImgId((current) => (current === opportunityId ? null : current));
+    }
+  }, [accountReady, authLoading, fetchSignedOpportunityMap, user]);
 
   const load = useCallback(async () => {
+    if (authLoading || !accountReady) return;
     await Promise.resolve();
     const en = isEnRef.current;
     if (!db) { setLoading(false); setError(en ? "Firebase is not configured." : "Firebase chưa được cấu hình."); return; }
@@ -128,7 +200,11 @@ export default function OpportunitiesPage() {
         const fallback = await getDocs(query(collection(db, "opportunities"), where("status", "==", "published"), limit(OPPORTUNITIES_BATCH_SIZE)));
         rows = fallback.docs.map(document => ({ id: document.id, ...document.data() } as Opportunity)).sort((a, b) => toTimestampMs(b.createdAt) - toTimestampMs(a.createdAt));
       }
-      try { rows = await includeSearchTarget(db, "opportunities", rows); } catch { /* Keep the published list available if a selected search result cannot be loaded. */ }
+      if (user) {
+        try { rows = await includeSearchTarget(db, "opportunities", rows); } catch { /* Keep the published list available if a selected search result cannot be loaded. */ }
+      }
+      detailSignAttemptedRef.current.clear();
+      detailErrorRetriedRef.current.clear();
       const signedRows = await signOpportunityMedia(rows);
       setItems(signedRows);
       const targetPage = getHashTargetPage(signedRows, OPPORTUNITIES_PAGE_SIZE);
@@ -137,7 +213,7 @@ export default function OpportunitiesPage() {
       setError(isEnRef.current ? "Unable to load opportunities. Check your connection and retry." : "Không thể tải cơ hội. Hãy kiểm tra kết nối và thử lại.");
       if (cause instanceof Error && /permission|insufficient/i.test(cause.message)) logFirestoreError(cause, OperationType.LIST, "opportunities");
     } finally { setLoading(false); }
-  }, [signOpportunityMedia]);
+  }, [accountReady, authLoading, signOpportunityMedia, user]);
 
   const loadMore = useCallback(async () => {
     if (!db || !lastDocRef.current || loadingMore) return;
@@ -164,7 +240,10 @@ export default function OpportunitiesPage() {
     } finally { setLoadingMore(false); }
   }, [loadingMore, signOpportunityMedia]);
 
-  useEffect(() => { Promise.resolve().then(() => { void load(); }); }, [load]);
+  useEffect(() => {
+    if (authLoading || !accountReady) return;
+    Promise.resolve().then(() => { void load(); });
+  }, [accountReady, authLoading, load]);
 
   const syncOpportunityPostUrl = useCallback((postId: string | null) => {
     if (typeof window === "undefined") return;
@@ -183,16 +262,21 @@ export default function OpportunitiesPage() {
     if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
       openerElRef.current = document.activeElement;
     }
+    detailErrorRetriedRef.current.delete(item.id);
     setDetailImgFailed(false);
     setCopyLinkDone(false);
     setSelectedItem(item);
     handledDeepLinkRef.current = item.id;
     if (updateUrl) syncOpportunityPostUrl(item.id);
-  }, [syncOpportunityPostUrl]);
+    if (canResignOpportunityImage(item) && !item.imageUrl) {
+      void refreshOpportunityImage(item.id, { force: true });
+    }
+  }, [refreshOpportunityImage, syncOpportunityPostUrl]);
 
   const closeDetail = useCallback(() => {
     setSelectedItem(null);
     setCopyLinkDone(false);
+    setRefreshingDetailImgId(null);
     syncOpportunityPostUrl(null);
     window.requestAnimationFrame(() => openerElRef.current?.focus());
   }, [syncOpportunityPostUrl]);
@@ -203,7 +287,8 @@ export default function OpportunitiesPage() {
     if (!postId || !/^[A-Za-z0-9_-]{1,128}$/.test(postId) || handledDeepLinkRef.current === postId) return;
     handledDeepLinkRef.current = postId;
 
-    const existing = items.find((entry) => entry.id === postId);
+    const previewPool = isGuest ? items.slice(0, GUEST_PREVIEW_LIMIT) : items;
+    const existing = previewPool.find((entry) => entry.id === postId);
     if (existing) {
       Promise.resolve().then(() => {
         setDetailImgFailed(false);
@@ -211,6 +296,7 @@ export default function OpportunitiesPage() {
       });
       return;
     }
+    if (isGuest) return;
 
     const database = db;
     void (async () => {
@@ -227,7 +313,7 @@ export default function OpportunitiesPage() {
         // Ignore unavailable deep-linked post without disrupting the feed.
       }
     })();
-  }, [loading, items, signOpportunityMedia]);
+  }, [loading, items, isGuest, signOpportunityMedia]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -264,6 +350,13 @@ export default function OpportunitiesPage() {
     () => (selectedItem ? items.find((entry) => entry.id === selectedItem.id) || selectedItem : null),
     [items, selectedItem],
   );
+
+  useEffect(() => {
+    if (!activeSelectedItem || authLoading || !accountReady || !user) return;
+    if (canResignOpportunityImage(activeSelectedItem) && !activeSelectedItem.imageUrl) {
+      Promise.resolve().then(() => { void refreshOpportunityImage(activeSelectedItem.id); });
+    }
+  }, [accountReady, activeSelectedItem, authLoading, refreshOpportunityImage, user]);
 
   const filtered = useMemo(() => {
     const needle = normalizeSearchText(search);
@@ -339,12 +432,20 @@ export default function OpportunitiesPage() {
     ? (isEn ? (categories.find((c) => c.value === activeSelectedItem.category)?.en || activeSelectedItem.category) : activeSelectedItem.category)
     : "";
 
+  const visibleItems = isGuest ? items.slice(0, GUEST_PREVIEW_LIMIT) : pagedItems;
+  const hiddenOpportunities = isGuest ? items.slice(GUEST_PREVIEW_LIMIT) : [];
+  const blurredOpportunityTeasers = hiddenOpportunities.slice(0, 4);
+
   return <>
     <PageHeading eyebrow="STUDENT OPPORTUNITIES" title={isEn ? "Opportunities & earning" : "Kiếm tiền & cơ hội"} description={isEn ? "Explore jobs, prize competitions, bounties, scholarships and internships." : "Khám phá việc làm, cuộc thi có thưởng, bounty, học bổng và chương trình thực tập."}/>
-    <div ref={listTopRef} className="card card-pad pagination-anchor" style={{marginBottom:18}}><div className="toolbar search-sort-row" role="search"><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={isEn ? "Search jobs, competitions, scholarships..." : "Tìm công việc, cuộc thi, học bổng..."} aria-label={isEn ? "Search opportunities" : "Tìm kiếm cơ hội"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div><div className="toolbar" style={{marginTop:13}} aria-label={isEn ? "Opportunity categories" : "Danh mục cơ hội"}>{categories.map(item => <button key={item.value} type="button" aria-pressed={category === item.value} onClick={() => { setCategory(item.value); setPage(1); }} className={`btn ${category === item.value ? "btn-primary" : "btn-outline"}`} style={{minHeight:33,padding:"0 12px"}}>{isEn ? item.en : item.vi}</button>)}</div></div>
-    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading opportunities" : "Đang tải cơ hội"}/> : error && items.length === 0 ? <ErrorState title={isEn ? "Opportunities could not be loaded" : "Không thể tải cơ hội"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : filtered.length === 0 ? <section className="card"><EmptyState icon={BriefcaseBusiness} title={isEn ? "No opportunities found" : "Chưa có cơ hội được đăng"} description={isEn ? "Verified opportunities published by STP editors will appear here." : "Ban quản trị STP sẽ cập nhật cơ hội đã kiểm tra nguồn và hạn đăng ký tại đây."}/></section> : <>
+    {isGuest ? (
+      <GuestPreviewBanner isEn={isEn} section="opportunities" />
+    ) : (
+      <div ref={listTopRef} className="card card-pad pagination-anchor" style={{marginBottom:18}}><div className="toolbar search-sort-row" role="search"><div className="search-wrap"><Search size={16}/><input className="search-input" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={isEn ? "Search jobs, competitions, scholarships..." : "Tìm công việc, cuộc thi, học bổng..."} aria-label={isEn ? "Search opportunities" : "Tìm kiếm cơ hội"}/></div><SortDropdown value={sortBy} onChange={handleSortChange} isEn={isEn}/></div><div className="toolbar" style={{marginTop:13}} aria-label={isEn ? "Opportunity categories" : "Danh mục cơ hội"}>{categories.map(item => <button key={item.value} type="button" aria-pressed={category === item.value} onClick={() => { setCategory(item.value); setPage(1); }} className={`btn ${category === item.value ? "btn-primary" : "btn-outline"}`} style={{minHeight:33,padding:"0 12px"}}>{isEn ? item.en : item.vi}</button>)}</div></div>
+    )}
+    {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading opportunities" : "Đang tải cơ hội"}/> : error && items.length === 0 ? <ErrorState title={isEn ? "Opportunities could not be loaded" : "Không thể tải cơ hội"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : (isGuest ? items.length === 0 : filtered.length === 0) ? <section className="card"><EmptyState icon={BriefcaseBusiness} title={isEn ? "No opportunities found" : "Chưa có cơ hội được đăng"} description={isEn ? "Verified opportunities published by STP editors will appear here." : "Ban quản trị STP sẽ cập nhật cơ hội đã kiểm tra nguồn và hạn đăng ký tại đây."}/></section> : <>
       {error && <div className="alert" role="status">{error}</div>}
-      <div className="grid two-col-equal">{pagedItems.map(item => {
+      <div className="grid two-col-equal">{visibleItems.map(item => {
         const categoryLabel = isEn ? (categories.find(c => c.value === item.category)?.en || item.category) : item.category;
         return (
           <article
@@ -379,18 +480,47 @@ export default function OpportunitiesPage() {
           </article>
         );
       })}</div>
-      <Pagination
-        currentPage={currentPage}
-        totalPages={totalPages}
-        totalItems={filtered.length}
-        pageSize={OPPORTUNITIES_PAGE_SIZE}
-        onPageChange={handlePageChange}
-        isEn={isEn}
-        itemLabel={isEn ? "opportunities" : "cơ hội"}
-        hasMore={hasMore}
-        loadingMore={loadingMore}
-        onLoadMore={() => void loadMore()}
-      />
+      {isGuest ? (
+        <GuestPreviewGate
+          isEn={isEn}
+          section="opportunities"
+          hiddenCount={hiddenOpportunities.length}
+          blurredContent={blurredOpportunityTeasers.length > 0 ? (
+            <div className="grid two-col-equal">
+              {blurredOpportunityTeasers.map((item) => {
+                const categoryLabel = isEn ? (categories.find(c => c.value === item.category)?.en || item.category) : item.category;
+                return (
+                  <article className="card item-card" key={item.id}>
+                    <div className="item-meta">
+                      <span className="badge badge-blue">{categoryLabel}</span>
+                      {item.verified && <span className="badge badge-green">{isEn ? "Source verified" : "Đã xác minh nguồn"}</span>}
+                    </div>
+                    <h3>{item.title}</h3>
+                    <p className="opp-card-summary">{item.summary}</p>
+                    <div className="item-footer">
+                      <span>{item.reward || (isEn ? "View details" : "Xem chi tiết")}</span>
+                      <span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{isEn ? "Deadline:" : "Hạn:"} {formatDate(item.deadline)}</span>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : undefined}
+        />
+      ) : (
+        <Pagination
+          currentPage={currentPage}
+          totalPages={totalPages}
+          totalItems={filtered.length}
+          pageSize={OPPORTUNITIES_PAGE_SIZE}
+          onPageChange={handlePageChange}
+          isEn={isEn}
+          itemLabel={isEn ? "opportunities" : "cơ hội"}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadMore()}
+        />
+      )}
     </>}
     <div className="notice" style={{marginTop:18}}>{isEn ? "STP only aggregates opportunities and links to official sources. Verify organizers and terms carefully. Never send money or OTP codes to untrusted recruiters." : "STP chỉ tổng hợp cơ hội và dẫn tới nguồn chính thức. Hãy kiểm tra kỹ đơn vị tổ chức, điều khoản và không chuyển tiền/OTP cho bên tuyển dụng không đáng tin cậy."}</div>
 
@@ -441,18 +571,42 @@ export default function OpportunitiesPage() {
               </span>
             </div>
 
-            {activeSelectedItem.imageUrl && !detailImgFailed && (
+            {activeSelectedItem.imageUrl && !detailImgFailed ? (
               <div className="opp-detail-image-wrap">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
+                  key={activeSelectedItem.imageUrl}
                   src={activeSelectedItem.imageUrl}
                   alt={activeSelectedItem.title}
                   className="opp-detail-image"
                   referrerPolicy="no-referrer"
-                  onError={() => setDetailImgFailed(true)}
+                  onError={() => {
+                    if (
+                      canResignOpportunityImage(activeSelectedItem)
+                      && !detailErrorRetriedRef.current.has(activeSelectedItem.id)
+                    ) {
+                      detailErrorRetriedRef.current.add(activeSelectedItem.id);
+                      void refreshOpportunityImage(activeSelectedItem.id, { force: true }).then((freshUrl) => {
+                        if (!freshUrl) setDetailImgFailed(true);
+                      });
+                      return;
+                    }
+                    setDetailImgFailed(true);
+                  }}
                 />
               </div>
-            )}
+            ) : refreshingDetailImgId === activeSelectedItem.id ? (
+              <div className="opp-detail-image-wrap" style={{ minHeight: 180, padding: 20 }} role="status">
+                <span className="muted" style={{ fontSize: 13 }}>
+                  {isEn ? "Loading image..." : "Đang tải ảnh..."}
+                </span>
+              </div>
+            ) : isGuest && canResignOpportunityImage(activeSelectedItem) ? (
+              <GuestActionPrompt
+                isEn={isEn}
+                message={isEn ? "Sign in or register to view the attached image." : "Đăng nhập hoặc đăng ký để xem ảnh đính kèm của bài đăng này."}
+              />
+            ) : null}
 
             <SafeRichText
               className="opp-detail-rich-text"
