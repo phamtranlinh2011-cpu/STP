@@ -1,7 +1,7 @@
 export type Capabilities = {
   firebaseAdmin: boolean;
   serverAuthReady: boolean;
-  gemini: boolean;
+  groq: boolean;
   turnstile: boolean;
   turnstileRequired: boolean;
   turnstileSiteKey: string;
@@ -32,7 +32,7 @@ const TTL_MS = 60_000;
 const FALLBACK_CAPABILITIES: Capabilities = {
   firebaseAdmin: false,
   serverAuthReady: false,
-  gemini: false,
+  groq: false,
   turnstile: false,
   turnstileRequired: false,
   turnstileSiteKey: "",
@@ -56,7 +56,7 @@ function normalizeHealthPayload(data: unknown): ServerHealth | null {
     configuration?: {
       firebaseAdmin?: unknown;
       serverAuthReady?: unknown;
-      gemini?: unknown;
+      groq?: unknown;
       turnstile?: unknown;
       turnstileRequired?: unknown;
       turnstileSiteKey?: unknown;
@@ -67,7 +67,7 @@ function normalizeHealthPayload(data: unknown): ServerHealth | null {
   const configuration: Capabilities = {
     firebaseAdmin: Boolean(record.configuration.firebaseAdmin),
     serverAuthReady: Boolean(record.configuration.serverAuthReady),
-    gemini: Boolean(record.configuration.gemini),
+    groq: Boolean(record.configuration.groq),
     turnstile: Boolean(record.configuration.turnstile),
     turnstileRequired: Boolean(record.configuration.turnstileRequired),
     turnstileSiteKey: typeof record.configuration.turnstileSiteKey === "string"

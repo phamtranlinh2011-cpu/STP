@@ -794,12 +794,20 @@ function AdminPageInner() {
       if (createdByServer) {
         setTools((prev) => [createdByServer!, ...prev]);
       } else {
+        if (isPremiumToolPricing(cleanPricing) && validUrl) {
+          throw new Error(
+            isEn
+              ? "Protecting a Premium tool link requires server Firebase Admin configuration. Clear the URL or configure FIREBASE_SERVICE_ACCOUNT_JSON before publishing."
+              : "Không thể lưu công khai liên kết của Tool Premium khi máy chủ chưa cấu hình Firebase Admin. Vui lòng để trống ô liên kết hoặc cấu hình FIREBASE_SERVICE_ACCOUNT_JSON trước.",
+          );
+        }
         const ref = await addDoc(collection(db, "tools"), {
           title: cleanTitle,
           summary: cleanSummary,
           category: cleanCategory,
           ...(cleanPricing ? { pricing: cleanPricing } : {}),
           ...(validUrl ? { sourceUrl: validUrl } : {}),
+          hasProtectedUrl: false,
           verified: true,
           status: "published",
           createdAt: serverTimestamp(),
@@ -934,13 +942,21 @@ function AdminPageInner() {
           prev.map((row) => (row.id === editingTool.id ? { ...row, ...updatedByServer } : row)),
         );
       } else {
+        if (isPremiumToolPricing(cleanPricing) && validUrl) {
+          throw new Error(
+            isEn
+              ? "Protecting a Premium tool link requires server Firebase Admin configuration. Clear the URL or configure FIREBASE_SERVICE_ACCOUNT_JSON before saving."
+              : "Không thể lưu công khai liên kết của Tool Premium khi máy chủ chưa cấu hình Firebase Admin. Vui lòng để trống ô liên kết hoặc cấu hình FIREBASE_SERVICE_ACCOUNT_JSON trước.",
+          );
+        }
+        const nextHasProtectedUrl = Boolean(editingTool.hasProtectedUrl && !validUrl);
         await updateDoc(doc(db, "tools", editingTool.id), {
           title: cleanTitle,
           summary: cleanSummary,
           category: cleanCategory,
           pricing: cleanPricing ? cleanPricing : deleteField(),
           sourceUrl: validUrl ? validUrl : deleteField(),
-          hasProtectedUrl: false,
+          hasProtectedUrl: nextHasProtectedUrl,
           status: editToolStatus,
           updatedAt: serverTimestamp(),
         });
@@ -959,7 +975,7 @@ function AdminPageInner() {
                   category: cleanCategory,
                   pricing: cleanPricing || undefined,
                   sourceUrl: validUrl || undefined,
-                  hasProtectedUrl: false,
+                  hasProtectedUrl: nextHasProtectedUrl,
                   status: editToolStatus,
                 }
               : row,

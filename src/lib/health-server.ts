@@ -5,6 +5,7 @@ import {
   type FirestoreProbeResult,
   type ReadinessReport,
 } from "@/lib/health-core.mjs";
+import { resolveGroqConfig } from "@/lib/groq/server";
 import {
   getTurnstileSiteKey,
   isTurnstileConfigured,
@@ -142,13 +143,16 @@ export async function collectReadinessReport(options?: {
   const firestoreProbe = await getFirestoreProbe(Boolean(options?.fresh));
   const hashSecret = process.env.IDENTIFIER_HASH_SECRET?.trim() || "";
   const serverAuthReady = hasAdminCredentials && hashSecret.length >= 32;
+  const groqConfig = await resolveGroqConfig(hasAdminCredentials ? adminDb() : null).catch(() => ({
+    configured: Boolean(process.env.GROQ_API_KEY?.trim()),
+  }));
 
   return evaluateReadinessReport({
     firebaseConfigOk: config.valid,
     firestoreProbe,
     hasAdminCredentials,
     serverAuthReady,
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    groqConfigured: groqConfig.configured,
     turnstileConfigured: isTurnstileConfigured(),
     turnstileRequired: isTurnstileRequiredOnRegister(),
     turnstileSiteKey: getTurnstileSiteKey(),

@@ -1,0 +1,244 @@
+import { NextResponse } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
+import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
+import {
+  clearStoredGroqConfig,
+  resolveGroqConfig,
+  saveStoredGroqConfig,
+  validateGroqApiKey,
+  validateGroqModel,
+} from "@/lib/groq/server";
+import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+type VerifiedAdmin = {
+  uid: string;
+  email: string;
+  role: "admin" | "super_admin";
+  isSuperAdmin: boolean;
+  db: ReturnType<typeof adminDb>;
+};
+
+async function requireAdminActor(request: Request): Promise<VerifiedAdmin | NextResponse> {
+  if (!hasAdminCredentials) {
+    return NextResponse.json(
+      {
+        message: "Máy chủ chưa cấu hình FIREBASE_SERVICE_ACCOUNT_JSON nên chưa thể quản lý khóa Groq API trên hệ thống.",
+      },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  if (!token) {
+    return NextResponse.json({ message: "Vui lòng đăng nhập lại." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
+
+  try {
+    const auth = adminAuth();
+    const decoded = await auth.verifyIdToken(token, true);
+    if (decoded.email_verified !== true || decoded.mustChangePassword === true) {
+      return NextResponse.json({ message: "Bạn không có quyền truy cập khu vực này." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+    const account = await auth.getUser(decoded.uid);
+    if (account.disabled) {
+      return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const db = adminDb();
+    const [adminSnap, userSnap] = await Promise.all([
+      db.collection("admins").doc(decoded.uid).get(),
+      db.collection("users").doc(decoded.uid).get(),
+    ]);
+
+    const email = String(decoded.email || account.email || "").trim().toLowerCase();
+    const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(email, decoded.email_verified === true);
+    const adminDocRole = adminSnap.exists ? String(adminSnap.get("role") || "") : "";
+    const isSuspended = userSnap.exists && userSnap.get("status") === "suspended";
+
+    if (isBootstrappedSuper && !isSuspended) {
+      return { uid: decoded.uid, email, role: "super_admin", isSuperAdmin: true, db };
+    }
+
+    if (
+      ["admin", "super_admin"].includes(adminDocRole)
+      && userSnap.exists
+      && userSnap.get("status") === "active"
+    ) {
+      const role = adminDocRole === "super_admin" ? "super_admin" : "admin";
+      return { uid: decoded.uid, email, role, isSuperAdmin: role === "super_admin", db };
+    }
+
+    return NextResponse.json({ message: "Chỉ quản trị viên mới được phép truy cập." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return NextResponse.json({ message: "Phiên đăng nhập không hợp lệ." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
+}
+
+export async function GET(request: Request) {
+  const actor = await requireAdminActor(request);
+  if (actor instanceof NextResponse) return actor;
+
+  try {
+    const resolved = await resolveGroqConfig(actor.db);
+    return NextResponse.json(
+      {
+        configured: resolved.configured,
+        source: resolved.source,
+        maskedKey: resolved.maskedKey,
+        model: resolved.model,
+        defaultModel: resolved.defaultModel,
+        envConfigured: resolved.envConfigured,
+        adminConfigured: resolved.adminConfigured,
+        updatedAt: resolved.updatedAt,
+        updatedByEmail: resolved.updatedByEmail,
+        canManage: actor.isSuperAdmin,
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch {
+    return NextResponse.json(
+      { message: "Không thể đọc trạng thái cấu hình Groq AI." },
+      { status: 500, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  const actor = await requireAdminActor(request);
+  if (actor instanceof NextResponse) return actor;
+
+  if (!actor.isSuperAdmin) {
+    return NextResponse.json(
+      { message: "Chỉ Super Admin mới có quyền gán hoặc thay đổi Groq API key." },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const rate = await enforceSharedUserRateLimit(actor.db, actor.uid, "admin-ai-config", {
+    limit: 15,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { message: "Thao tác quá nhanh. Vui lòng thử lại sau ít giây." },
+      { status: 429, headers: { ...rateLimitHeaders(rate), "Cache-Control": "no-store" } },
+    );
+  }
+
+  let body: { apiKey?: unknown; model?: unknown };
+  try {
+    const parsed: unknown = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("invalid");
+    body = parsed as { apiKey?: unknown; model?: unknown };
+  } catch {
+    return NextResponse.json(
+      { message: "Dữ liệu gửi lên không hợp lệ." },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const rawKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+  if (rawKey) {
+    const keyCheck = validateGroqApiKey(rawKey);
+    if (!keyCheck.ok) {
+      return NextResponse.json(
+        { message: keyCheck.message },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+  }
+
+  const modelCheck = validateGroqModel(body.model);
+  if (!modelCheck.ok) {
+    return NextResponse.json(
+      { message: modelCheck.message },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  try {
+    const updated = await saveStoredGroqConfig(actor.db, {
+      apiKey: rawKey || undefined,
+      model: modelCheck.value,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+    });
+
+    await actor.db.collection("auditLogs").add({
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      action: "ai_config.update",
+      entityType: "settings",
+      entityId: "aiConfig",
+      summary: rawKey
+        ? `Updated Groq API key (${updated.maskedKey}) and model (${updated.model})`
+        : `Updated Groq model (${updated.model})`,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return NextResponse.json(
+      { ...updated, canManage: true },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    const message = error instanceof Error && error.message
+      ? error.message
+      : "Không thể lưu cấu hình Groq API key.";
+    return NextResponse.json(
+      { message },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+}
+
+export async function DELETE(request: Request) {
+  const actor = await requireAdminActor(request);
+  if (actor instanceof NextResponse) return actor;
+
+  if (!actor.isSuperAdmin) {
+    return NextResponse.json(
+      { message: "Chỉ Super Admin mới có quyền xóa Groq API key." },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const rate = await enforceSharedUserRateLimit(actor.db, actor.uid, "admin-ai-config", {
+    limit: 15,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { message: "Thao tác quá nhanh. Vui lòng thử lại sau ít giây." },
+      { status: 429, headers: { ...rateLimitHeaders(rate), "Cache-Control": "no-store" } },
+    );
+  }
+
+  try {
+    const cleared = await clearStoredGroqConfig(actor.db);
+
+    await actor.db.collection("auditLogs").add({
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      action: "ai_config.clear",
+      entityType: "settings",
+      entityId: "aiConfig",
+      summary: "Cleared admin-managed Groq API key",
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return NextResponse.json(
+      { ...cleared, canManage: true },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch {
+    return NextResponse.json(
+      { message: "Không thể xóa khóa Groq API đã lưu." },
+      { status: 500, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+}

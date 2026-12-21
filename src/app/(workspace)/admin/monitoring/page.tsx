@@ -20,6 +20,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Users,
   Wrench,
   type LucideIcon,
@@ -28,16 +29,30 @@ import { auth, db } from "@/lib/firebase/client";
 import { formatDateTime } from "@/lib/utils";
 import { getServerHealth, type ServerHealth } from "@/lib/server-capabilities";
 import { PageHeading } from "@/components/ui/page-heading";
+import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 
+type GroqConfigView = {
+  configured: boolean;
+  source: "env" | "admin" | "none";
+  maskedKey: string;
+  model: string;
+  defaultModel: string;
+  envConfigured: boolean;
+  adminConfigured: boolean;
+  updatedAt: string | null;
+  updatedByEmail: string | null;
+  canManage: boolean;
+};
+
 type ServerConfiguration = {
   firebaseClient: boolean;
   firebaseAdmin: boolean;
   serverAuthReady: boolean;
-  gemini: boolean;
+  groq: boolean;
   turnstile: boolean;
   turnstileRequired: boolean;
 };
@@ -88,7 +103,16 @@ export default function AdminMonitoringPage() {
   }, [isEn]);
 
   const isAdmin = userRole === "admin" || userRole === "super_admin";
+  const isSuperAdmin = userRole === "super_admin";
   const [metrics, setMetrics] = useState<Metrics | null>(null);
+  const [groqConfig, setGroqConfig] = useState<GroqConfigView | null>(null);
+  const [groqApiKeyInput, setGroqApiKeyInput] = useState("");
+  const [groqModelInput, setGroqModelInput] = useState("");
+  const [groqSaving, setGroqSaving] = useState(false);
+  const [groqDeleting, setGroqDeleting] = useState(false);
+  const [groqClearOpen, setGroqClearOpen] = useState(false);
+  const [groqError, setGroqError] = useState("");
+  const [groqMessage, setGroqMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -114,7 +138,7 @@ export default function AdminMonitoringPage() {
         firebaseClient: Boolean(db),
         firebaseAdmin: caps.firebaseAdmin,
         serverAuthReady: caps.serverAuthReady,
-        gemini: caps.gemini,
+        groq: caps.groq,
         turnstile: caps.turnstile,
         turnstileRequired: caps.turnstileRequired,
       };
@@ -126,10 +150,26 @@ export default function AdminMonitoringPage() {
       let response: Response | null = null;
       if (caps.firebaseAdmin) {
         const token = await auth.currentUser.getIdToken();
-        response = await fetch("/api/admin/metrics", {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
+        const [metricsRes, aiConfigRes] = await Promise.all([
+          fetch("/api/admin/metrics", {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          }),
+          fetch("/api/admin/ai-config", {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          }).catch(() => null),
+        ]);
+        response = metricsRes;
+        if (aiConfigRes?.ok) {
+          const cfgPayload = (await aiConfigRes.json()) as GroqConfigView;
+          setGroqConfig(cfgPayload);
+          setGroqModelInput(cfgPayload.model === cfgPayload.defaultModel ? "" : cfgPayload.model);
+        } else {
+          setGroqConfig(null);
+        }
+      } else {
+        setGroqConfig(null);
       }
 
       if ((!response || response.status === 503) && db) {
@@ -163,7 +203,7 @@ export default function AdminMonitoringPage() {
       const data = (await response.json()) as {
         generatedAt?: string;
         collections?: Record<string, number | null>;
-        configuration?: { firebaseAdmin?: boolean; gemini?: boolean };
+        configuration?: { firebaseAdmin?: boolean; groq?: boolean };
         message?: string;
       };
       if (!response.ok) {
@@ -176,7 +216,7 @@ export default function AdminMonitoringPage() {
         configuration: {
           ...baseConfig,
           firebaseAdmin: Boolean(data.configuration?.firebaseAdmin ?? baseConfig.firebaseAdmin),
-          gemini: Boolean(data.configuration?.gemini ?? baseConfig.gemini),
+          groq: Boolean(data.configuration?.groq ?? baseConfig.groq),
         },
         health: baseHealth,
       });
@@ -209,7 +249,7 @@ export default function AdminMonitoringPage() {
       return { configuredCount: 0, totalChecks: 5, totalDocs: 0, visibleCollections: 0 };
     }
     const cfg = metrics.configuration;
-    const checks = [cfg.firebaseClient, cfg.firebaseAdmin, cfg.gemini, cfg.serverAuthReady, cfg.turnstile];
+    const checks = [cfg.firebaseClient, cfg.firebaseAdmin, cfg.groq, cfg.serverAuthReady, cfg.turnstile];
     const configuredCount = checks.filter(Boolean).length;
     const values = Object.values(metrics.collections).filter((v): v is number => typeof v === "number");
     const totalDocs = values.reduce((acc, item) => acc + item, 0);
@@ -220,6 +260,116 @@ export default function AdminMonitoringPage() {
       visibleCollections: values.length,
     };
   }, [metrics]);
+
+  async function saveGroqConfig(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth?.currentUser || !isSuperAdmin || groqSaving) return;
+    setGroqError("");
+    setGroqMessage("");
+
+    const trimmedKey = groqApiKeyInput.trim();
+    const trimmedModel = groqModelInput.trim();
+    if (!trimmedKey && !groqConfig?.adminConfigured) {
+      setGroqError(isEn ? "Enter a Groq API key starting with gsk_." : "Vui lòng nhập Groq API key bắt đầu bằng gsk_.");
+      return;
+    }
+
+    setGroqSaving(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const response = await fetch("/api/admin/ai-config", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          apiKey: trimmedKey,
+          model: trimmedModel,
+        }),
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => ({}))) as Partial<GroqConfigView> & { message?: string };
+      if (!response.ok) {
+        throw new Error(payload.message || (isEn ? "Unable to save Groq API key." : "Không thể lưu Groq API key."));
+      }
+      setGroqApiKeyInput("");
+      const nextCfg = payload as GroqConfigView;
+      setGroqConfig(nextCfg);
+      setGroqModelInput(nextCfg.model === nextCfg.defaultModel ? "" : nextCfg.model);
+      setMetrics((prev) =>
+        prev
+          ? {
+              ...prev,
+              configuration: { ...prev.configuration, groq: nextCfg.configured },
+            }
+          : prev,
+      );
+      setGroqMessage(
+        isEn
+          ? "Saved Groq configuration securely on the server."
+          : "Đã lưu cấu hình Groq AI an toàn trên máy chủ (đã mã hóa).",
+      );
+      void getServerHealth({ fresh: true });
+    } catch (cause) {
+      setGroqError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : isEn
+            ? "Unable to save Groq API key."
+            : "Không thể lưu Groq API key.",
+      );
+    } finally {
+      setGroqSaving(false);
+    }
+  }
+
+  async function clearGroqConfig() {
+    if (!auth?.currentUser || !isSuperAdmin || groqDeleting) return;
+    setGroqError("");
+    setGroqMessage("");
+    setGroqDeleting(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const response = await fetch("/api/admin/ai-config", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => ({}))) as Partial<GroqConfigView> & { message?: string };
+      if (!response.ok) {
+        throw new Error(payload.message || (isEn ? "Unable to clear Groq API key." : "Không thể xóa Groq API key."));
+      }
+      const nextCfg = payload as GroqConfigView;
+      setGroqConfig(nextCfg);
+      setGroqApiKeyInput("");
+      setGroqClearOpen(false);
+      setMetrics((prev) =>
+        prev
+          ? {
+              ...prev,
+              configuration: { ...prev.configuration, groq: nextCfg.configured },
+            }
+          : prev,
+      );
+      setGroqMessage(
+        isEn
+          ? "Removed the admin-managed Groq API key."
+          : "Đã xóa khóa Groq API lưu trong trang Quản trị.",
+      );
+      void getServerHealth({ fresh: true });
+    } catch (cause) {
+      setGroqError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : isEn
+            ? "Unable to clear Groq API key."
+            : "Không thể xóa Groq API key.",
+      );
+    } finally {
+      setGroqDeleting(false);
+    }
+  }
 
   if (authLoading || !accountReady) {
     return <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"} />;
@@ -312,13 +462,13 @@ export default function AdminMonitoringPage() {
 
             <div className="card stat-card">
               <div className="stat-top">
-                <span>Gemini AI</span>
+                <span>Groq AI</span>
                 <span className="stat-icon">
                   <Sparkles size={16} aria-hidden="true" />
                 </span>
               </div>
               <div className="stat-value" style={{ fontSize: 22 }}>
-                {metrics.configuration.gemini
+                {metrics.configuration.groq
                   ? isEn
                     ? "Ready"
                     : "Sẵn sàng"
@@ -327,13 +477,13 @@ export default function AdminMonitoringPage() {
                     : "Chưa cấu hình"}
               </div>
               <div className="stat-foot">
-                {metrics.configuration.gemini
+                {metrics.configuration.groq
                   ? isEn
-                    ? "STP AI chat & DRL scanner active"
-                    : "STP AI chat & quét DRL hoạt động"
+                    ? "STP AI assistant powered by Groq"
+                    : "Trợ lý STP AI đang hoạt động (Groq)"
                   : isEn
-                    ? "Requires server GEMINI_API_KEY"
-                    : "Cần thiết lập biến GEMINI_API_KEY"}
+                    ? "Requires GROQ_API_KEY"
+                    : "Cần gán GROQ_API_KEY"}
               </div>
             </div>
 
@@ -466,16 +616,16 @@ export default function AdminMonitoringPage() {
                       <Sparkles size={16} aria-hidden="true" />
                     </span>
                     <div className="monitoring-status-copy">
-                      <strong>Gemini AI API</strong>
+                      <strong>Groq AI API</strong>
                       <span>
                         {isEn
-                          ? "Powers STP AI assistant and DRL training-point scanner."
-                          : "Vận hành trợ lý STP AI và tính năng quét ảnh ĐRL."}
+                          ? "Powers STP AI assistant chat (/api/chat)."
+                          : "Vận hành trợ lý STP AI (/api/chat)."}
                       </span>
                     </div>
                   </div>
-                  <span className={`badge ${metrics.configuration.gemini ? "badge-green" : "badge-red"}`}>
-                    {metrics.configuration.gemini
+                  <span className={`badge ${metrics.configuration.groq ? "badge-green" : "badge-red"}`}>
+                    {metrics.configuration.groq
                       ? isEn
                         ? "Configured"
                         : "Đã cấu hình"
@@ -560,23 +710,23 @@ export default function AdminMonitoringPage() {
                 <Lock size={16} aria-hidden="true" />
                 <span>
                   {isEn
-                    ? "For security, API keys and Firebase Admin credentials cannot be entered or saved from web forms. Set them in your hosting environment Secrets (or .env.local in self-hosted runs), restart the server, then refresh this page."
-                    : "Vì lý do bảo mật, không nhập hay lưu trực tiếp Gemini API Key hoặc khóa Firebase Admin trên giao diện web. Hãy cấu hình trong mục Secrets / Environment Variables của nền tảng triển khai, khởi động lại máy chủ rồi bấm Tải lại."}
+                    ? "Firebase Admin credentials must be set in hosting Secrets. Super Admins can assign an encrypted Groq API key below (an environment GROQ_API_KEY overrides it)."
+                    : "Khóa Firebase Admin chỉ nên đặt trong Secrets / Environment Variables của máy chủ. Super Admin có thể gán Groq API Key (mã hóa phía máy chủ) ở khung bên dưới; nếu biến GROQ_API_KEY có sẵn trên máy chủ thì sẽ được ưu tiên."}
                 </span>
               </div>
 
               <div className="monitoring-env-list">
                 <div className="monitoring-env-row">
                   <div className="monitoring-env-head">
-                    <code className="monitoring-env-code">GEMINI_API_KEY</code>
-                    <span className={`badge ${metrics.configuration.gemini ? "badge-green" : "badge-red"}`}>
-                      {metrics.configuration.gemini ? (isEn ? "Set" : "Đã có") : isEn ? "Required for AI" : "Cần cho AI"}
+                    <code className="monitoring-env-code">GROQ_API_KEY</code>
+                    <span className={`badge ${metrics.configuration.groq ? "badge-green" : "badge-red"}`}>
+                      {metrics.configuration.groq ? (isEn ? "Set" : "Đã có") : isEn ? "Required for AI" : "Cần cho AI"}
                     </span>
                   </div>
                   <p>
                     {isEn
-                      ? "Enables server-side /api/chat and /api/drl/scan. Optional GEMINI_MODEL overrides default model."
-                      : "Kích hoạt STP AI (/api/chat) và quét ảnh ĐRL (/api/drl/scan). Có thể kèm GEMINI_MODEL."}
+                      ? "Enables server-side /api/chat powered by Groq. Optional GROQ_MODEL overrides default (llama-3.3-70b-versatile)."
+                      : "Kích hoạt STP AI (/api/chat) qua Groq. Có thể kèm GROQ_MODEL (mặc định llama-3.3-70b-versatile)."}
                   </p>
                 </div>
 
@@ -623,6 +773,140 @@ export default function AdminMonitoringPage() {
               </div>
             </section>
           </div>
+
+          <section className="card card-pad" style={{ marginBottom: 18 }}>
+            <div className="panel-head">
+              <div>
+                <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Sparkles size={17} aria-hidden="true" />
+                  {isEn ? "Groq API key management" : "Gán Groq API Key (Admin)"}
+                </h2>
+                <p className="section-subtitle">
+                  {isEn
+                    ? "Store an encrypted Groq API key server-side without exposing it back to browsers."
+                    : "Lưu khóa Groq API đã mã hóa phía máy chủ; khóa đầy đủ không bao giờ hiển thị lại ra trình duyệt."}
+                </p>
+              </div>
+              <span className={`badge ${groqConfig?.configured || metrics.configuration.groq ? "badge-green" : "badge-red"}`}>
+                {groqConfig?.source === "env"
+                  ? isEn ? "Source: Env var" : "Nguồn: Biến môi trường"
+                  : groqConfig?.source === "admin"
+                    ? isEn ? "Source: Admin key" : "Nguồn: Admin đã gán"
+                    : metrics.configuration.groq
+                      ? isEn ? "Configured" : "Đã cấu hình"
+                      : isEn ? "Not configured" : "Chưa cấu hình"}
+              </span>
+            </div>
+
+            {groqError && <div className="alert" role="alert" style={{ marginBottom: 12 }}>{groqError}</div>}
+            {groqMessage && <div className="alert success" role="status" style={{ marginBottom: 12 }}>{groqMessage}</div>}
+
+            {!metrics.configuration.firebaseAdmin ? (
+              <div className="settings-note">
+                <Lock size={16} aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? "To save a Groq API key securely from this admin panel, configure FIREBASE_SERVICE_ACCOUNT_JSON on the server first—or set GROQ_API_KEY directly in environment Secrets."
+                    : "Để lưu khóa Groq API an toàn qua trang quản trị, vui lòng cấu hình FIREBASE_SERVICE_ACCOUNT_JSON trên máy chủ trước (khóa không được lưu trên trình duyệt hoặc bảng công khai). Bạn cũng có thể đặt trực tiếp biến GROQ_API_KEY trong phần Secrets."}
+                </span>
+              </div>
+            ) : (
+              <>
+                <div className="monitoring-env-list" style={{ marginBottom: 14 }}>
+                  <div className="monitoring-env-row">
+                    <div className="monitoring-env-head">
+                      <code className="monitoring-env-code">
+                        {groqConfig?.maskedKey || (isEn ? "No key assigned" : "Chưa có khóa")}
+                      </code>
+                      <span className="badge badge-blue">
+                        {groqConfig?.model || "llama-3.3-70b-versatile"}
+                      </span>
+                    </div>
+                    <p>
+                      {groqConfig?.envConfigured
+                        ? isEn
+                          ? "GROQ_API_KEY is set in server environment variables and takes priority over any admin-saved key."
+                          : "Biến môi trường GROQ_API_KEY đang bật và được ưu tiên cao hơn khóa lưu tại đây."
+                        : groqConfig?.adminConfigured && groqConfig.updatedAt
+                          ? isEn
+                            ? `Saved securely by ${groqConfig.updatedByEmail || "Super Admin"} · ${formatDateTime(groqConfig.updatedAt, "en-US")}`
+                            : `Đã lưu bởi ${groqConfig.updatedByEmail || "Super Admin"} · ${formatDateTime(groqConfig.updatedAt, "vi-VN")}`
+                          : isEn
+                            ? "No admin-managed key saved yet."
+                            : "Chưa có khóa nào được lưu từ trang Quản trị."}
+                    </p>
+                  </div>
+                </div>
+
+                {!isSuperAdmin ? (
+                  <div className="settings-note">
+                    <Lock size={16} aria-hidden="true" />
+                    <span>
+                      {isEn
+                        ? "Only Super Admin accounts can assign or delete the Groq API key."
+                        : "Chỉ tài khoản Super Admin mới có quyền gán hoặc xóa Groq API key."}
+                    </span>
+                  </div>
+                ) : (
+                  <form className="stack-form" onSubmit={(event) => void saveGroqConfig(event)} style={{ maxWidth: 640 }}>
+                    <div className="field">
+                      <label htmlFor="admin-groq-key">
+                        {isEn ? "Groq API key" : "Groq API key mới"}
+                      </label>
+                      <input
+                        id="admin-groq-key"
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="input"
+                        value={groqApiKeyInput}
+                        onChange={(event) => setGroqApiKeyInput(event.target.value)}
+                        placeholder={
+                          groqConfig?.adminConfigured
+                            ? isEn ? "Leave blank to keep current saved key" : "Để trống nếu chỉ đổi mô hình"
+                            : "gsk_..."
+                        }
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="admin-groq-model">
+                        {isEn ? "Model (optional)" : "Mô hình Groq (tùy chọn)"}
+                      </label>
+                      <input
+                        id="admin-groq-model"
+                        type="text"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="input"
+                        value={groqModelInput}
+                        onChange={(event) => setGroqModelInput(event.target.value)}
+                        placeholder={groqConfig?.defaultModel || "llama-3.3-70b-versatile"}
+                      />
+                    </div>
+                    <div className="toolbar">
+                      <button type="submit" className="btn btn-primary" disabled={groqSaving || groqDeleting}>
+                        <KeyRound size={14} aria-hidden="true" />
+                        {groqSaving
+                          ? isEn ? "Saving..." : "Đang lưu..."
+                          : isEn ? "Save Groq API key" : "Lưu API Key"}
+                      </button>
+                      {groqConfig?.adminConfigured && (
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          disabled={groqSaving || groqDeleting}
+                          onClick={() => setGroqClearOpen(true)}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          {isEn ? "Clear saved key" : "Xóa khóa đã lưu"}
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
+          </section>
 
           <section className="card card-pad">
             <div className="panel-head">
@@ -678,6 +962,22 @@ export default function AdminMonitoringPage() {
           </p>
         </>
       )}
+
+      <ConfirmModal
+        open={groqClearOpen}
+        tone="danger"
+        title={isEn ? "Clear saved Groq API key?" : "Xóa Groq API key đã lưu?"}
+        description={
+          isEn
+            ? "This removes the admin-managed Groq API key from server storage. If GROQ_API_KEY is not set in environment variables, STP AI will pause until a new key is assigned."
+            : "Thao tác này sẽ xóa khóa Groq API do Admin gán khỏi máy chủ. Nếu biến môi trường GROQ_API_KEY chưa được thiết lập, STP AI sẽ tạm ngưng cho tới khi bạn gán khóa mới."
+        }
+        confirmLabel={groqDeleting ? (isEn ? "Clearing..." : "Đang xóa...") : (isEn ? "Clear key" : "Xóa khóa")}
+        cancelLabel={isEn ? "Cancel" : "Hủy"}
+        busy={groqDeleting}
+        onConfirm={() => void clearGroqConfig()}
+        onClose={() => setGroqClearOpen(false)}
+      />
     </>
   );
 }

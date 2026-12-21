@@ -10,7 +10,7 @@ export type ReadinessEvaluationInput = {
   firestoreProbe: FirestoreProbeResult;
   hasAdminCredentials: boolean;
   serverAuthReady: boolean;
-  geminiConfigured: boolean;
+  groqConfigured: boolean;
   turnstileConfigured: boolean;
   turnstileRequired: boolean;
   turnstileSiteKey: string;
@@ -42,14 +42,14 @@ export type ReadinessReport = {
       };
       firebaseAdmin: { ok: boolean; configured: boolean; status: "ok" | "degraded" | "unconfigured"; detail?: string };
       serverAuth: { ok: boolean; configured: boolean; status: "ok" | "degraded" | "unconfigured"; detail?: string };
-      gemini: { ok: boolean; configured: boolean; status: "ok" | "unconfigured" };
+      groq: { ok: boolean; configured: boolean; status: "ok" | "unconfigured" };
       turnstile: { ok: boolean; configured: boolean; required: boolean; status: "ok" | "degraded" | "unconfigured" };
     };
   };
   configuration: {
     firebaseAdmin: boolean;
     serverAuthReady: boolean;
-    gemini: boolean;
+    groq: boolean;
     turnstile: boolean;
     turnstileRequired: boolean;
     turnstileSiteKey: string;

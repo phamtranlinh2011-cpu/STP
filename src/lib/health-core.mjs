@@ -14,7 +14,7 @@ export function evaluateReadinessReport(input) {
   const firebaseConfigOk = Boolean(input?.firebaseConfigOk);
   const hasAdminCredentials = Boolean(input?.hasAdminCredentials);
   const serverAuthReady = Boolean(input?.serverAuthReady);
-  const geminiConfigured = Boolean(input?.geminiConfigured);
+  const groqConfigured = Boolean(input?.groqConfigured);
   const turnstileConfigured = Boolean(input?.turnstileConfigured);
   const turnstileRequired = Boolean(input?.turnstileRequired);
   const turnstileSiteKey = typeof input?.turnstileSiteKey === "string" ? input.turnstileSiteKey.trim() : "";
@@ -43,7 +43,7 @@ export function evaluateReadinessReport(input) {
       ? { ok: true, configured: true, status: "ok" }
       : { ok: false, configured: true, status: "degraded", detail: "identifier_hash_secret_incomplete" };
 
-  const geminiCheck = geminiConfigured
+  const groqCheck = groqConfigured
     ? { ok: true, configured: true, status: "ok" }
     : { ok: true, configured: false, status: "unconfigured" };
 
@@ -57,7 +57,7 @@ export function evaluateReadinessReport(input) {
       && (!hasAdminCredentials || serverAuthReady)
       && (!turnstileRequired || turnstileConfigured),
   );
-  const fullServerReady = Boolean(coreReady && hasAdminCredentials && serverAuthReady && geminiConfigured);
+  const fullServerReady = Boolean(coreReady && hasAdminCredentials && serverAuthReady && groqConfigured);
   const overallStatus = fullServerReady ? "ok" : "degraded";
   const ready = strict ? fullServerReady : coreReady;
   const mode = !coreReady
@@ -73,7 +73,7 @@ export function evaluateReadinessReport(input) {
   if (!firestoreOk) degradedReasons.push(rawProbe.detail || "firestore_unreachable");
   if (!hasAdminCredentials) degradedReasons.push("firebase_admin_unconfigured");
   else if (!serverAuthReady) degradedReasons.push("server_auth_incomplete");
-  if (!geminiConfigured) degradedReasons.push("gemini_unconfigured");
+  if (!groqConfigured) degradedReasons.push("groq_unconfigured");
   if (turnstileRequired && !turnstileConfigured) degradedReasons.push("turnstile_required_but_unconfigured");
 
   return {
@@ -103,14 +103,14 @@ export function evaluateReadinessReport(input) {
         },
         firebaseAdmin: firebaseAdminCheck,
         serverAuth: serverAuthCheck,
-        gemini: geminiCheck,
+        groq: groqCheck,
         turnstile: turnstileCheck,
       },
     },
     configuration: {
       firebaseAdmin: hasAdminCredentials,
       serverAuthReady,
-      gemini: geminiConfigured,
+      groq: groqConfigured,
       turnstile: turnstileConfigured,
       turnstileRequired,
       turnstileSiteKey,

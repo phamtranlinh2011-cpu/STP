@@ -50,10 +50,11 @@ test("rate-limit policy classifies GET /api/ranking under public-read", () => {
   assert.equal(classifyApiPolicy("/api/ranking", "GET").bucket, "public-read");
 });
 
-test("gemini fallback model is set to 3.5 and workspace shell limits onSnapshot listeners", () => {
+test("groq fallback model is configured and workspace shell limits onSnapshot listeners", () => {
+  const groqServer = fs.readFileSync(new URL("../../src/lib/groq/server.ts", import.meta.url), "utf8");
+  assert.match(groqServer, /llama-3\.3-70b-versatile/);
   const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
-  assert.match(chatRoute, /gemini-3\.5-flash/);
-  assert.doesNotMatch(chatRoute, /gemini-4-hydrogen/);
+  assert.doesNotMatch(chatRoute, /@google\/genai|gemini-4-hydrogen/);
 
   const shell = fs.readFileSync(new URL("../../src/components/layout/workspace-shell.tsx", import.meta.url), "utf8");
   const snapshotMatches = shell.match(/\bonSnapshot\s*\(/g) ?? [];

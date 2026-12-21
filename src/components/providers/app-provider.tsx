@@ -238,8 +238,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lastSyncedUid.current = null;
         lastEnsuredUid.current = null;
         setAccountStatus(null);
+        setUserRole(null);
         setUserRank("free");
         setMemberId(null);
+        setMustChangePassword(false);
         setAccountReady(!current.emailVerified || !db);
         const cachedUserPrefs = readUserLocalPreferences(current.uid).prefs;
         const initialUserPrefs = normalizePreferences({

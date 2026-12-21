@@ -51,7 +51,7 @@
     "node": "22.x"
   },
   "allowScripts": {
-    "@firebase/util@1.15.3": true,
+    "@firebase/util@1.15.4": true,
     "protobufjs@7.6.6": true
   }
 }

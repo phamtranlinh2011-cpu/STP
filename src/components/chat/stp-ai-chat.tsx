@@ -352,7 +352,7 @@ export function StpAiChat() {
                   <strong>{isEn ? "STP AI Assistant" : "Trợ lý STP AI"}</strong>
                   <span>
                     <Globe size={11} aria-hidden="true" />
-                    {isEn ? "Gemini · Google Search Grounding" : "Gemini · Tìm kiếm Google"}
+                    {isEn ? "Powered by Groq AI" : "Vận hành bởi Groq AI"}
                   </span>
                 </div>
               </div>
@@ -414,8 +414,8 @@ export function StpAiChat() {
                   <h3>{isEn ? "Hello! How can I help?" : "Xin chào! Mình có thể giúp gì?"}</h3>
                   <p>
                     {isEn
-                      ? "Ask about training points (DRL), study tips, opportunities, or let me look up fresh info via Google Search."
-                      : "Hỏi mình về điểm rèn luyện (DRL), mẹo học tập, cơ hội sinh viên hoặc tra cứu thông tin mới qua Google Search."}
+                      ? "Ask about training points (DRL), study tips, opportunities, or how to use STP effectively."
+                      : "Hỏi mình về điểm rèn luyện (DRL), mẹo học tập, cơ hội sinh viên hoặc cách sử dụng STP hiệu quả."}
                   </p>
                   <div className="ai-suggestions">
                     {prompts.map((prompt) => (
@@ -480,7 +480,7 @@ export function StpAiChat() {
                       <span />
                     </span>
                     <span className="ai-typing-label">
-                      {isEn ? "Searching & thinking..." : "Đang tra cứu & soạn trả lời..."}
+                      {isEn ? "Thinking..." : "Đang soạn trả lời..."}
                     </span>
                   </div>
                 </div>
@@ -544,8 +544,8 @@ export function StpAiChat() {
               </div>
               <div className="ai-composer-foot">
                 {isEn
-                  ? `Enter to send · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 words · Google Search`
-                  : `Nhấn Enter để gửi · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 từ · Google Search`}
+                  ? `Enter to send · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 words · Groq AI`
+                  : `Nhấn Enter để gửi · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 từ · Groq AI`}
               </div>
             </form>
           </motion.section>

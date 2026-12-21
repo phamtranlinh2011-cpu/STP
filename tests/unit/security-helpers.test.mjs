@@ -392,9 +392,13 @@ test("server routes fail closed on missing Firebase Admin and rules lock direct 
     assert.match(rules, new RegExp(`match \\/${locked}\\/[\\s\\S]*?allow create, update, delete: if false;`));
   }
   assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if false;/);
-  for (const serverOnly of ["rateLimits", "mediaUploadUsage", "mediaSignUsage", "searchUsage", "aiChatUsage", "toolSecrets"]) {
+  for (const serverOnly of ["rateLimits", "mediaUploadUsage", "mediaSignUsage", "searchUsage", "aiChatUsage", "toolSecrets", "serverSecrets"]) {
     assert.match(rules, new RegExp(`match \\/${serverOnly}\\/\\{[A-Za-z]+\\}\\s*\\{\\s*allow read, write: if false;\\s*\\}`));
   }
+
+  const aiConfigRoute = fs.readFileSync(new URL("../../src/app/api/admin/ai-config/route.ts", import.meta.url), "utf8");
+  assert.match(aiConfigRoute, /if\s*\(\s*!hasAdminCredentials\s*\)/);
+  assert.match(aiConfigRoute, /if\s*\(\s*!actor\.isSuperAdmin\s*\)/);
 });
 
 test("firestore.rules permits server-indexed search metadata on updates while keeping search fields server-immutable", async () => {

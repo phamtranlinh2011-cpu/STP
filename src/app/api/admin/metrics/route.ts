@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import { resolveGroqConfig } from "@/lib/groq/server";
 import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 
 export const runtime = "nodejs";
@@ -25,11 +26,26 @@ export async function GET(request: Request) {
       : (hasAdminDoc && accountSnap.exists && accountSnap.get("status") === "active");
     if (!actorAllowed) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     const names = ["users", "forumPosts", "news", "opportunities", "tools", "materials", "reports", "notifications", "auditLogs"];
-    const counts = await Promise.all(names.map(async (name) => {
-      const snapshot = await db.collection(name).count().get();
-      return [name, snapshot.data().count] as const;
-    }));
-    return NextResponse.json({ generatedAt: new Date().toISOString(), collections: Object.fromEntries(counts), configuration: { firebaseAdmin: true, gemini: Boolean(process.env.GEMINI_API_KEY) } }, { headers: { "Cache-Control": "no-store" } });
+    const [counts, groqConfig] = await Promise.all([
+      Promise.all(names.map(async (name) => {
+        const snapshot = await db.collection(name).count().get();
+        return [name, snapshot.data().count] as const;
+      })),
+      resolveGroqConfig(db),
+    ]);
+    return NextResponse.json(
+      {
+        generatedAt: new Date().toISOString(),
+        collections: Object.fromEntries(counts),
+        configuration: {
+          firebaseAdmin: true,
+          groq: groqConfig.configured,
+          groqSource: groqConfig.source,
+          groqModel: groqConfig.model,
+        },
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch {
     return NextResponse.json({ message: "Unable to collect monitoring metrics." }, { status: 400 });
   }

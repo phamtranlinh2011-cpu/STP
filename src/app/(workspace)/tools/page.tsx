@@ -60,8 +60,16 @@ export default function ToolsPage() {
   const lastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const listTopRef = useRef<HTMLDivElement | null>(null);
   const syncedHashRef = useRef("");
-  const isAdmin = userRole === "admin" || userRole === "super_admin";
-  const canAccessPremium = userRank === "premium" || isAdmin;
+  const isAdmin = Boolean(user && accountReady && (userRole === "admin" || userRole === "super_admin"));
+  const canAccessPremium = Boolean(user && accountReady && (userRank === "premium" || isAdmin));
+
+  useEffect(() => {
+    Promise.resolve().then(() => {
+      setUnlockedUrls({});
+      setUnlockedToolModal(null);
+      setDeniedTool(null);
+    });
+  }, [user?.uid, canAccessPremium]);
 
   useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
   useEffect(() => {
@@ -196,6 +204,10 @@ export default function ToolsPage() {
     try {
       const hasServer = await isFirebaseAdminAvailable();
       if (!hasServer) {
+        if (isPremiumToolPricing(item.pricing) && !canAccessPremium) {
+          setDeniedTool(item);
+          return;
+        }
         const directFallback = safeExternalUrl(item.sourceUrl);
         if (directFallback) {
           setUnlockedUrls(current => ({ ...current, [item.id]: directFallback }));
@@ -242,10 +254,10 @@ export default function ToolsPage() {
     {loading ? <LoadingSkeleton rows={5} label={isEn ? "Loading tools" : "Đang tải công cụ"}/> : error && items.length === 0 ? <ErrorState title={isEn ? "Tools could not be loaded" : "Không thể tải công cụ"} description={error} retry={() => void load()} retryLabel={isEn ? "Try again" : "Thử lại"}/> : (isGuest ? items.length === 0 : filtered.length === 0) ? <section className="card"><EmptyState icon={Wrench} title={isEn ? "No matching tools" : "Chưa có tool phù hợp"} description={isEn ? "Verified study and productivity tools published by STP will appear here." : "Ban quản trị STP sẽ cập nhật các công cụ học tập và tiện ích đã kiểm tra nguồn tại đây."}/></section> : <>
       {error && <div className="alert" role="status">{error}</div>}
       <div className="grid two-col-equal">{visibleItems.map(item => {
-        const safeUrl = safeExternalUrl(item.sourceUrl);
-        const unlockedUrl = unlockedUrls[item.id] || safeUrl;
+        const rawSafeUrl = safeExternalUrl(item.sourceUrl);
         const isPremium = isPremiumToolPricing(item.pricing);
-        const hasLink = Boolean(unlockedUrl || item.hasProtectedUrl);
+        const unlockedUrl = isPremium && !canAccessPremium ? null : (unlockedUrls[item.id] || rawSafeUrl);
+        const hasLink = Boolean(unlockedUrl || item.hasProtectedUrl || (isPremium && rawSafeUrl));
         return (
           <article className="card item-card" key={item.id} id={item.id}>
             <div className="item-meta">
@@ -406,7 +418,7 @@ export default function ToolsPage() {
         </section>
       </div>
     )}
-    {unlockedToolModal && (
+    {unlockedToolModal && (!isPremiumToolPricing(unlockedToolModal.item.pricing) || canAccessPremium) && (
       <div className="forum-modal-backdrop" role="presentation" onClick={() => setUnlockedToolModal(null)}>
         <section
           className="forum-composer-modal confirm-modal"

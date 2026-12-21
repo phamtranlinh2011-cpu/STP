@@ -922,6 +922,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /serverSecrets/{secretId} {
+      allow read, write: if false;
+    }
+
     match /materials/{materialId} {
       allow get: if isValidId(materialId) && (('status' in existing() && existing().status == 'published') || (isVerifiedUser() && 'authorId' in existing() && existing().authorId == request.auth.uid) || isAdmin());
       allow list: if ('status' in existing() && existing().status == 'published') || (isVerifiedUser() && 'authorId' in existing() && existing().authorId == request.auth.uid) || isAdmin();

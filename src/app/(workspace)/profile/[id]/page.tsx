@@ -236,9 +236,7 @@ export default function MemberProfilePage() {
           bio: String(data.bio || ""),
           role: String(data.role || "member"),
           rank: normalizeUserRank(
-            data.rank === "premium" || (ownUserSnap?.exists() && ownUserSnap.data().rank === "premium")
-              ? "premium"
-              : "free",
+            ownUserSnap?.exists() ? ownUserSnap.data().rank : data.rank,
           ),
           emailVerified: data.emailVerified === true,
           studentVerified: data.studentVerified === true,

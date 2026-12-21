@@ -38,9 +38,10 @@ test("buildAiUsageSummary formats Free and Premium limits consistently", () => {
   });
 });
 
-test("chat route refunds quota on failed or empty Gemini responses and bookmarks uses constant", () => {
+test("chat route uses Groq API, refunds quota on failed or empty responses, and bookmarks uses constant", () => {
   const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
-  assert.match(chatRoute, /gemini-3\.5-flash/);
+  assert.match(chatRoute, /callGroqChat/);
+  assert.match(chatRoute, /resolveGroqConfig/);
   const refundMatches = chatRoute.match(/\bawait\s+refundQuota\s*\(\s*\)/g) ?? [];
   assert.equal(refundMatches.length >= 2, true, "chat route must call refundQuota on both empty reply and catch block");
 
