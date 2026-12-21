@@ -521,8 +521,8 @@ export async function callGroqChat(input: {
     body: JSON.stringify({
       model: input.model || DEFAULT_GROQ_MODEL,
       messages,
-      temperature: 0.6,
-      max_tokens: 1600,
+      temperature: 0.5,
+      max_tokens: 1024,
     }),
     cache: "no-store",
     signal: AbortSignal.timeout(25_000),

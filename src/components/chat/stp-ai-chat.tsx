@@ -130,10 +130,36 @@ function RichMessageText({ text }: { text: string }) {
   };
 
   lines.forEach((rawLine, index) => {
-    const line = rawLine.trim();
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushList();
+      return;
+    }
+
+    if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+      flushList();
+      return;
+    }
+
+    if (/^\|?[\s:-]+\|[\s|:-]*$/.test(trimmed)) {
+      flushList();
+      return;
+    }
+
+    let line = trimmed.replace(/^>\s*/, "");
     if (!line) {
       flushList();
       return;
+    }
+
+    if (line.startsWith("|") && line.endsWith("|") && line.length > 2) {
+      const cells = line
+        .slice(1, -1)
+        .split("|")
+        .map((cell) => cell.trim())
+        .filter(Boolean);
+      if (cells.length === 0) return;
+      line = `- ${cells.join(" — ")}`;
     }
 
     const bulletMatch = line.match(/^[-*•]\s+(.+)$/);
@@ -240,9 +266,9 @@ export function StpAiChat() {
       messages[messages.length - 1].text === text
         ? messages.slice(0, -1)
         : messages;
-    const historySnapshot = baseHistory.slice(-16).map((m) => ({
+    const historySnapshot = baseHistory.slice(-6).map((m) => ({
       role: m.role,
-      text: m.text,
+      text: m.text.slice(0, 1000),
     }));
 
     if (!isRetry) {
@@ -523,7 +549,7 @@ export function StpAiChat() {
                 <textarea
                   ref={inputRef}
                   rows={1}
-                  maxLength={10000}
+                  maxLength={4000}
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={handleKeyDown}
