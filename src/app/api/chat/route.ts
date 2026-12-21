@@ -115,13 +115,6 @@ export async function POST(request: Request) {
   };
 
   try {
-    if (!hasAdminCredentials) {
-      return NextResponse.json(
-        { message: "Trợ lý AI tạm thời không khả dụng vì máy chủ chưa cấu hình Firebase Admin." },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
     const authorization = request.headers.get("authorization") || "";
     const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
     if (!token) {
@@ -154,6 +147,57 @@ export async function POST(request: Request) {
     }
 
     const auth = adminAuth();
+    if (!hasAdminCredentials) {
+      try {
+        const decoded = await auth.verifyIdToken(token, false);
+        const isSuper = decoded.email_verified === true
+          && decoded.mustChangePassword !== true
+          && isBootstrappedSuperAdminIdentity(decoded.email, true);
+        if (isSuper) {
+          const groqConfig = await resolveGroqConfig(null);
+          if (!groqConfig.configured || !groqConfig.apiKey) {
+            return NextResponse.json(
+              { message: "Trợ lý AI chưa sẵn sàng. Hãy vào Giám sát hệ thống (/admin/monitoring) để nhập GROQ_API_KEY." },
+              { status: 503, headers: { "Cache-Control": "no-store" } },
+            );
+          }
+          const history = normalizeHistory(body.history);
+          const localeHint = body.locale === "en"
+            ? "\n\nƯu tiên trả lời bằng tiếng Anh nếu người dùng dùng giao diện tiếng Anh và câu hỏi viết bằng tiếng Anh."
+            : "";
+          const result = await callGroqChat({
+            apiKey: groqConfig.apiKey,
+            model: groqConfig.model,
+            systemInstruction: SYSTEM_INSTRUCTION + localeHint,
+            history,
+            message,
+          });
+          const reply = result.reply.trim();
+          if (!reply) {
+            return NextResponse.json(
+              { message: "Trợ lý AI chưa thể tạo câu trả lời cho yêu cầu này. Hãy thử diễn đạt lại." },
+              { status: 502, headers: { "Cache-Control": "no-store" } },
+            );
+          }
+          return NextResponse.json(
+            {
+              reply,
+              sources: [],
+              rank: "premium",
+              usage: buildAiUsageSummary({ used: 0, isPremium: true }),
+            },
+            { status: 200, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+      } catch (fallbackErr) {
+        if (fallbackErr instanceof GroqApiError) throw fallbackErr;
+      }
+      return NextResponse.json(
+        { message: "Trợ lý AI tạm thời không khả dụng vì máy chủ chưa cấu hình Firebase Admin." },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     const decoded = await auth.verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) {
       return NextResponse.json(

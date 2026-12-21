@@ -3,13 +3,19 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import {
+  clearRuntimeGroqConfig,
   clearStoredGroqConfig,
   resolveGroqConfig,
+  saveRuntimeGroqConfig,
   saveStoredGroqConfig,
   validateGroqApiKey,
   validateGroqModel,
 } from "@/lib/groq/server";
-import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
+import {
+  enforceSharedUserRateLimit,
+  getEdgeBurstLimiter,
+  rateLimitHeaders,
+} from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,34 +25,64 @@ type VerifiedAdmin = {
   email: string;
   role: "admin" | "super_admin";
   isSuperAdmin: boolean;
-  db: ReturnType<typeof adminDb>;
+  db: ReturnType<typeof adminDb> | null;
 };
 
 async function requireAdminActor(request: Request): Promise<VerifiedAdmin | NextResponse> {
-  if (!hasAdminCredentials) {
-    return NextResponse.json(
-      {
-        message: "Máy chủ chưa cấu hình FIREBASE_SERVICE_ACCOUNT_JSON nên chưa thể quản lý khóa Groq API trên hệ thống.",
-      },
-      { status: 503, headers: { "Cache-Control": "no-store" } },
-    );
-  }
-
   const authorization = request.headers.get("authorization") || "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   if (!token) {
-    return NextResponse.json({ message: "Vui lòng đăng nhập lại." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      { message: "Vui lòng đăng nhập lại." },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  if (!hasAdminCredentials) {
+    try {
+      const decoded = await adminAuth().verifyIdToken(token, false);
+      if (decoded.email_verified !== true || decoded.mustChangePassword === true) {
+        return NextResponse.json(
+          { message: "Bạn không có quyền truy cập khu vực này." },
+          { status: 403, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      const email = String(decoded.email || "").trim().toLowerCase();
+      const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(email, true);
+      const tokenRole = typeof decoded.role === "string" ? decoded.role : "";
+      if (isBootstrappedSuper || tokenRole === "super_admin") {
+        return { uid: decoded.uid, email, role: "super_admin", isSuperAdmin: true, db: null };
+      }
+      if (tokenRole === "admin") {
+        return { uid: decoded.uid, email, role: "admin", isSuperAdmin: false, db: null };
+      }
+      return NextResponse.json(
+        { message: "Chỉ quản trị viên mới được phép truy cập." },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    } catch {
+      return NextResponse.json(
+        { message: "Phiên đăng nhập không hợp lệ." },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
+      );
+    }
   }
 
   try {
     const auth = adminAuth();
     const decoded = await auth.verifyIdToken(token, true);
     if (decoded.email_verified !== true || decoded.mustChangePassword === true) {
-      return NextResponse.json({ message: "Bạn không có quyền truy cập khu vực này." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json(
+        { message: "Bạn không có quyền truy cập khu vực này." },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
     }
     const account = await auth.getUser(decoded.uid);
     if (account.disabled) {
-      return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json(
+        { message: "Tài khoản đã bị vô hiệu hóa." },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
     const db = adminDb();
@@ -73,10 +109,33 @@ async function requireAdminActor(request: Request): Promise<VerifiedAdmin | Next
       return { uid: decoded.uid, email, role, isSuperAdmin: role === "super_admin", db };
     }
 
-    return NextResponse.json({ message: "Chỉ quản trị viên mới được phép truy cập." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      { message: "Chỉ quản trị viên mới được phép truy cập." },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
+    );
   } catch {
-    return NextResponse.json({ message: "Phiên đăng nhập không hợp lệ." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      { message: "Phiên đăng nhập không hợp lệ." },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
+    );
   }
+}
+
+async function checkRateLimit(actor: VerifiedAdmin) {
+  if (actor.db) {
+    return enforceSharedUserRateLimit(actor.db, actor.uid, "admin-ai-config", {
+      limit: 15,
+      windowMs: 60_000,
+    });
+  }
+  return getEdgeBurstLimiter().consume(`admin-ai-config:${actor.uid}`, {
+    bucket: "admin-ai-config",
+    limit: 15,
+    windowMs: 60_000,
+    penaltyThreshold: 8,
+    penaltyMs: 180_000,
+    maxBodyBytes: 8_192,
+  });
 }
 
 export async function GET(request: Request) {
@@ -89,14 +148,17 @@ export async function GET(request: Request) {
       {
         configured: resolved.configured,
         source: resolved.source,
+        persistent: resolved.persistent,
         maskedKey: resolved.maskedKey,
         model: resolved.model,
         defaultModel: resolved.defaultModel,
         envConfigured: resolved.envConfigured,
         adminConfigured: resolved.adminConfigured,
+        memoryConfigured: resolved.memoryConfigured,
         updatedAt: resolved.updatedAt,
         updatedByEmail: resolved.updatedByEmail,
         canManage: actor.isSuperAdmin,
+        storageMode: actor.db ? "firestore" : "memory",
       },
       { headers: { "Cache-Control": "no-store" } },
     );
@@ -119,10 +181,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const rate = await enforceSharedUserRateLimit(actor.db, actor.uid, "admin-ai-config", {
-    limit: 15,
-    windowMs: 60_000,
-  });
+  const rate = await checkRateLimit(actor);
   if (!rate.allowed) {
     return NextResponse.json(
       { message: "Thao tác quá nhanh. Vui lòng thử lại sau ít giây." },
@@ -162,27 +221,35 @@ export async function POST(request: Request) {
   }
 
   try {
-    const updated = await saveStoredGroqConfig(actor.db, {
-      apiKey: rawKey || undefined,
-      model: modelCheck.value,
-      actorUid: actor.uid,
-      actorEmail: actor.email,
-    });
+    const updated = actor.db
+      ? await saveStoredGroqConfig(actor.db, {
+          apiKey: rawKey || undefined,
+          model: modelCheck.value,
+          actorUid: actor.uid,
+          actorEmail: actor.email,
+        })
+      : await saveRuntimeGroqConfig({
+          apiKey: rawKey || undefined,
+          model: modelCheck.value,
+          actorEmail: actor.email,
+        });
 
-    await actor.db.collection("auditLogs").add({
-      actorUid: actor.uid,
-      actorRole: actor.role,
-      action: "ai_config.update",
-      entityType: "settings",
-      entityId: "aiConfig",
-      summary: rawKey
-        ? `Updated Groq API key (${updated.maskedKey}) and model (${updated.model})`
-        : `Updated Groq model (${updated.model})`,
-      createdAt: FieldValue.serverTimestamp(),
-    });
+    if (actor.db) {
+      await actor.db.collection("auditLogs").add({
+        actorUid: actor.uid,
+        actorRole: actor.role,
+        action: "ai_config.update",
+        entityType: "settings",
+        entityId: "aiConfig",
+        summary: rawKey
+          ? `Updated Groq API key (${updated.maskedKey}) and model (${updated.model})`
+          : `Updated Groq model (${updated.model})`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     return NextResponse.json(
-      { ...updated, canManage: true },
+      { ...updated, canManage: true, storageMode: actor.db ? "firestore" : "memory" },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
@@ -207,10 +274,7 @@ export async function DELETE(request: Request) {
     );
   }
 
-  const rate = await enforceSharedUserRateLimit(actor.db, actor.uid, "admin-ai-config", {
-    limit: 15,
-    windowMs: 60_000,
-  });
+  const rate = await checkRateLimit(actor);
   if (!rate.allowed) {
     return NextResponse.json(
       { message: "Thao tác quá nhanh. Vui lòng thử lại sau ít giây." },
@@ -219,20 +283,24 @@ export async function DELETE(request: Request) {
   }
 
   try {
-    const cleared = await clearStoredGroqConfig(actor.db);
+    const cleared = actor.db
+      ? await clearStoredGroqConfig(actor.db)
+      : await clearRuntimeGroqConfig();
 
-    await actor.db.collection("auditLogs").add({
-      actorUid: actor.uid,
-      actorRole: actor.role,
-      action: "ai_config.clear",
-      entityType: "settings",
-      entityId: "aiConfig",
-      summary: "Cleared admin-managed Groq API key",
-      createdAt: FieldValue.serverTimestamp(),
-    });
+    if (actor.db) {
+      await actor.db.collection("auditLogs").add({
+        actorUid: actor.uid,
+        actorRole: actor.role,
+        action: "ai_config.clear",
+        entityType: "settings",
+        entityId: "aiConfig",
+        summary: "Cleared admin-managed Groq API key",
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     return NextResponse.json(
-      { ...cleared, canManage: true },
+      { ...cleared, canManage: true, storageMode: actor.db ? "firestore" : "memory" },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch {

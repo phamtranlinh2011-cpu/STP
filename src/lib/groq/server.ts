@@ -6,7 +6,19 @@ export const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/co
 export const AI_CONFIG_COLLECTION = "serverSecrets";
 export const AI_CONFIG_DOC_ID = "aiConfig";
 
-export type GroqKeySource = "env" | "admin" | "none";
+export type GroqKeySource = "env" | "admin" | "memory" | "none";
+
+type RuntimeMemoryGroqConfig = {
+  apiKey: string;
+  model: string;
+  maskedKey: string;
+  updatedAt: string;
+  updatedByEmail: string;
+};
+
+const groqRuntimeHost = globalThis as typeof globalThis & {
+  __stpRuntimeGroqConfig?: RuntimeMemoryGroqConfig | null;
+};
 
 export type GroqStoredConfigRecord = {
   ciphertext: string;
@@ -23,11 +35,13 @@ export type GroqStoredConfigRecord = {
 export type GroqConfigStatus = {
   configured: boolean;
   source: GroqKeySource;
+  persistent: boolean;
   maskedKey: string;
   model: string;
   defaultModel: string;
   envConfigured: boolean;
   adminConfigured: boolean;
+  memoryConfigured: boolean;
   updatedAt: string | null;
   updatedByEmail: string | null;
 };
@@ -231,21 +245,25 @@ export async function resolveGroqConfig(db?: Firestore | null): Promise<Resolved
   const envKey = process.env.GROQ_API_KEY?.trim() || "";
   const envModel = process.env.GROQ_MODEL?.trim() || "";
   const stored = db ? await getStoredGroqConfig(db).catch(() => null) : null;
+  const mem = groqRuntimeHost.__stpRuntimeGroqConfig ?? null;
   const adminConfigured = Boolean(stored?.apiKey);
+  const memoryConfigured = Boolean(mem?.apiKey);
   const envConfigured = Boolean(envKey);
 
   if (envConfigured) {
     return {
       configured: true,
       source: "env",
+      persistent: true,
       apiKey: envKey,
       maskedKey: maskGroqApiKey(envKey),
-      model: envModel || stored?.model || DEFAULT_GROQ_MODEL,
+      model: envModel || stored?.model || mem?.model || DEFAULT_GROQ_MODEL,
       defaultModel: DEFAULT_GROQ_MODEL,
       envConfigured: true,
       adminConfigured,
-      updatedAt: stored?.updatedAt ?? null,
-      updatedByEmail: stored?.updatedByEmail ?? null,
+      memoryConfigured,
+      updatedAt: stored?.updatedAt ?? mem?.updatedAt ?? null,
+      updatedByEmail: stored?.updatedByEmail ?? mem?.updatedByEmail ?? null,
     };
   }
 
@@ -253,29 +271,94 @@ export async function resolveGroqConfig(db?: Firestore | null): Promise<Resolved
     return {
       configured: true,
       source: "admin",
+      persistent: true,
       apiKey: stored.apiKey,
       maskedKey: stored.maskedKey || maskGroqApiKey(stored.apiKey),
       model: envModel || stored.model || DEFAULT_GROQ_MODEL,
       defaultModel: DEFAULT_GROQ_MODEL,
       envConfigured: false,
       adminConfigured: true,
+      memoryConfigured,
       updatedAt: stored.updatedAt,
       updatedByEmail: stored.updatedByEmail,
+    };
+  }
+
+  if (memoryConfigured && mem?.apiKey) {
+    return {
+      configured: true,
+      source: "memory",
+      persistent: false,
+      apiKey: mem.apiKey,
+      maskedKey: mem.maskedKey || maskGroqApiKey(mem.apiKey),
+      model: envModel || mem.model || DEFAULT_GROQ_MODEL,
+      defaultModel: DEFAULT_GROQ_MODEL,
+      envConfigured: false,
+      adminConfigured: false,
+      memoryConfigured: true,
+      updatedAt: mem.updatedAt,
+      updatedByEmail: mem.updatedByEmail,
     };
   }
 
   return {
     configured: false,
     source: "none",
+    persistent: false,
     apiKey: null,
     maskedKey: "",
     model: envModel || DEFAULT_GROQ_MODEL,
     defaultModel: DEFAULT_GROQ_MODEL,
     envConfigured: false,
     adminConfigured: false,
+    memoryConfigured: false,
     updatedAt: stored?.updatedAt ?? null,
     updatedByEmail: stored?.updatedByEmail ?? null,
   };
+}
+
+function toPublicStatus(resolved: ResolvedGroqRuntime): GroqConfigStatus {
+  return {
+    configured: resolved.configured,
+    source: resolved.source,
+    persistent: resolved.persistent,
+    maskedKey: resolved.maskedKey,
+    model: resolved.model,
+    defaultModel: resolved.defaultModel,
+    envConfigured: resolved.envConfigured,
+    adminConfigured: resolved.adminConfigured,
+    memoryConfigured: resolved.memoryConfigured,
+    updatedAt: resolved.updatedAt,
+    updatedByEmail: resolved.updatedByEmail,
+  };
+}
+
+export async function saveRuntimeGroqConfig(input: {
+  apiKey?: string;
+  model?: string;
+  actorEmail: string;
+}): Promise<GroqConfigStatus> {
+  const existing = groqRuntimeHost.__stpRuntimeGroqConfig ?? null;
+  const nextApiKey = typeof input.apiKey === "string" && input.apiKey.trim()
+    ? input.apiKey.trim()
+    : existing?.apiKey || "";
+  if (!nextApiKey) {
+    throw new Error("Vui lòng nhập Groq API key.");
+  }
+  const nextModel = typeof input.model === "string" ? input.model.trim() : "";
+  groqRuntimeHost.__stpRuntimeGroqConfig = {
+    apiKey: nextApiKey,
+    model: nextModel,
+    maskedKey: maskGroqApiKey(nextApiKey),
+    updatedAt: new Date().toISOString(),
+    updatedByEmail: input.actorEmail,
+  };
+  return toPublicStatus(await resolveGroqConfig(null));
+}
+
+export async function clearRuntimeGroqConfig(): Promise<GroqConfigStatus> {
+  groqRuntimeHost.__stpRuntimeGroqConfig = null;
+  return toPublicStatus(await resolveGroqConfig(null));
 }
 
 export async function saveStoredGroqConfig(
@@ -321,34 +404,12 @@ export async function saveStoredGroqConfig(
     { merge: true },
   );
 
-  const resolved = await resolveGroqConfig(db);
-  return {
-    configured: resolved.configured,
-    source: resolved.source,
-    maskedKey: resolved.maskedKey,
-    model: resolved.model,
-    defaultModel: resolved.defaultModel,
-    envConfigured: resolved.envConfigured,
-    adminConfigured: resolved.adminConfigured,
-    updatedAt: resolved.updatedAt,
-    updatedByEmail: resolved.updatedByEmail,
-  };
+  return toPublicStatus(await resolveGroqConfig(db));
 }
 
 export async function clearStoredGroqConfig(db: Firestore): Promise<GroqConfigStatus> {
   await db.collection(AI_CONFIG_COLLECTION).doc(AI_CONFIG_DOC_ID).delete();
-  const resolved = await resolveGroqConfig(db);
-  return {
-    configured: resolved.configured,
-    source: resolved.source,
-    maskedKey: resolved.maskedKey,
-    model: resolved.model,
-    defaultModel: resolved.defaultModel,
-    envConfigured: resolved.envConfigured,
-    adminConfigured: resolved.adminConfigured,
-    updatedAt: resolved.updatedAt,
-    updatedByEmail: resolved.updatedByEmail,
-  };
+  return toPublicStatus(await resolveGroqConfig(db));
 }
 
 export async function callGroqChat(input: {
