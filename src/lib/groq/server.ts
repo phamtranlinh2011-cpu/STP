@@ -1,10 +1,94 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 
-export const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
+export const DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b";
 export const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
+export const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
 export const AI_CONFIG_COLLECTION = "serverSecrets";
 export const AI_CONFIG_DOC_ID = "aiConfig";
+
+export type GroqModelOption = {
+  id: string;
+  label: string;
+};
+
+const KNOWN_GROQ_MODEL_LABELS: Record<string, string> = {
+  "openai/gpt-oss-20b": "GPT-OSS 20B (Mặc định)",
+  "openai/gpt-oss-120b": "GPT-OSS 120B",
+  "qwen/qwen3.8-27b": "Qwen 3.8 27B",
+  "llama-3.3-70b-versatile": "Llama 3.3 70B Versatile",
+  "llama-3.1-8b-instant": "Llama 3.1 8B Instant",
+};
+
+const NON_CHAT_MODEL_PATTERN = /whisper|orpheus|prompt-guard|safeguard|tts|embed|guard|playai|distil-whisper|moderation/i;
+
+export const DEFAULT_GROQ_MODEL_OPTIONS: GroqModelOption[] = [
+  { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (Mặc định) · openai/gpt-oss-20b" },
+  { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B · openai/gpt-oss-120b" },
+  { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B · qwen/qwen3.8-27b" },
+];
+
+function formatGroqModelLabel(id: string): string {
+  const known = KNOWN_GROQ_MODEL_LABELS[id];
+  return known ? `${known} · ${id}` : id;
+}
+
+export async function listActiveGroqModels(apiKey?: string | null): Promise<GroqModelOption[]> {
+  const trimmedKey = typeof apiKey === "string" ? apiKey.trim() : "";
+  if (!trimmedKey) {
+    return DEFAULT_GROQ_MODEL_OPTIONS;
+  }
+
+  try {
+    const response = await fetch(GROQ_MODELS_URL, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${trimmedKey}`,
+        "Content-Type": "application/json",
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(5_000),
+    });
+
+    if (!response.ok) {
+      return DEFAULT_GROQ_MODEL_OPTIONS;
+    }
+
+    const payload = (await response.json().catch(() => ({}))) as {
+      data?: Array<{ id?: unknown; active?: unknown }>;
+    };
+
+    const ids = new Set<string>();
+    for (const item of Array.isArray(payload.data) ? payload.data : []) {
+      if (!item || typeof item !== "object") continue;
+      if (item.active === false) continue;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id || !validateGroqModel(id).ok) continue;
+      if (NON_CHAT_MODEL_PATTERN.test(id)) continue;
+      ids.add(id);
+    }
+
+    if (ids.size === 0) {
+      return DEFAULT_GROQ_MODEL_OPTIONS;
+    }
+
+    const sortedIds = Array.from(ids).sort((a, b) => {
+      if (a === DEFAULT_GROQ_MODEL) return -1;
+      if (b === DEFAULT_GROQ_MODEL) return 1;
+      const aKnown = a in KNOWN_GROQ_MODEL_LABELS ? 0 : 1;
+      const bKnown = b in KNOWN_GROQ_MODEL_LABELS ? 0 : 1;
+      if (aKnown !== bKnown) return aKnown - bKnown;
+      return a.localeCompare(b);
+    });
+
+    return sortedIds.map((id) => ({
+      id,
+      label: formatGroqModelLabel(id),
+    }));
+  } catch {
+    return DEFAULT_GROQ_MODEL_OPTIONS;
+  }
+}
 
 export type GroqKeySource = "env" | "admin" | "memory" | "none";
 

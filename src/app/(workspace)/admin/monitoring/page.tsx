@@ -35,6 +35,19 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 
+type GroqModelOption = {
+  id: string;
+  label: string;
+};
+
+const DEFAULT_GROQ_MODEL_FALLBACK = "openai/gpt-oss-20b";
+
+const FALLBACK_GROQ_MODELS: GroqModelOption[] = [
+  { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (Mặc định) · openai/gpt-oss-20b" },
+  { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B · openai/gpt-oss-120b" },
+  { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B · qwen/qwen3.8-27b" },
+];
+
 type GroqConfigView = {
   configured: boolean;
   source: "env" | "admin" | "memory" | "none";
@@ -49,6 +62,7 @@ type GroqConfigView = {
   updatedByEmail: string | null;
   canManage: boolean;
   storageMode: "firestore" | "memory";
+  availableModels?: GroqModelOption[];
 };
 
 type ServerConfiguration = {
@@ -110,7 +124,7 @@ export default function AdminMonitoringPage() {
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [groqConfig, setGroqConfig] = useState<GroqConfigView | null>(null);
   const [groqApiKeyInput, setGroqApiKeyInput] = useState("");
-  const [groqModelInput, setGroqModelInput] = useState("");
+  const [groqModelInput, setGroqModelInput] = useState(DEFAULT_GROQ_MODEL_FALLBACK);
   const [groqSaving, setGroqSaving] = useState(false);
   const [groqDeleting, setGroqDeleting] = useState(false);
   const [groqClearOpen, setGroqClearOpen] = useState(false);
@@ -169,7 +183,7 @@ export default function AdminMonitoringPage() {
         if (aiConfigRes?.ok) {
           const cfgPayload = (await aiConfigRes.json()) as GroqConfigView;
           setGroqConfig(cfgPayload);
-          setGroqModelInput(cfgPayload.model === cfgPayload.defaultModel ? "" : cfgPayload.model);
+          setGroqModelInput(cfgPayload.model || cfgPayload.defaultModel || DEFAULT_GROQ_MODEL_FALLBACK);
         } else {
           setGroqConfig(null);
         }
@@ -178,7 +192,7 @@ export default function AdminMonitoringPage() {
         if (aiConfigRes?.ok) {
           const cfgPayload = (await aiConfigRes.json()) as GroqConfigView;
           setGroqConfig(cfgPayload);
-          setGroqModelInput(cfgPayload.model === cfgPayload.defaultModel ? "" : cfgPayload.model);
+          setGroqModelInput(cfgPayload.model || cfgPayload.defaultModel || DEFAULT_GROQ_MODEL_FALLBACK);
         } else {
           setGroqConfig(null);
         }
@@ -273,6 +287,31 @@ export default function AdminMonitoringPage() {
     };
   }, [metrics]);
 
+  const groqModelOptions = useMemo(() => {
+    const base = groqConfig?.availableModels?.length
+      ? groqConfig.availableModels
+      : FALLBACK_GROQ_MODELS;
+    const activeDefault = groqConfig?.defaultModel || DEFAULT_GROQ_MODEL_FALLBACK;
+    const seen = new Set<string>();
+    const list: GroqModelOption[] = [];
+    for (const option of base) {
+      if (!option?.id || seen.has(option.id)) continue;
+      seen.add(option.id);
+      list.push(option);
+    }
+    if (!seen.has(activeDefault)) {
+      seen.add(activeDefault);
+      list.unshift({
+        id: activeDefault,
+        label: `GPT-OSS 20B (${isEn ? "Default" : "Mặc định"}) · ${activeDefault}`,
+      });
+    }
+    if (groqModelInput && !seen.has(groqModelInput)) {
+      list.push({ id: groqModelInput, label: groqModelInput });
+    }
+    return list;
+  }, [groqConfig, groqModelInput, isEn]);
+
   async function saveGroqConfig(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!auth?.currentUser || !isSuperAdmin || groqSaving) return;
@@ -308,7 +347,7 @@ export default function AdminMonitoringPage() {
       setGroqApiKeyInput("");
       const nextCfg = payload as GroqConfigView;
       setGroqConfig(nextCfg);
-      setGroqModelInput(nextCfg.model === nextCfg.defaultModel ? "" : nextCfg.model);
+      setGroqModelInput(nextCfg.model || nextCfg.defaultModel || DEFAULT_GROQ_MODEL_FALLBACK);
       setMetrics((prev) =>
         prev
           ? {
@@ -536,8 +575,7 @@ export default function AdminMonitoringPage() {
             </div>
           </div>
 
-          <div className="grid two-col-equal" style={{ marginBottom: 18 }}>
-            <section className="card card-pad">
+          <section className="card card-pad" style={{ marginBottom: 18 }}>
               <div className="panel-head">
                 <div>
                   <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -705,75 +743,6 @@ export default function AdminMonitoringPage() {
                   </span>
                 </div>
               </div>
-            </section>
-
-            <section className="card card-pad">
-              <div className="panel-head">
-                <div>
-                  <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <KeyRound size={17} aria-hidden="true" />
-                    {isEn ? "Environment configuration guide" : "Cấu hình khóa & biến môi trường"}
-                  </h2>
-                  <p className="section-subtitle">
-                    {isEn
-                      ? "Server secrets are managed outside the browser to prevent credential exposure."
-                      : "Khóa bí mật chỉ được thiết lập ở môi trường máy chủ để tránh lộ qua trình duyệt."}
-                  </p>
-                </div>
-              </div>
-
-              <div className="settings-note">
-                <Lock size={16} aria-hidden="true" />
-                <span>
-                  {isEn
-                    ? "Firebase Admin credentials must be set in hosting Secrets. Super Admins can assign an encrypted Groq API key below (an environment GROQ_API_KEY overrides it)."
-                    : "Khóa Firebase Admin chỉ nên đặt trong Secrets / Environment Variables của máy chủ. Super Admin có thể gán Groq API Key (mã hóa phía máy chủ) ở khung bên dưới; nếu biến GROQ_API_KEY có sẵn trên máy chủ thì sẽ được ưu tiên."}
-                </span>
-              </div>
-
-              <div className="monitoring-env-list">
-                <div className="monitoring-env-row">
-                  <div className="monitoring-env-head">
-                    <code className="monitoring-env-code">GROQ_API_KEY</code>
-                    <span className={`badge ${metrics.configuration.groq ? "badge-green" : "badge-red"}`}>
-                      {metrics.configuration.groq ? (isEn ? "Set" : "Đã có") : isEn ? "Required for AI" : "Cần cho AI"}
-                    </span>
-                  </div>
-                  <p>
-                    {isEn
-                      ? "Enables server-side /api/chat powered by Groq. Optional GROQ_MODEL overrides default (llama-3.3-70b-versatile)."
-                      : "Kích hoạt STP AI (/api/chat) qua Groq. Có thể kèm GROQ_MODEL (mặc định llama-3.3-70b-versatile)."}
-                  </p>
-                </div>
-
-                <div className="monitoring-env-row">
-                  <div className="monitoring-env-head">
-                    <code className="monitoring-env-code">FIREBASE_SERVICE_ACCOUNT_JSON</code>
-                    <span className={`badge ${metrics.configuration.firebaseAdmin ? "badge-green" : "badge-amber"}`}>
-                      {metrics.configuration.firebaseAdmin ? (isEn ? "Set" : "Đã có") : isEn ? "Optional" : "Tùy chọn"}
-                    </span>
-                  </div>
-                  <p>
-                    {isEn
-                      ? "Enables server-side Firebase Admin APIs and disabling Auth users directly. On Google Cloud, prefer Application Default Credentials (IAM) over static keys."
-                      : "Bật API quản trị phía máy chủ (khóa Auth trực tiếp, thống kê server). Trên Google Cloud nên dùng IAM / Application Default Credentials nếu có."}
-                  </p>
-                </div>
-
-                <div className="monitoring-env-row">
-                  <div className="monitoring-env-head">
-                    <code className="monitoring-env-code">IDENTIFIER_HASH_SECRET</code>
-                    <span className={`badge ${metrics.configuration.serverAuthReady ? "badge-green" : "badge-amber"}`}>
-                      {metrics.configuration.serverAuthReady ? (isEn ? "Ready" : "Sẵn sàng") : ">= 32 chars"}
-                    </span>
-                  </div>
-                  <p>
-                    {isEn
-                      ? "Random 32+ character secret used with Firebase Admin for rate-limited server auth & privacy hashing."
-                      : "Chuỗi bí mật ngẫu nhiên từ 32 ký tự trở lên dùng cùng Firebase Admin để băm định danh an toàn."}
-                  </p>
-                </div>
-              </div>
 
               <div className="monitoring-quick-links">
                 <Link href="/admin/audit" className="btn btn-outline">
@@ -787,8 +756,7 @@ export default function AdminMonitoringPage() {
                   </Link>
                 )}
               </div>
-            </section>
-          </div>
+          </section>
 
           <section className="card card-pad" style={{ marginBottom: 18 }}>
             <div className="panel-head">
@@ -797,64 +765,11 @@ export default function AdminMonitoringPage() {
                   <Sparkles size={17} aria-hidden="true" />
                   {isEn ? "Groq API key management" : "Gán Groq API Key (Admin)"}
                 </h2>
-                <p className="section-subtitle">
-                  {isEn
-                    ? "Store an encrypted Groq API key server-side without exposing it back to browsers."
-                    : "Lưu khóa Groq API đã mã hóa phía máy chủ; khóa đầy đủ không bao giờ hiển thị lại ra trình duyệt."}
-                </p>
               </div>
-              <span className={`badge ${groqConfig?.configured || metrics.configuration.groq ? "badge-green" : "badge-red"}`}>
-                {groqConfig?.source === "env"
-                  ? isEn ? "Source: Env var" : "Nguồn: Biến môi trường"
-                  : groqConfig?.source === "admin"
-                    ? isEn ? "Source: Admin key" : "Nguồn: Admin đã gán"
-                    : groqConfig?.source === "memory"
-                      ? isEn ? "Source: Server memory" : "Nguồn: Bộ nhớ máy chủ (tạm)"
-                      : metrics.configuration.groq
-                        ? isEn ? "Configured" : "Đã cấu hình"
-                        : isEn ? "Not configured" : "Chưa cấu hình"}
-              </span>
             </div>
 
             {groqError && <div className="alert" role="alert" style={{ marginBottom: 12 }}>{groqError}</div>}
             {groqMessage && <div className="alert success" role="status" style={{ marginBottom: 12 }}>{groqMessage}</div>}
-
-            {!metrics.configuration.firebaseAdmin && (
-              <div className="settings-note" style={{ marginBottom: 14 }}>
-                <Lock size={16} aria-hidden="true" />
-                <span>
-                  {isEn
-                    ? "Running without FIREBASE_SERVICE_ACCOUNT_JSON: keys entered here are kept only in temporary server memory (never in your browser or public database) and reset when the server restarts. Super Admin can test STP AI immediately; set GROQ_API_KEY in Secrets or configure Firebase Admin for permanent storage and full member access."
-                    : "Máy chủ chưa có FIREBASE_SERVICE_ACCOUNT_JSON nên khóa bạn nhập sẽ được giữ tạm trong bộ nhớ máy chủ (không lưu trên trình duyệt hay bảng công khai) và mất khi máy chủ khởi động lại. Super Admin có thể dùng thử STP AI ngay sau khi lưu; để lưu vĩnh viễn và mở cho mọi thành viên, hãy đặt GROQ_API_KEY trong Secrets hoặc cấu hình Firebase Admin."}
-                </span>
-              </div>
-            )}
-
-            <div className="monitoring-env-list" style={{ marginBottom: 14 }}>
-              <div className="monitoring-env-row">
-                <div className="monitoring-env-head">
-                  <code className="monitoring-env-code">
-                    {groqConfig?.maskedKey || (isEn ? "No key assigned" : "Chưa có khóa")}
-                  </code>
-                  <span className="badge badge-blue">
-                    {groqConfig?.model || "llama-3.3-70b-versatile"}
-                  </span>
-                </div>
-                <p>
-                  {groqConfig?.envConfigured
-                    ? isEn
-                      ? "GROQ_API_KEY is set in server environment variables and takes priority over any web-entered key."
-                      : "Biến môi trường GROQ_API_KEY đang bật và được ưu tiên cao hơn khóa nhập trên web."
-                    : (groqConfig?.adminConfigured || groqConfig?.memoryConfigured) && groqConfig.updatedAt
-                      ? isEn
-                        ? `Saved by ${groqConfig.updatedByEmail || "Super Admin"} · ${formatDateTime(groqConfig.updatedAt, "en-US")}${groqConfig.source === "memory" ? " (temporary server memory)" : ""}`
-                        : `Đã lưu bởi ${groqConfig.updatedByEmail || "Super Admin"} · ${formatDateTime(groqConfig.updatedAt, "vi-VN")}${groqConfig.source === "memory" ? " (tạm trên bộ nhớ máy chủ)" : ""}`
-                      : isEn
-                        ? "No key assigned from the web panel yet."
-                        : "Chưa có khóa nào được nhập trên web."}
-                </p>
-              </div>
-            </div>
 
             {!isSuperAdmin ? (
               <div className="settings-note">
@@ -888,18 +803,19 @@ export default function AdminMonitoringPage() {
                 </div>
                 <div className="field">
                   <label htmlFor="admin-groq-model">
-                    {isEn ? "Model (optional)" : "Mô hình Groq (tùy chọn)"}
+                    {isEn ? "Groq model" : "Mô hình Groq"}
                   </label>
-                  <input
+                  <select
                     id="admin-groq-model"
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="input"
                     value={groqModelInput}
                     onChange={(event) => setGroqModelInput(event.target.value)}
-                    placeholder={groqConfig?.defaultModel || "llama-3.3-70b-versatile"}
-                  />
+                  >
+                    {groqModelOptions.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="toolbar">
                   <button type="submit" className="btn btn-primary" disabled={groqSaving || groqDeleting}>

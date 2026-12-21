@@ -5,6 +5,7 @@ import { isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-help
 import {
   clearRuntimeGroqConfig,
   clearStoredGroqConfig,
+  listActiveGroqModels,
   resolveGroqConfig,
   saveRuntimeGroqConfig,
   saveStoredGroqConfig,
@@ -144,6 +145,7 @@ export async function GET(request: Request) {
 
   try {
     const resolved = await resolveGroqConfig(actor.db);
+    const availableModels = await listActiveGroqModels(resolved.apiKey);
     return NextResponse.json(
       {
         configured: resolved.configured,
@@ -159,6 +161,7 @@ export async function GET(request: Request) {
         updatedByEmail: resolved.updatedByEmail,
         canManage: actor.isSuperAdmin,
         storageMode: actor.db ? "firestore" : "memory",
+        availableModels,
       },
       { headers: { "Cache-Control": "no-store" } },
     );
@@ -248,8 +251,10 @@ export async function POST(request: Request) {
       });
     }
 
+    const activeResolved = await resolveGroqConfig(actor.db);
+    const availableModels = await listActiveGroqModels(activeResolved.apiKey);
     return NextResponse.json(
-      { ...updated, canManage: true, storageMode: actor.db ? "firestore" : "memory" },
+      { ...updated, canManage: true, storageMode: actor.db ? "firestore" : "memory", availableModels },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
@@ -299,8 +304,10 @@ export async function DELETE(request: Request) {
       });
     }
 
+    const activeResolved = await resolveGroqConfig(actor.db);
+    const availableModels = await listActiveGroqModels(activeResolved.apiKey);
     return NextResponse.json(
-      { ...cleared, canManage: true, storageMode: actor.db ? "firestore" : "memory" },
+      { ...cleared, canManage: true, storageMode: actor.db ? "firestore" : "memory", availableModels },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch {

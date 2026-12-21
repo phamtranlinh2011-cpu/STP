@@ -52,7 +52,7 @@ test("rate-limit policy classifies GET /api/ranking under public-read", () => {
 
 test("groq fallback model is configured and workspace shell limits onSnapshot listeners", () => {
   const groqServer = fs.readFileSync(new URL("../../src/lib/groq/server.ts", import.meta.url), "utf8");
-  assert.match(groqServer, /llama-3\.3-70b-versatile/);
+  assert.match(groqServer, /openai\/gpt-oss-20b/);
   const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
   assert.doesNotMatch(chatRoute, /@google\/genai|gemini-4-hydrogen/);
 
