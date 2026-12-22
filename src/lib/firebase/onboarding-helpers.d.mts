@@ -25,7 +25,7 @@ export declare const BOOKMARK_LIMITS: {
 };
 
 export declare const AI_DAILY_LIMIT_FREE: 2;
-export declare const PREMIUM_MONTHLY_PRICE_VND: 20000;
+export declare const PREMIUM_MONTHLY_PRICE_VND: 15000;
 
 export declare function normalizeUserRank(value: unknown): UserRank;
 export declare function getBookmarkLimitForRank(rank: unknown): number;

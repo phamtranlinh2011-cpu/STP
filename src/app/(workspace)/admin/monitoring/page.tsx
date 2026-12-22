@@ -65,6 +65,24 @@ type GroqConfigView = {
   availableModels?: GroqModelOption[];
 };
 
+type TurnstileConfigView = {
+  configured: boolean;
+  source: "env" | "admin" | "memory" | "none";
+  persistent: boolean;
+  enabled: boolean;
+  siteKey: string;
+  maskedSecret: string;
+  allowedHostnames: string[];
+  envConfigured: boolean;
+  adminConfigured: boolean;
+  memoryConfigured: boolean;
+  updatedAt: string | null;
+  updatedByEmail: string | null;
+  canManage: boolean;
+  storageMode: "firestore" | "memory";
+  serverAuthReady: boolean;
+};
+
 type ServerConfiguration = {
   firebaseClient: boolean;
   firebaseAdmin: boolean;
@@ -130,6 +148,16 @@ export default function AdminMonitoringPage() {
   const [groqClearOpen, setGroqClearOpen] = useState(false);
   const [groqError, setGroqError] = useState("");
   const [groqMessage, setGroqMessage] = useState("");
+  const [turnstileConfig, setTurnstileConfig] = useState<TurnstileConfigView | null>(null);
+  const [tsSiteKeyInput, setTsSiteKeyInput] = useState("");
+  const [tsSecretKeyInput, setTsSecretKeyInput] = useState("");
+  const [tsHostnamesInput, setTsHostnamesInput] = useState("");
+  const [tsEnabledInput, setTsEnabledInput] = useState(false);
+  const [tsSaving, setTsSaving] = useState(false);
+  const [tsDeleting, setTsDeleting] = useState(false);
+  const [tsClearOpen, setTsClearOpen] = useState(false);
+  const [tsError, setTsError] = useState("");
+  const [tsMessage, setTsMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -170,14 +198,31 @@ export default function AdminMonitoringPage() {
         headers: { Authorization: `Bearer ${token}` },
         cache: "no-store",
       }).catch(() => null);
+      const turnstileConfigPromise = fetch("/api/admin/turnstile-config", {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      }).catch(() => null);
+
+      const applyTurnstilePayload = async (res: Response | null) => {
+        if (res?.ok) {
+          const tsPayload = (await res.json()) as TurnstileConfigView;
+          setTurnstileConfig(tsPayload);
+          setTsSiteKeyInput(tsPayload.siteKey || "");
+          setTsHostnamesInput((tsPayload.allowedHostnames || []).join(", "));
+          setTsEnabledInput(Boolean(tsPayload.enabled));
+        } else {
+          setTurnstileConfig(null);
+        }
+      };
 
       if (caps.firebaseAdmin) {
-        const [metricsRes, aiConfigRes] = await Promise.all([
+        const [metricsRes, aiConfigRes, tsConfigRes] = await Promise.all([
           fetch("/api/admin/metrics", {
             headers: { Authorization: `Bearer ${token}` },
             cache: "no-store",
           }),
           aiConfigPromise,
+          turnstileConfigPromise,
         ]);
         response = metricsRes;
         if (aiConfigRes?.ok) {
@@ -187,8 +232,9 @@ export default function AdminMonitoringPage() {
         } else {
           setGroqConfig(null);
         }
+        await applyTurnstilePayload(tsConfigRes);
       } else {
-        const aiConfigRes = await aiConfigPromise;
+        const [aiConfigRes, tsConfigRes] = await Promise.all([aiConfigPromise, turnstileConfigPromise]);
         if (aiConfigRes?.ok) {
           const cfgPayload = (await aiConfigRes.json()) as GroqConfigView;
           setGroqConfig(cfgPayload);
@@ -196,6 +242,7 @@ export default function AdminMonitoringPage() {
         } else {
           setGroqConfig(null);
         }
+        await applyTurnstilePayload(tsConfigRes);
       }
 
       if ((!response || response.status === 503) && db) {
@@ -423,6 +470,137 @@ export default function AdminMonitoringPage() {
       );
     } finally {
       setGroqDeleting(false);
+    }
+  }
+
+  async function saveTurnstileConfig(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!auth?.currentUser || !isSuperAdmin || tsSaving) return;
+    setTsError("");
+    setTsMessage("");
+
+    const siteKey = tsSiteKeyInput.trim();
+    const secretKey = tsSecretKeyInput.trim();
+    if (!siteKey) {
+      setTsError(isEn ? "Enter your Cloudflare Turnstile Site Key." : "Vui lòng nhập Site Key Cloudflare Turnstile.");
+      return;
+    }
+    if (!secretKey && !turnstileConfig?.adminConfigured && !turnstileConfig?.memoryConfigured) {
+      setTsError(isEn ? "Enter your Cloudflare Turnstile Secret Key." : "Vui lòng nhập Secret Key Cloudflare Turnstile.");
+      return;
+    }
+
+    setTsSaving(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const response = await fetch("/api/admin/turnstile-config", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          siteKey,
+          secretKey,
+          allowedHostnames: tsHostnamesInput,
+          enabled: tsEnabledInput,
+        }),
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => ({}))) as Partial<TurnstileConfigView> & { message?: string };
+      if (!response.ok) {
+        throw new Error(payload.message || (isEn ? "Unable to save Turnstile config." : "Không thể lưu cấu hình Turnstile."));
+      }
+      const nextCfg = payload as TurnstileConfigView;
+      setTsSecretKeyInput("");
+      setTurnstileConfig(nextCfg);
+      setTsSiteKeyInput(nextCfg.siteKey || "");
+      setTsHostnamesInput((nextCfg.allowedHostnames || []).join(", "));
+      setTsEnabledInput(Boolean(nextCfg.enabled));
+      setMetrics((prev) =>
+        prev
+          ? {
+              ...prev,
+              configuration: {
+                ...prev.configuration,
+                turnstile: nextCfg.configured,
+                turnstileRequired: nextCfg.enabled,
+              },
+            }
+          : prev,
+      );
+      setTsMessage(
+        nextCfg.persistent
+          ? isEn
+            ? "Saved Cloudflare Turnstile configuration securely."
+            : "Đã lưu cấu hình Cloudflare Turnstile an toàn trên máy chủ."
+          : isEn
+            ? "Saved Turnstile keys in temporary server memory (resets on restart)."
+            : "Đã lưu cấu hình Turnstile vào bộ nhớ tạm máy chủ (mất khi khởi động lại).",
+      );
+      void getServerHealth({ fresh: true });
+    } catch (cause) {
+      setTsError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : isEn
+            ? "Unable to save Turnstile config."
+            : "Không thể lưu cấu hình Turnstile.",
+      );
+    } finally {
+      setTsSaving(false);
+    }
+  }
+
+  async function clearTurnstileConfig() {
+    if (!auth?.currentUser || !isSuperAdmin || tsDeleting) return;
+    setTsError("");
+    setTsMessage("");
+    setTsDeleting(true);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const response = await fetch("/api/admin/turnstile-config", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => ({}))) as Partial<TurnstileConfigView> & { message?: string };
+      if (!response.ok) {
+        throw new Error(payload.message || (isEn ? "Unable to clear Turnstile config." : "Không thể xóa cấu hình Turnstile."));
+      }
+      const nextCfg = payload as TurnstileConfigView;
+      setTurnstileConfig(nextCfg);
+      setTsSiteKeyInput(nextCfg.siteKey || "");
+      setTsSecretKeyInput("");
+      setTsHostnamesInput((nextCfg.allowedHostnames || []).join(", "));
+      setTsEnabledInput(Boolean(nextCfg.enabled));
+      setTsClearOpen(false);
+      setMetrics((prev) =>
+        prev
+          ? {
+              ...prev,
+              configuration: {
+                ...prev.configuration,
+                turnstile: nextCfg.configured,
+                turnstileRequired: nextCfg.enabled,
+              },
+            }
+          : prev,
+      );
+      setTsMessage(
+        isEn ? "Cleared admin-managed Turnstile configuration." : "Đã xóa cấu hình Cloudflare Turnstile lưu trên trang Quản trị.",
+      );
+      void getServerHealth({ fresh: true });
+    } catch (cause) {
+      setTsError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : isEn
+            ? "Unable to clear Turnstile config."
+            : "Không thể xóa cấu hình Turnstile.",
+      );
+    } finally {
+      setTsDeleting(false);
     }
   }
 
@@ -840,6 +1018,130 @@ export default function AdminMonitoringPage() {
             )}
           </section>
 
+          <section className="card card-pad" style={{ marginBottom: 18 }}>
+            <div className="panel-head">
+              <div>
+                <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Lock size={17} aria-hidden="true" />
+                  {isEn ? "Cloudflare Turnstile (Anti-bot)" : "Cloudflare Turnstile (Chống bot đăng ký)"}
+                </h2>
+              </div>
+              <span className={`badge ${metrics.configuration.turnstile ? "badge-green" : ""}`}>
+                {metrics.configuration.turnstile
+                  ? (metrics.configuration.turnstileRequired
+                    ? (isEn ? "Enforced" : "Đang bắt buộc")
+                    : (isEn ? "Configured" : "Đã cấu hình"))
+                  : (isEn ? "Not configured" : "Chưa bật")}
+              </span>
+            </div>
+
+            {tsError && <div className="alert" role="alert" style={{ marginBottom: 12 }}>{tsError}</div>}
+            {tsMessage && <div className="alert success" role="status" style={{ marginBottom: 12 }}>{tsMessage}</div>}
+
+            {!metrics.configuration.serverAuthReady && (
+              <div className="settings-note" style={{ marginBottom: 14 }}>
+                <Lock size={16} aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? "To fully enforce anti-bot verification on /api/register, configure FIREBASE_SERVICE_ACCOUNT_JSON and IDENTIFIER_HASH_SECRET in hosting Secrets first. Enabling enforcement without them will pause new sign-ups (HTTP 503)."
+                    : "Để chặn bot thực sự trên máy chủ đăng ký (/api/register), cần cấu hình FIREBASE_SERVICE_ACCOUNT_JSON và IDENTIFIER_HASH_SECRET trong Secrets. Chỉ nên bật chế độ bắt buộc sau khi đã đặt đủ 2 biến này, nếu không biểu mẫu đăng ký sẽ tạm khóa."}
+                </span>
+              </div>
+            )}
+
+            {!isSuperAdmin ? (
+              <div className="settings-note">
+                <Lock size={16} aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? "Only Super Admin accounts can configure Cloudflare Turnstile."
+                    : "Chỉ tài khoản Super Admin mới có quyền cấu hình Cloudflare Turnstile."}
+                </span>
+              </div>
+            ) : (
+              <form className="stack-form" onSubmit={(event) => void saveTurnstileConfig(event)} style={{ maxWidth: 640 }}>
+                <div className="field">
+                  <label htmlFor="admin-ts-site-key">Site Key</label>
+                  <input
+                    id="admin-ts-site-key"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="input"
+                    value={tsSiteKeyInput}
+                    onChange={(event) => setTsSiteKeyInput(event.target.value)}
+                    placeholder="0x4AAAAAAA..."
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="admin-ts-secret-key">
+                    {isEn ? "Secret Key" : "Secret Key (bảo mật phía máy chủ)"}
+                  </label>
+                  <input
+                    id="admin-ts-secret-key"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="input"
+                    value={tsSecretKeyInput}
+                    onChange={(event) => setTsSecretKeyInput(event.target.value)}
+                    placeholder={
+                      turnstileConfig?.adminConfigured || turnstileConfig?.memoryConfigured
+                        ? isEn ? "Leave blank to keep current secret" : "Để trống nếu giữ nguyên Secret Key cũ"
+                        : "0x4AAAAAAA..."
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="admin-ts-hostnames">
+                    {isEn ? "Allowed hostnames (optional, comma-separated)" : "Tên miền được phép (tùy chọn, ngăn cách dấu phẩy)"}
+                  </label>
+                  <input
+                    id="admin-ts-hostnames"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="input"
+                    value={tsHostnamesInput}
+                    onChange={(event) => setTsHostnamesInput(event.target.value)}
+                    placeholder="example.com, preview.example.com"
+                  />
+                </div>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={tsEnabledInput}
+                    onChange={(event) => setTsEnabledInput(event.target.checked)}
+                  />
+                  <span>
+                    {isEn
+                      ? "Require Turnstile verification on new registrations"
+                      : "Bật bắt buộc xác minh Cloudflare Turnstile khi đăng ký mới"}
+                  </span>
+                </label>
+                <div className="toolbar">
+                  <button type="submit" className="btn btn-primary" disabled={tsSaving || tsDeleting}>
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    {tsSaving
+                      ? isEn ? "Saving..." : "Đang lưu..."
+                      : isEn ? "Save Turnstile config" : "Lưu cấu hình Turnstile"}
+                  </button>
+                  {(turnstileConfig?.adminConfigured || turnstileConfig?.memoryConfigured) && (
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={tsSaving || tsDeleting}
+                      onClick={() => setTsClearOpen(true)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                      {isEn ? "Clear config" : "Xóa cấu hình"}
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+          </section>
+
           <section className="card card-pad">
             <div className="panel-head">
               <div>
@@ -909,6 +1211,22 @@ export default function AdminMonitoringPage() {
         busy={groqDeleting}
         onConfirm={() => void clearGroqConfig()}
         onClose={() => setGroqClearOpen(false)}
+      />
+
+      <ConfirmModal
+        open={tsClearOpen}
+        tone="danger"
+        title={isEn ? "Clear Cloudflare Turnstile config?" : "Xóa cấu hình Cloudflare Turnstile?"}
+        description={
+          isEn
+            ? "Removes the admin-managed Turnstile keys from server storage. Environment variables (if set) remain active."
+            : "Thao tác này sẽ xóa cặp khóa Turnstile đã lưu trên trang Quản trị. Nếu có biến môi trường trên máy chủ thì vẫn được giữ nguyên."
+        }
+        confirmLabel={tsDeleting ? (isEn ? "Clearing..." : "Đang xóa...") : (isEn ? "Clear config" : "Xóa cấu hình")}
+        cancelLabel={isEn ? "Cancel" : "Hủy"}
+        busy={tsDeleting}
+        onConfirm={() => void clearTurnstileConfig()}
+        onClose={() => setTsClearOpen(false)}
       />
     </>
   );

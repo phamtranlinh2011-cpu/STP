@@ -338,7 +338,7 @@ export default function UpgradePage() {
 
             <div className="upgrade-price-row">
               <span className="upgrade-currency">đ</span>
-              <strong className="upgrade-price">20.000</strong>
+              <strong className="upgrade-price">15.000</strong>
               <span className="upgrade-period">/ {isEn ? "month" : "tháng"}</span>
             </div>
 
@@ -445,14 +445,14 @@ export default function UpgradePage() {
           >
             <div className="forum-composer-head">
               <div>
-                <span className="eyebrow">STP PREMIUM · 20.000 Đ / {isEn ? "MONTH" : "THÁNG"}</span>
+                <span className="eyebrow">STP PREMIUM · 15.000 Đ / {isEn ? "MONTH" : "THÁNG"}</span>
                 <h2 id="upgrade-modal-title">
                   {isEn ? "Activate STP Premium" : "Thanh toán nâng cấp STP Premium"}
                 </h2>
                 <p>
                   {isEn
-                    ? "Scan the MoMo VietQR code below with 20,000 đ, then submit your transfer confirmation."
-                    : "Quét mã MoMo VietQR bên dưới với số tiền 20.000 đ, sau đó bấm gửi xác nhận để kích hoạt."}
+                    ? "Scan the MoMo VietQR code below with 15,000 đ, then submit your transfer confirmation."
+                    : "Quét mã MoMo VietQR bên dưới với số tiền 15.000 đ, sau đó bấm gửi xác nhận để kích hoạt."}
                 </p>
               </div>
               <button
@@ -477,7 +477,7 @@ export default function UpgradePage() {
                 />
                 <div className="upgrade-qr-meta">
                   <span className="badge badge-blue">MoMo · VietQR · Napas 247</span>
-                  <strong>LY HOANG GIA BAO · 20.000 đ</strong>
+                  <strong>LY HOANG GIA BAO · 15.000 đ</strong>
                 </div>
               </div>
 

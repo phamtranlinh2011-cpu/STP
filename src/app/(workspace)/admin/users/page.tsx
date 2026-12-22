@@ -106,7 +106,7 @@ export default function AdminUsersPage() {
                 fullName: String(data.fullName || ""),
                 email: String(data.email || ""),
                 transferNote: String(data.transferNote || ""),
-                amountVnd: Number(data.amountVnd || 20000),
+                amountVnd: Number(data.amountVnd || 15000),
                 status,
                 createdAt: toIso(data.createdAt),
               };
@@ -737,7 +737,7 @@ export default function AdminUsersPage() {
               {isEn ? "Pending Premium upgrade requests" : "Yêu cầu nâng cấp Premium chờ duyệt"}
             </h2>
             <p className="section-subtitle">
-              {isEn ? "Confirm MoMo transfer and approve Premium rank (20,000 VND/month)." : "Kiểm tra nội dung chuyển khoản MoMo (20.000 đ/tháng) và duyệt nâng cấp gói Premium cho thành viên."}
+              {isEn ? "Confirm MoMo transfer and approve Premium rank (15,000 VND/month)." : "Kiểm tra nội dung chuyển khoản MoMo (15.000 đ/tháng) và duyệt nâng cấp gói Premium cho thành viên."}
             </p>
           </div>
         </div>

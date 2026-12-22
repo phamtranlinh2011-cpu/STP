@@ -6,11 +6,7 @@ import {
   type ReadinessReport,
 } from "@/lib/health-core.mjs";
 import { resolveGroqConfig } from "@/lib/groq/server";
-import {
-  getTurnstileSiteKey,
-  isTurnstileConfigured,
-  isTurnstileRequiredOnRegister,
-} from "@/lib/security/turnstile";
+import { resolveTurnstileConfig } from "@/lib/security/turnstile";
 
 const PROBE_TIMEOUT_MS = 2500;
 const PROBE_CACHE_TTL_MS = 5000;
@@ -143,9 +139,17 @@ export async function collectReadinessReport(options?: {
   const firestoreProbe = await getFirestoreProbe(Boolean(options?.fresh));
   const hashSecret = process.env.IDENTIFIER_HASH_SECRET?.trim() || "";
   const serverAuthReady = hasAdminCredentials && hashSecret.length >= 32;
-  const groqConfig = await resolveGroqConfig(hasAdminCredentials ? adminDb() : null).catch(() => ({
-    configured: Boolean(process.env.GROQ_API_KEY?.trim()),
-  }));
+  const groqDb = hasAdminCredentials ? adminDb() : null;
+  const [groqConfig, turnstileConfig] = await Promise.all([
+    resolveGroqConfig(groqDb).catch(() => ({
+      configured: Boolean(process.env.GROQ_API_KEY?.trim()),
+    })),
+    resolveTurnstileConfig(groqDb).catch(() => ({
+      configured: false,
+      enabled: false,
+      siteKey: "",
+    })),
+  ]);
 
   return evaluateReadinessReport({
     firebaseConfigOk: config.valid,
@@ -153,9 +157,9 @@ export async function collectReadinessReport(options?: {
     hasAdminCredentials,
     serverAuthReady,
     groqConfigured: groqConfig.configured,
-    turnstileConfigured: isTurnstileConfigured(),
-    turnstileRequired: isTurnstileRequiredOnRegister(),
-    turnstileSiteKey: getTurnstileSiteKey(),
+    turnstileConfigured: turnstileConfig.configured,
+    turnstileRequired: turnstileConfig.enabled,
+    turnstileSiteKey: turnstileConfig.siteKey,
     strict: Boolean(options?.strict),
     now: Date.now(),
   });

@@ -9,8 +9,7 @@ import {
 } from "@/lib/firebase/server-member-counter";
 import { extractClientIpFromHeaders, isExtractedRealIp } from "@/lib/security/rate-limit";
 import {
-  getTurnstileSecretKey,
-  isTurnstileRequiredOnRegister,
+  resolveTurnstileConfig,
   verifyTurnstileToken,
 } from "@/lib/security/turnstile";
 
@@ -63,17 +62,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const requireTurnstile = isTurnstileRequiredOnRegister();
-    if (requireTurnstile && !getTurnstileSecretKey()) {
+    const auth = adminAuth();
+    const db = adminDb();
+    firestore = db;
+
+    const turnstileConfig = await resolveTurnstileConfig(db);
+    const requireTurnstile = turnstileConfig.enabled;
+    if (requireTurnstile && !turnstileConfig.secretKey) {
       return NextResponse.json(
         { message: "Máy chủ chưa cấu hình xác minh Cloudflare Turnstile. Vui lòng liên hệ quản trị viên." },
         { status: 503, headers: { "Cache-Control": "no-store" } },
       );
     }
 
-    const auth = adminAuth();
-    const db = adminDb();
-    firestore = db;
     const forwardedIp = extractClientIpFromHeaders(request.headers);
     const registrationLimitRef = db.collection("authRegistrationAttempts").doc(hash(`registration:${forwardedIp}`));
     const nowMs = Date.now();
@@ -92,6 +93,8 @@ export async function POST(request: Request) {
         token: turnstileToken,
         remoteIp: isExtractedRealIp(forwardedIp) ? forwardedIp : undefined,
         expectedAction: "register",
+        secretKey: turnstileConfig.secretKey,
+        allowedHostnames: turnstileConfig.allowedHostnames,
       });
       if (!turnstileCheck.ok) {
         return NextResponse.json(

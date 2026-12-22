@@ -391,8 +391,8 @@ export default function ToolsPage() {
                   ? "Sign in or create an account to check your STP rank and access Premium tools."
                   : "Vui lòng đăng nhập hoặc đăng ký tài khoản để kiểm tra quyền thành viên và mở liên kết Tool Premium.")
                 : (isEn
-                  ? "Free accounts do not have permission to open Premium tool links. Upgrade to STP Premium (20,000 VND/month) to unlock all Premium tools."
-                  : "Tài khoản Free không có quyền mở liên kết của Tool Premium. Hãy nâng cấp lên gói Premium (20.000 đ/tháng) để mở khóa toàn bộ Tool Premium.")}
+                  ? "Free accounts do not have permission to open Premium tool links. Upgrade to STP Premium (15,000 VND/month) to unlock all Premium tools."
+                  : "Tài khoản Free không có quyền mở liên kết của Tool Premium. Hãy nâng cấp lên gói Premium (15.000 đ/tháng) để mở khóa toàn bộ Tool Premium.")}
             </p>
             <div className="forum-composer-actions">
               <button type="button" className="btn btn-outline" onClick={() => setDeniedTool(null)}>

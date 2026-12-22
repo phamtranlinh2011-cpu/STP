@@ -1196,7 +1196,7 @@ service cloud.firestore {
         && incoming().fullName is string && incoming().fullName.size() >= 1 && incoming().fullName.size() <= 60
         && (incoming().memberId == '' || isValidMemberId(incoming().memberId))
         && incoming().plan == 'premium'
-        && incoming().amountVnd == 20000
+        && incoming().amountVnd == 15000
         && incoming().transferNote is string && incoming().transferNote.size() >= 3 && incoming().transferNote.size() <= 120
         && incoming().status == 'pending'
         && incoming().createdAt == request.time;
@@ -1221,7 +1221,7 @@ service cloud.firestore {
           && incoming().fullName is string && incoming().fullName.size() >= 1 && incoming().fullName.size() <= 60
           && (incoming().memberId == '' || isValidMemberId(incoming().memberId))
           && incoming().plan == 'premium'
-          && incoming().amountVnd == 20000
+          && incoming().amountVnd == 15000
           && incoming().transferNote is string && incoming().transferNote.size() >= 3 && incoming().transferNote.size() <= 120
           && incoming().status == 'pending'
           && incoming().createdAt == request.time

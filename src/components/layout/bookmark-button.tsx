@@ -196,8 +196,8 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
                   ? `Your Premium saved library already has ${BOOKMARK_LIMITS.premium} items. Remove an older item in Saved to add a new one.`
                   : `Kho lưu trữ Premium đã đạt tối đa ${BOOKMARK_LIMITS.premium} mục. Hãy bỏ lưu bớt mục cũ trong trang Đã lưu để thêm mục mới.`)
                 : (isEn
-                  ? `Free accounts can save up to ${BOOKMARK_LIMITS.free} items. Upgrade to Premium (20,000 VND/month) to expand your saved library to ${BOOKMARK_LIMITS.premium} items.`
-                  : `Tài khoản Free chỉ được lưu tối đa ${BOOKMARK_LIMITS.free} mục. Nâng cấp lên Premium (20.000 đ/tháng) để mở rộng kho lưu trữ từ ${BOOKMARK_LIMITS.free} lên ${BOOKMARK_LIMITS.premium} mục.`)}
+                  ? `Free accounts can save up to ${BOOKMARK_LIMITS.free} items. Upgrade to Premium (15,000 VND/month) to expand your saved library to ${BOOKMARK_LIMITS.premium} items.`
+                  : `Tài khoản Free chỉ được lưu tối đa ${BOOKMARK_LIMITS.free} mục. Nâng cấp lên Premium (15.000 đ/tháng) để mở rộng kho lưu trữ từ ${BOOKMARK_LIMITS.free} lên ${BOOKMARK_LIMITS.premium} mục.`)}
             </p>
             <div className="forum-composer-actions">
               <Link href="/bookmarks" className="btn btn-outline" onClick={() => setLimitModalOpen(false)}>

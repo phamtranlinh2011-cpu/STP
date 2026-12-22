@@ -138,7 +138,7 @@ test("rank helpers enforce Free vs Premium limits and tool pricing", () => {
   assert.equal(BOOKMARK_LIMITS.free, 8);
   assert.equal(BOOKMARK_LIMITS.premium, 30);
   assert.equal(AI_DAILY_LIMIT_FREE, 2);
-  assert.equal(PREMIUM_MONTHLY_PRICE_VND, 20000);
+  assert.equal(PREMIUM_MONTHLY_PRICE_VND, 15000);
 
   assert.equal(normalizeUserRank("premium"), "premium");
   assert.equal(normalizeUserRank(" PREMIUM "), "premium");

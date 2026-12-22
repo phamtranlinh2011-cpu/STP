@@ -378,7 +378,7 @@ export function StpAiChat() {
                   <strong>{isEn ? "STP AI Assistant" : "Trợ lý STP AI"}</strong>
                   <span>
                     <Globe size={11} aria-hidden="true" />
-                    {isEn ? "Powered by Groq AI" : "Vận hành bởi Groq AI"}
+                    Share - Training - Points
                   </span>
                 </div>
               </div>
@@ -570,8 +570,8 @@ export function StpAiChat() {
               </div>
               <div className="ai-composer-foot">
                 {isEn
-                  ? `Enter to send · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 words · Groq AI`
-                  : `Nhấn Enter để gửi · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 từ · Groq AI`}
+                  ? `Enter to send · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 words`
+                  : `Nhấn Enter để gửi · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 từ`}
               </div>
             </form>
           </motion.section>

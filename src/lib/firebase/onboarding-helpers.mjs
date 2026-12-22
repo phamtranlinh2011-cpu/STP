@@ -33,7 +33,7 @@ export const BOOKMARK_LIMITS = {
 };
 
 export const AI_DAILY_LIMIT_FREE = 2;
-export const PREMIUM_MONTHLY_PRICE_VND = 20000;
+export const PREMIUM_MONTHLY_PRICE_VND = 15000;
 
 export function normalizeUserRank(value) {
   return typeof value === "string" && value.trim().toLowerCase() === USER_RANK.PREMIUM
