@@ -1,6 +1,9 @@
 export const DEFAULT_MONTHLY_TARGET_VND = 550000;
 export const MAX_DONATE_AMOUNT_VND = 1000000000;
 export const MAX_TOTAL_AMOUNT_VND = 10000000000;
+export const DONATION_LEDGER_RETENTION_DAYS = 65;
+export const AUDIT_LOG_RETENTION_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_DONATE_PURPOSE_VI =
   "Duy trì vận hành máy chủ, cơ sở dữ liệu và hạ tầng bảo mật giúp STP hoạt động miễn phí cho sinh viên TDTU.";
 export const DEFAULT_DONATE_PURPOSE_EN =
@@ -17,6 +20,43 @@ function clampNonNegInt(value, max = MAX_TOTAL_AMOUNT_VND) {
   const num = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(num) || num <= 0) return 0;
   return Math.min(max, Math.floor(num));
+}
+
+export function toRetentionTimestampMs(value) {
+  if (!value) return 0;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof value === "object") {
+    if ("toMillis" in value && typeof value.toMillis === "function") {
+      try {
+        return value.toMillis();
+      } catch {
+        return 0;
+      }
+    }
+    if ("toDate" in value && typeof value.toDate === "function") {
+      try {
+        return value.toDate().getTime();
+      } catch {
+        return 0;
+      }
+    }
+    if ("seconds" in value && typeof value.seconds === "number") {
+      const nanos = "nanoseconds" in value && typeof value.nanoseconds === "number" ? value.nanoseconds : 0;
+      return value.seconds * 1000 + Math.floor(nanos / 1_000_000);
+    }
+  }
+  return 0;
+}
+
+export function isOlderThanRetentionDays(value, retentionDays, nowMs = Date.now()) {
+  const ts = toRetentionTimestampMs(value);
+  if (!ts || !Number.isFinite(retentionDays) || retentionDays <= 0) return false;
+  return nowMs - ts > retentionDays * DAY_MS;
 }
 
 export function getVietnamMonthKey(date = new Date()) {

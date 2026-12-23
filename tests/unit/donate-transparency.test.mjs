@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  AUDIT_LOG_RETENTION_DAYS,
   DEFAULT_MONTHLY_TARGET_VND,
+  DONATION_LEDGER_RETENTION_DAYS,
   applyDonationAdjustment,
   formatVnd,
   getVietnamMonthKey,
+  isOlderThanRetentionDays,
   resolveEffectiveDonationSummary,
 } from "../../src/lib/donate/transparency-core.mjs";
 
@@ -97,13 +100,23 @@ test("applyDonationAdjustment handles +, -, month rollover, and boundary checks"
   assert.equal(formatVnd(550000), "550.000 đ");
 });
 
-test("firestore.rules restricts donationTransparency & donationLedger writes to admins and faq-data has 26 questions", () => {
+test("firestore.rules restricts donationTransparency & donationLedger writes to admins, enforces 65d/90d retention deletes, and faq-data has 26 questions", () => {
   const rules = fs.readFileSync(path.join(process.cwd(), "firestore.rules"), "utf8");
   assert.match(rules, /match \/donationTransparency\/\{docId\}/);
   assert.match(rules, /function isValidDonationSummary\(data\)/);
   assert.match(rules, /match \/donationLedger\/\{entryId\}/);
   assert.match(rules, /function isValidDonationLedgerCreate\(data\)/);
-  assert.match(rules, /allow update, delete: if false;/);
+  assert.match(rules, /match \/donationLedger\/\{entryId\}[\s\S]*?allow update: if false;[\s\S]*?duration\.value\(65, 'd'\)/);
+  assert.match(rules, /match \/auditLogs\/\{logId\}[\s\S]*?allow update: if false;[\s\S]*?duration\.value\(90, 'd'\)/);
+
+  assert.equal(DONATION_LEDGER_RETENTION_DAYS, 65);
+  assert.equal(AUDIT_LOG_RETENTION_DAYS, 90);
+  const now = Date.parse("2026-12-23T00:00:00Z");
+  const dayMs = 24 * 60 * 60 * 1000;
+  assert.equal(isOlderThanRetentionDays(now - 64 * dayMs, DONATION_LEDGER_RETENTION_DAYS, now), false);
+  assert.equal(isOlderThanRetentionDays(now - 66 * dayMs, DONATION_LEDGER_RETENTION_DAYS, now), true);
+  assert.equal(isOlderThanRetentionDays(now - 89 * dayMs, AUDIT_LOG_RETENTION_DAYS, now), false);
+  assert.equal(isOlderThanRetentionDays(now - 91 * dayMs, AUDIT_LOG_RETENTION_DAYS, now), true);
 
   const faqSource = fs.readFileSync(path.join(process.cwd(), "src/lib/about/faq-data.ts"), "utf8");
   const questionMatches = faqSource.match(/questionVi:/g) ?? [];

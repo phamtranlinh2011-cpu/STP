@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   CalendarDays,
@@ -27,6 +27,7 @@ import { PageHeading } from "@/components/ui/page-heading";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { useApp } from "@/components/providers/app-provider";
 import {
   FAQ_CATEGORIES,
@@ -40,12 +41,15 @@ import {
 import {
   DEFAULT_DONATE_PURPOSE_EN,
   DEFAULT_DONATE_PURPOSE_VI,
+  DONATION_LEDGER_RETENTION_DAYS,
   formatMonthLabel,
   formatVnd,
   resolveEffectiveDonationSummary,
   type EffectiveDonationSummary,
 } from "@/lib/donate/transparency-core.mjs";
 import { formatDate } from "@/lib/utils";
+
+const PUBLIC_LEDGER_PAGE_SIZE = 5;
 
 function normalizeSearchText(value: string): string {
   return value
@@ -65,6 +69,8 @@ export default function AboutPage() {
     resolveEffectiveDonationSummary(null),
   );
   const [ledger, setLedger] = useState<DonationLedgerItem[]>([]);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const ledgerAnchorRef = useRef<HTMLDivElement | null>(null);
   const [loadingDonate, setLoadingDonate] = useState(true);
   const [donateError, setDonateError] = useState("");
 
@@ -83,6 +89,7 @@ export default function AboutPage() {
       const data = await fetchDonationTransparency();
       setSummary(data.summary);
       setLedger(data.ledger);
+      setLedgerPage(1);
     } catch {
       setDonateError(
         isEn
@@ -142,6 +149,17 @@ export default function AboutPage() {
       return next;
     });
   }
+
+  const ledgerTotalPages = Math.max(1, Math.ceil(ledger.length / PUBLIC_LEDGER_PAGE_SIZE));
+  const currentLedgerPage = Math.min(ledgerPage, ledgerTotalPages);
+  const pagedLedger = useMemo(
+    () =>
+      ledger.slice(
+        (currentLedgerPage - 1) * PUBLIC_LEDGER_PAGE_SIZE,
+        currentLedgerPage * PUBLIC_LEDGER_PAGE_SIZE,
+      ),
+    [ledger, currentLedgerPage],
+  );
 
   const displayedPurpose =
     isEn && summary.purpose === DEFAULT_DONATE_PURPOSE_VI
@@ -494,7 +512,7 @@ export default function AboutPage() {
               </div>
             </div>
 
-            <div>
+            <div ref={ledgerAnchorRef} className="pagination-anchor">
               <div className="panel-head" style={{ marginBottom: 10 }}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: 15 }}>
@@ -502,8 +520,8 @@ export default function AboutPage() {
                   </h3>
                   <p className="section-subtitle">
                     {isEn
-                      ? "Every + and − adjustment recorded by administrators"
-                      : "Chi tiết từng khoản cộng (+) nhận ủng hộ và trừ (−) chi vận hành do quản trị viên cập nhật"}
+                      ? `Showing ${PUBLIC_LEDGER_PAGE_SIZE} per page · Entries older than ${DONATION_LEDGER_RETENTION_DAYS} days are automatically deleted.`
+                      : `Hiển thị ${PUBLIC_LEDGER_PAGE_SIZE} giao dịch/trang · Tự động xóa bản ghi quá ${DONATION_LEDGER_RETENTION_DAYS} ngày.`}
                   </p>
                 </div>
                 <span className="muted" style={{ fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
@@ -522,63 +540,77 @@ export default function AboutPage() {
                   }
                 />
               ) : (
-                <div className="table-wrap" style={{ border: "1px solid var(--line)", borderRadius: 14 }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>{isEn ? "Type" : "Loại"}</th>
-                        <th>{isEn ? "Amount" : "Số tiền"}</th>
-                        <th>{isEn ? "Cycle" : "Kỳ"}</th>
-                        <th>{isEn ? "Time" : "Thời gian"}</th>
-                        <th>{isEn ? "Note" : "Nội dung ghi nhận"}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ledger.map((entry) => {
-                        const isCredit = entry.operation === "add_received";
-                        const isAdjustUsed = entry.operation === "subtract_used";
-                        const color = isCredit
-                          ? "var(--green)"
-                          : isAdjustUsed
-                            ? "var(--blue-ink)"
-                            : "var(--red-ink)";
-                        const label =
-                          entry.operation === "add_received"
-                            ? (isEn ? "Received" : "Nhận ủng hộ")
-                            : entry.operation === "add_spent"
-                              ? (isEn ? "Server spend" : "Chi vận hành")
-                              : entry.operation === "subtract_received"
-                                ? (isEn ? "Adjust receipt" : "Điều chỉnh giảm nhận")
-                                : (isEn ? "Adjust spend" : "Điều chỉnh giảm chi");
-                        return (
-                          <tr key={entry.id}>
-                            <td style={{ fontWeight: 700, color }}>
-                              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                                {isCredit ? <Plus size={13} /> : <Minus size={13} />}
-                                {label}
-                              </span>
-                            </td>
-                            <td
-                              style={{
-                                fontWeight: 800,
-                                fontVariantNumeric: "tabular-nums",
-                                color,
-                              }}
-                            >
-                              {isCredit ? "+" : "−"}
-                              {formatVnd(entry.amountVnd)}
-                            </td>
-                            <td style={{ fontVariantNumeric: "tabular-nums" }}>
-                              {formatMonthLabel(entry.monthKey, locale)}
-                            </td>
-                            <td className="muted">{formatDate(entry.createdAt)}</td>
-                            <td>{entry.note}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                <>
+                  <div className="table-wrap" style={{ border: "1px solid var(--line)", borderRadius: 14 }}>
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>{isEn ? "Type" : "Loại"}</th>
+                          <th>{isEn ? "Amount" : "Số tiền"}</th>
+                          <th>{isEn ? "Cycle" : "Kỳ"}</th>
+                          <th>{isEn ? "Time" : "Thời gian"}</th>
+                          <th>{isEn ? "Note" : "Nội dung ghi nhận"}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pagedLedger.map((entry) => {
+                          const isCredit = entry.operation === "add_received";
+                          const isAdjustUsed = entry.operation === "subtract_used";
+                          const color = isCredit
+                            ? "var(--green)"
+                            : isAdjustUsed
+                              ? "var(--blue-ink)"
+                              : "var(--red-ink)";
+                          const label =
+                            entry.operation === "add_received"
+                              ? (isEn ? "Received" : "Nhận ủng hộ")
+                              : entry.operation === "add_spent"
+                                ? (isEn ? "Server spend" : "Chi vận hành")
+                                : entry.operation === "subtract_received"
+                                  ? (isEn ? "Adjust receipt" : "Điều chỉnh giảm nhận")
+                                  : (isEn ? "Adjust spend" : "Điều chỉnh giảm chi");
+                          return (
+                            <tr key={entry.id}>
+                              <td style={{ fontWeight: 700, color }}>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                                  {isCredit ? <Plus size={13} /> : <Minus size={13} />}
+                                  {label}
+                                </span>
+                              </td>
+                              <td
+                                style={{
+                                  fontWeight: 800,
+                                  fontVariantNumeric: "tabular-nums",
+                                  color,
+                                }}
+                              >
+                                {isCredit ? "+" : "−"}
+                                {formatVnd(entry.amountVnd)}
+                              </td>
+                              <td style={{ fontVariantNumeric: "tabular-nums" }}>
+                                {formatMonthLabel(entry.monthKey, locale)}
+                              </td>
+                              <td className="muted">{formatDate(entry.createdAt)}</td>
+                              <td>{entry.note}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination
+                    currentPage={currentLedgerPage}
+                    totalPages={ledgerTotalPages}
+                    totalItems={ledger.length}
+                    pageSize={PUBLIC_LEDGER_PAGE_SIZE}
+                    onPageChange={(nextPage) => {
+                      setLedgerPage(nextPage);
+                      scrollToListAnchor(ledgerAnchorRef.current);
+                    }}
+                    isEn={isEn}
+                    itemLabel={isEn ? "entries" : "giao dịch"}
+                  />
+                </>
               )}
             </div>
           </div>

@@ -19,6 +19,7 @@ import {
   startAfter,
   Timestamp,
   updateDoc,
+  writeBatch,
   type DocumentData,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
@@ -36,7 +37,6 @@ import {
   ImagePlus,
   Italic,
   Lock,
-  Minus,
   Pencil,
   Plus,
   RefreshCw,
@@ -52,6 +52,7 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { SafeRichText } from "@/components/ui/safe-rich-text";
+import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
@@ -64,12 +65,14 @@ import { logAdminAction } from "@/lib/audit-client";
 import { syncSearchIndex } from "@/lib/search-client";
 import {
   fetchDonationTransparency,
+  purgeExpiredDonationLedger,
   recordAdminDonationAdjustment,
   type DonationLedgerItem,
 } from "@/lib/donate/client";
 import {
   DEFAULT_DONATE_PURPOSE_EN,
   DEFAULT_DONATE_PURPOSE_VI,
+  DONATION_LEDGER_RETENTION_DAYS,
   formatMonthLabel,
   formatVnd,
   resolveEffectiveDonationSummary,
@@ -77,6 +80,8 @@ import {
   type EffectiveDonationSummary,
 } from "@/lib/donate/transparency-core.mjs";
 import { localizeMaterialLabel } from "@/lib/materials-helpers.mjs";
+
+const DONATE_LEDGER_PAGE_SIZE = 5;
 
 type AdminTab = "materials" | "tools" | "opportunities" | "donate";
 type MaterialStatus = "pending" | "published" | "rejected" | "archived";
@@ -309,12 +314,13 @@ function AdminPageInner() {
     resolveEffectiveDonationSummary(null),
   );
   const [donateLedger, setDonateLedger] = useState<DonationLedgerItem[]>([]);
+  const [donateLedgerPage, setDonateLedgerPage] = useState(1);
+  const donateLedgerAnchorRef = useRef<HTMLDivElement | null>(null);
   const [donateError, setDonateError] = useState("");
   const [donateOperation, setDonateOperation] = useState<DonationOperation>("add_received");
   const [donateAmountInput, setDonateAmountInput] = useState("");
   const [donateNoteInput, setDonateNoteInput] = useState("");
   const [donatePurposeInput, setDonatePurposeInput] = useState(DEFAULT_DONATE_PURPOSE_VI);
-  const [donateApplyToMonth, setDonateApplyToMonth] = useState(true);
   const [savingDonate, setSavingDonate] = useState(false);
 
   useEffect(() => {
@@ -493,11 +499,64 @@ function AdminPageInner() {
       setMaterials(matResult.rows);
       setTools(toolResult.rows);
       setOpportunities(signedOppRows);
+      const legacyPremiumTools = toolResult.rows.filter(
+        (item) =>
+          item.status !== "archived"
+          && isPremiumToolPricing(item.pricing)
+          && Boolean(safeExternalUrl(item.sourceUrl)),
+      );
+      if (legacyPremiumTools.length > 0 && db) {
+        const database = db;
+        void (async () => {
+          try {
+            const batch = writeBatch(database);
+            const migratedIds = new Set<string>();
+            for (const item of legacyPremiumTools.slice(0, 20)) {
+              const validUrl = safeExternalUrl(item.sourceUrl);
+              if (!validUrl) continue;
+              batch.set(doc(database, "premiumToolLinks", item.id), {
+                sourceUrl: validUrl,
+                updatedAt: serverTimestamp(),
+              });
+              batch.update(doc(database, "tools", item.id), {
+                sourceUrl: deleteField(),
+                hasProtectedUrl: true,
+                updatedAt: serverTimestamp(),
+              });
+              migratedIds.add(item.id);
+            }
+            if (migratedIds.size === 0) return;
+            await batch.commit();
+            setTools((prev) =>
+              prev.map((row) =>
+                migratedIds.has(row.id)
+                  ? { ...row, sourceUrl: undefined, hasProtectedUrl: true }
+                  : row,
+              ),
+            );
+            await logAdminAction(
+              "tool.migrate_premium_links",
+              "tool",
+              Array.from(migratedIds).join(",").slice(0, 120),
+              `Moved ${migratedIds.size} legacy Premium tool link(s) to protected storage.`,
+            );
+            setMessage(
+              isEnRef.current
+                ? `Automatically protected ${migratedIds.size} legacy Premium tool link(s).`
+                : `Đã tự động ẩn liên kết cho ${migratedIds.size} Tool Premium cũ vào vùng bảo vệ.`,
+            );
+          } catch {
+            // Admin can still open Edit -> Save manually if batch migration fails.
+          }
+        })();
+      }
       if (donateResult) {
         setDonateSummary(donateResult.summary);
         setDonateLedger(donateResult.ledger);
+        setDonateLedgerPage(1);
         setDonatePurposeInput(donateResult.summary.purpose);
         setDonateError("");
+        void purgeExpiredDonationLedger();
       }
     } catch (err) {
       setLoadError(isEnRef.current ? "Unable to load admin data from Firestore." : "Không thể tải dữ liệu quản trị từ Firestore.");
@@ -701,7 +760,14 @@ function AdminPageInner() {
       }
 
       if (!deletedByServer) {
-        await deleteDoc(doc(db, colName, id));
+        if (colName === "tools") {
+          const batch = writeBatch(db);
+          batch.delete(doc(db, "tools", id));
+          batch.delete(doc(db, "premiumToolLinks", id));
+          await batch.commit();
+        } else {
+          await deleteDoc(doc(db, colName, id));
+        }
       }
 
       if (targetOppImagePath && user) {
@@ -794,40 +860,45 @@ function AdminPageInner() {
       if (createdByServer) {
         setTools((prev) => [createdByServer!, ...prev]);
       } else {
-        if (isPremiumToolPricing(cleanPricing) && validUrl) {
-          throw new Error(
-            isEn
-              ? "Protecting a Premium tool link requires server Firebase Admin configuration. Clear the URL or configure FIREBASE_SERVICE_ACCOUNT_JSON before publishing."
-              : "Không thể lưu công khai liên kết của Tool Premium khi máy chủ chưa cấu hình Firebase Admin. Vui lòng để trống ô liên kết hoặc cấu hình FIREBASE_SERVICE_ACCOUNT_JSON trước.",
-          );
-        }
-        const ref = await addDoc(collection(db, "tools"), {
+        const isPremium = isPremiumToolPricing(cleanPricing);
+        const hasProtectedUrl = isPremium && Boolean(validUrl);
+        const toolRef = doc(collection(db, "tools"));
+        const batch = writeBatch(db);
+        batch.set(toolRef, {
           title: cleanTitle,
           summary: cleanSummary,
           category: cleanCategory,
           ...(cleanPricing ? { pricing: cleanPricing } : {}),
-          ...(validUrl ? { sourceUrl: validUrl } : {}),
-          hasProtectedUrl: false,
+          ...(!isPremium && validUrl ? { sourceUrl: validUrl } : {}),
+          hasProtectedUrl,
           verified: true,
           status: "published",
           createdAt: serverTimestamp(),
         });
-        void syncSearchIndex(user, "tools", ref.id).catch(() => setError(isEn ? "Tool created, but its search index has not updated yet." : "Tool đã tạo nhưng chỉ mục tìm kiếm chưa cập nhật."));
+        if (hasProtectedUrl && validUrl) {
+          batch.set(doc(db, "premiumToolLinks", toolRef.id), {
+            sourceUrl: validUrl,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        void syncSearchIndex(user, "tools", toolRef.id).catch(() => setError(isEn ? "Tool created, but its search index has not updated yet." : "Tool đã tạo nhưng chỉ mục tìm kiếm chưa cập nhật."));
         setTools((prev) => [
           {
-            id: ref.id,
+            id: toolRef.id,
             title: cleanTitle,
             summary: cleanSummary,
             category: cleanCategory,
             ...(cleanPricing ? { pricing: cleanPricing } : {}),
-            ...(validUrl ? { sourceUrl: validUrl } : {}),
+            ...(!isPremium && validUrl ? { sourceUrl: validUrl } : {}),
+            hasProtectedUrl,
             verified: true,
             status: "published",
             createdAt: new Date(),
           },
           ...prev,
         ]);
-        await logAdminAction("tool.create", "tool", ref.id, `Created tool: ${cleanTitle}`);
+        await logAdminAction("tool.create", "tool", toolRef.id, `Created tool: ${cleanTitle}`);
       }
       setToolTitle("");
       setToolPricing("Miễn phí");
@@ -864,16 +935,26 @@ function AdminPageInner() {
       setLoadingEditToolUrl(true);
       void (async () => {
         try {
-          if (!(await isFirebaseAdminAvailable())) return;
-          const token = await user.getIdToken();
-          const res = await fetch(`/api/admin/tools?id=${encodeURIComponent(item.id)}`, {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: "no-store",
-          });
-          if (!res.ok) return;
-          const data = (await res.json()) as { sourceUrl?: string };
-          if (editingToolIdRef.current === item.id && data.sourceUrl) {
-            setEditToolUrl(data.sourceUrl);
+          if (await isFirebaseAdminAvailable()) {
+            const token = await user.getIdToken();
+            const res = await fetch(`/api/admin/tools?id=${encodeURIComponent(item.id)}`, {
+              headers: { Authorization: `Bearer ${token}` },
+              cache: "no-store",
+            });
+            if (res.ok) {
+              const data = (await res.json()) as { sourceUrl?: string };
+              if (editingToolIdRef.current === item.id && data.sourceUrl) {
+                setEditToolUrl(data.sourceUrl);
+                return;
+              }
+            }
+          }
+          if (db) {
+            const linkSnap = await getDoc(doc(db, "premiumToolLinks", item.id));
+            const protectedUrl = linkSnap.exists() ? safeExternalUrl(linkSnap.data()?.sourceUrl) : null;
+            if (editingToolIdRef.current === item.id && protectedUrl) {
+              setEditToolUrl(protectedUrl);
+            }
           }
         } catch {
           // Non-fatal; admin can re-enter URL if unavailable.
@@ -942,24 +1023,28 @@ function AdminPageInner() {
           prev.map((row) => (row.id === editingTool.id ? { ...row, ...updatedByServer } : row)),
         );
       } else {
-        if (isPremiumToolPricing(cleanPricing) && validUrl) {
-          throw new Error(
-            isEn
-              ? "Protecting a Premium tool link requires server Firebase Admin configuration. Clear the URL or configure FIREBASE_SERVICE_ACCOUNT_JSON before saving."
-              : "Không thể lưu công khai liên kết của Tool Premium khi máy chủ chưa cấu hình Firebase Admin. Vui lòng để trống ô liên kết hoặc cấu hình FIREBASE_SERVICE_ACCOUNT_JSON trước.",
-          );
-        }
-        const nextHasProtectedUrl = Boolean(editingTool.hasProtectedUrl && !validUrl);
-        await updateDoc(doc(db, "tools", editingTool.id), {
+        const isPremium = isPremiumToolPricing(cleanPricing);
+        const hasProtectedUrl = isPremium && Boolean(validUrl);
+        const batch = writeBatch(db);
+        batch.update(doc(db, "tools", editingTool.id), {
           title: cleanTitle,
           summary: cleanSummary,
           category: cleanCategory,
           pricing: cleanPricing ? cleanPricing : deleteField(),
-          sourceUrl: validUrl ? validUrl : deleteField(),
-          hasProtectedUrl: nextHasProtectedUrl,
+          sourceUrl: !isPremium && validUrl ? validUrl : deleteField(),
+          hasProtectedUrl,
           status: editToolStatus,
           updatedAt: serverTimestamp(),
         });
+        if (hasProtectedUrl && validUrl) {
+          batch.set(doc(db, "premiumToolLinks", editingTool.id), {
+            sourceUrl: validUrl,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.delete(doc(db, "premiumToolLinks", editingTool.id));
+        }
+        await batch.commit();
         if (editToolStatus === "published" && user) {
           void syncSearchIndex(user, "tools", editingTool.id).catch(() =>
             setError(isEn ? "Tool updated, but search index has not updated yet." : "Tool đã cập nhật nhưng chỉ mục tìm kiếm chưa cập nhật."),
@@ -974,8 +1059,8 @@ function AdminPageInner() {
                   summary: cleanSummary,
                   category: cleanCategory,
                   pricing: cleanPricing || undefined,
-                  sourceUrl: validUrl || undefined,
-                  hasProtectedUrl: nextHasProtectedUrl,
+                  sourceUrl: !isPremium && validUrl ? validUrl : undefined,
+                  hasProtectedUrl,
                   status: editToolStatus,
                 }
               : row,
@@ -1370,11 +1455,11 @@ function AdminPageInner() {
         operation: donateOperation,
         amountVnd,
         note: donateNoteInput,
-        applyToMonth: donateOperation === "subtract_received" ? donateApplyToMonth : undefined,
         purpose: cleanPurpose || undefined,
       });
       setDonateSummary(result.summary);
-      setDonateLedger((prev) => [result.ledgerEntry, ...prev].slice(0, 30));
+      setDonateLedger((prev) => [result.ledgerEntry, ...prev].slice(0, 100));
+      setDonateLedgerPage(1);
       setDonatePurposeInput(result.summary.purpose);
       setDonateAmountInput("");
       setDonateNoteInput("");
@@ -1391,19 +1476,7 @@ function AdminPageInner() {
       );
     } catch (err) {
       const code = err instanceof Error ? err.message : "";
-      if (code === "AMOUNT_EXCEEDS_TOTAL_RECEIVED") {
-        setError(
-          isEn
-            ? "Cannot subtract more than total received funds."
-            : "Không thể trừ vượt quá tổng số tiền đã nhận.",
-        );
-      } else if (code === "AMOUNT_EXCEEDS_TOTAL_USED") {
-        setError(
-          isEn
-            ? "Cannot subtract more than total used funds."
-            : "Không thể trừ vượt quá tổng số tiền đã sử dụng.",
-        );
-      } else if (code === "DONATION_LIMIT_EXCEEDED") {
+      if (code === "DONATION_LIMIT_EXCEEDED") {
         setError(
           isEn
             ? "Resulting amount exceeds the allowed ceiling."
@@ -1431,6 +1504,16 @@ function AdminPageInner() {
   const filteredMaterials = useMemo(
     () => (materialFilter === "all" ? materials : materials.filter((m) => m.status === materialFilter)),
     [materials, materialFilter],
+  );
+  const donateLedgerTotalPages = Math.max(1, Math.ceil(donateLedger.length / DONATE_LEDGER_PAGE_SIZE));
+  const currentDonateLedgerPage = Math.min(donateLedgerPage, donateLedgerTotalPages);
+  const pagedDonateLedger = useMemo(
+    () =>
+      donateLedger.slice(
+        (currentDonateLedgerPage - 1) * DONATE_LEDGER_PAGE_SIZE,
+        currentDonateLedgerPage * DONATE_LEDGER_PAGE_SIZE,
+      ),
+    [donateLedger, currentDonateLedgerPage],
   );
 
   return (
@@ -1728,6 +1811,12 @@ function AdminPageInner() {
                                     {isEn ? "Protected link" : "Liên kết được bảo vệ"}
                                   </span>
                                 )}
+                                {isPremiumToolPricing(item.pricing) && safeUrl && (
+                                  <span className="badge badge-amber">
+                                    <ShieldAlert size={11} aria-hidden="true" />
+                                    {isEn ? "Public link — re-save to hide" : "Chưa ẩn link (lưu lại để khóa)"}
+                                  </span>
+                                )}
                                 {safeUrl && (
                                   <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="text-link">
                                     {isEn ? "Open link" : "Mở liên kết"} <ArrowUpRight size={12} style={{ verticalAlign: "middle" }} />
@@ -1827,8 +1916,8 @@ function AdminPageInner() {
                     {isPremiumToolPricing(toolPricing) && (
                       <small>
                         {isEn
-                          ? "Premium tool links are protected on the server and released only to Premium members."
-                          : "Liên kết Tool Premium được bảo vệ trên máy chủ và chỉ mở cho tài khoản Premium."}
+                          ? "Premium tool links are stored separately and protected by Firestore Rules for verified Premium members and Admins."
+                          : "Liên kết Tool Premium được lưu tách riêng và chỉ tài khoản Premium hoặc Admin mới đọc được (xác thực trực tiếp bởi Firestore Rules)."}
                       </small>
                     )}
                   </div>
@@ -1946,6 +2035,13 @@ function AdminPageInner() {
                             placeholder={loadingEditToolUrl ? (isEn ? "Loading protected link..." : "Đang tải liên kết...") : "https://..."}
                             disabled={loadingEditToolUrl}
                           />
+                          {isPremiumToolPricing(editToolPricing) && (
+                            <small>
+                              {isEn
+                                ? "Saving moves the link to protected storage readable only by Premium members and Admins."
+                                : "Khi bấm lưu, liên kết sẽ được chuyển sang kho riêng chỉ dành cho tài khoản Premium và Admin."}
+                            </small>
+                          )}
                         </div>
                       </div>
                       <div className="field">
@@ -2447,12 +2543,12 @@ function AdminPageInner() {
                 <div className="panel-head">
                   <div>
                     <h2 className="section-title">
-                      {isEn ? "Manual Donate & Expense Controls (+ / −)" : "Điều chỉnh Quỹ Donate (+ / −)"}
+                      {isEn ? "Manual Donate & Expense Controls (+)" : "Điều chỉnh Quỹ Donate (+)"}
                     </h2>
                     <p className="section-subtitle">
                       {isEn
-                        ? "Manually add or subtract received donations and operational expenses. All changes update /about immediately and append an immutable ledger entry."
-                        : "Cộng hoặc trừ thủ công tiền đóng góp nhận được và chi phí máy chủ đã dùng. Mọi thay đổi cập nhật ngay sang trang Giới thiệu và lưu vào sổ thu chi."}
+                        ? "Record received donations and operational expenses. All changes update /about immediately and append to the public ledger."
+                        : "Cộng thủ công tiền đóng góp nhận được và chi phí máy chủ đã dùng. Mọi thay đổi cập nhật ngay sang trang Giới thiệu và lưu vào sổ thu chi."}
                     </p>
                   </div>
                   <Link href="/about#donate-transparency" className="btn btn-outline">
@@ -2469,7 +2565,7 @@ function AdminPageInner() {
 
                 <form onSubmit={handleDonationAdjustment}>
                   <div className="field">
-                    <label>{isEn ? "Adjustment type" : "Loại thao tác (+ / −)"}</label>
+                    <label>{isEn ? "Entry type (+)" : "Loại thao tác (+)"}</label>
                     <div className="donate-op-grid">
                       <button
                         type="button"
@@ -2493,30 +2589,6 @@ function AdminPageInner() {
                           {isEn
                             ? "Increases total used funds for server, DB & maintenance."
                             : "Tăng tổng tiền đã chi cho máy chủ, cơ sở dữ liệu và vận hành."}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`donate-op-btn ${donateOperation === "subtract_received" ? "is-selected" : ""}`}
-                        onClick={() => setDonateOperation("subtract_received")}
-                      >
-                        <strong>− {isEn ? "Subtract received total" : "Trừ tổng tiền đã nhận (−)"}</strong>
-                        <span>
-                          {isEn
-                            ? "Corrects over-counted received donations on the total."
-                            : "Điều chỉnh giảm trên tổng tiền đã nhận nếu nhập nhầm."}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`donate-op-btn ${donateOperation === "subtract_used" ? "is-selected" : ""}`}
-                        onClick={() => setDonateOperation("subtract_used")}
-                      >
-                        <strong>− {isEn ? "Subtract used total" : "Trừ tổng tiền đã sử dụng (−)"}</strong>
-                        <span>
-                          {isEn
-                            ? "Corrects over-counted operational expenses."
-                            : "Điều chỉnh giảm trên tổng chi phí đã sử dụng."}
                         </span>
                       </button>
                     </div>
@@ -2548,22 +2620,6 @@ function AdminPageInner() {
                       ))}
                     </div>
                   </div>
-
-                  {donateOperation === "subtract_received" && (
-                    <div className="field">
-                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
-                        <input
-                          type="checkbox"
-                          checked={donateApplyToMonth}
-                          onChange={(e) => setDonateApplyToMonth(e.target.checked)}
-                          style={{ width: "auto" }}
-                        />
-                        {isEn
-                          ? `Also subtract from current month (${formatMonthLabel(donateSummary.activeMonthKey, "en")})`
-                          : `Đồng thời trừ khỏi tiến độ ${formatMonthLabel(donateSummary.activeMonthKey, "vi")}`}
-                      </label>
-                    </div>
-                  )}
 
                   <div className="field">
                     <label htmlFor="donate-note">
@@ -2603,18 +2659,14 @@ function AdminPageInner() {
                     style={{ width: "100%" }}
                     disabled={savingDonate}
                   >
-                    {donateOperation === "subtract_received" || donateOperation === "subtract_used" ? (
-                      <Minus size={15} aria-hidden="true" />
-                    ) : (
-                      <Plus size={15} aria-hidden="true" />
-                    )}
+                    <Plus size={15} aria-hidden="true" />
                     {savingDonate
                       ? isEn
                         ? "Updating fund..."
                         : "Đang cập nhật quỹ..."
                       : isEn
-                        ? "Apply adjustment & save ledger"
-                        : "Xác nhận điều chỉnh & lưu sổ thu chi"}
+                        ? "Save entry & update ledger"
+                        : "Xác nhận cộng & lưu sổ thu chi"}
                   </button>
                 </form>
               </section>
@@ -2712,76 +2764,97 @@ function AdminPageInner() {
                   </div>
                 </div>
 
-                <div>
-                  <h3 style={{ fontSize: 15, marginBottom: 8 }}>
-                    {isEn ? `Recent adjustments (${donateLedger.length})` : `Lịch sử ghi nhận gần đây (${donateLedger.length})`}
-                  </h3>
+                <div ref={donateLedgerAnchorRef} className="pagination-anchor">
+                  <div style={{ marginBottom: 8 }}>
+                    <h3 style={{ fontSize: 15, margin: 0 }}>
+                      {isEn ? `Recent adjustments (${donateLedger.length})` : `Nhật ký ghi nhận thu chi (${donateLedger.length})`}
+                    </h3>
+                    <p className="muted" style={{ fontSize: 12, margin: "3px 0 0" }}>
+                      {isEn
+                        ? `Showing ${DONATE_LEDGER_PAGE_SIZE} per page · Entries older than ${DONATION_LEDGER_RETENTION_DAYS} days are automatically deleted.`
+                        : `Hiển thị ${DONATE_LEDGER_PAGE_SIZE} mục/trang · Tự động xóa bản ghi quá ${DONATION_LEDGER_RETENTION_DAYS} ngày.`}
+                    </p>
+                  </div>
                   {donateLedger.length === 0 ? (
                     <p className="muted" style={{ fontSize: 13 }}>
                       {isEn
-                        ? "No manual adjustments recorded yet."
-                        : "Chưa có giao dịch điều chỉnh nào được ghi nhận."}
+                        ? "No entries recorded yet."
+                        : "Chưa có giao dịch thu chi nào được ghi nhận."}
                     </p>
                   ) : (
-                    <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>{isEn ? "Type" : "Loại"}</th>
-                            <th>{isEn ? "Amount" : "Số tiền"}</th>
-                            <th>{isEn ? "Note" : "Ghi chú"}</th>
-                            <th>{isEn ? "Time" : "Thời gian"}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {donateLedger.map((entry) => {
-                            const isSub =
-                              entry.operation === "subtract_received" ||
-                              entry.operation === "subtract_used";
-                            const isSpent =
-                              entry.operation === "add_spent" ||
-                              entry.operation === "subtract_used";
-                            const opLabel =
-                              entry.operation === "add_received"
-                                ? isEn
-                                  ? "+ Received"
-                                  : "+ Nhận"
-                                : entry.operation === "add_spent"
+                    <>
+                      <div className="table-wrap">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>{isEn ? "Type" : "Loại"}</th>
+                              <th>{isEn ? "Amount" : "Số tiền"}</th>
+                              <th>{isEn ? "Note" : "Ghi chú"}</th>
+                              <th>{isEn ? "Time" : "Thời gian"}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {pagedDonateLedger.map((entry) => {
+                              const isSub =
+                                entry.operation === "subtract_received" ||
+                                entry.operation === "subtract_used";
+                              const isSpent =
+                                entry.operation === "add_spent" ||
+                                entry.operation === "subtract_used";
+                              const opLabel =
+                                entry.operation === "add_received"
                                   ? isEn
-                                    ? "+ Used"
-                                    : "+ Chi"
-                                  : entry.operation === "subtract_received"
+                                    ? "+ Received"
+                                    : "+ Nhận"
+                                  : entry.operation === "add_spent"
                                     ? isEn
-                                      ? "− Received"
-                                      : "− Nhận"
-                                    : isEn
-                                      ? "− Used"
-                                      : "− Chi";
-                            return (
-                              <tr key={entry.id}>
-                                <td>
-                                  <span
-                                    className={`badge ${
-                                      isSpent ? "badge-red" : isSub ? "badge-blue" : "badge-green"
-                                    }`}
-                                  >
-                                    {opLabel}
-                                  </span>
-                                </td>
-                                <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
-                                  {isSub ? "−" : "+"}
-                                  {formatVnd(entry.amountVnd)}
-                                </td>
-                                <td>{entry.note || "—"}</td>
-                                <td className="muted" style={{ whiteSpace: "nowrap" }}>
-                                  {entry.createdAt ? formatDate(entry.createdAt) : entry.monthKey}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
+                                      ? "+ Used"
+                                      : "+ Chi"
+                                    : entry.operation === "subtract_received"
+                                      ? isEn
+                                        ? "− Received"
+                                        : "− Nhận"
+                                      : isEn
+                                        ? "− Used"
+                                        : "− Chi";
+                              return (
+                                <tr key={entry.id}>
+                                  <td>
+                                    <span
+                                      className={`badge ${
+                                        isSpent ? "badge-red" : isSub ? "badge-blue" : "badge-green"
+                                      }`}
+                                    >
+                                      {opLabel}
+                                    </span>
+                                  </td>
+                                  <td style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
+                                    {isSub ? "−" : "+"}
+                                    {formatVnd(entry.amountVnd)}
+                                  </td>
+                                  <td>{entry.note || "—"}</td>
+                                  <td className="muted" style={{ whiteSpace: "nowrap" }}>
+                                    {entry.createdAt ? formatDate(entry.createdAt) : entry.monthKey}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      <Pagination
+                        currentPage={currentDonateLedgerPage}
+                        totalPages={donateLedgerTotalPages}
+                        totalItems={donateLedger.length}
+                        pageSize={DONATE_LEDGER_PAGE_SIZE}
+                        onPageChange={(nextPage) => {
+                          setDonateLedgerPage(nextPage);
+                          scrollToListAnchor(donateLedgerAnchorRef.current);
+                        }}
+                        isEn={isEn}
+                        itemLabel={isEn ? "entries" : "giao dịch"}
+                      />
+                    </>
                   )}
                 </div>
               </section>

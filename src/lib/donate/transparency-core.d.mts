@@ -1,6 +1,8 @@
 export declare const DEFAULT_MONTHLY_TARGET_VND: number;
 export declare const MAX_DONATE_AMOUNT_VND: number;
 export declare const MAX_TOTAL_AMOUNT_VND: number;
+export declare const DONATION_LEDGER_RETENTION_DAYS: number;
+export declare const AUDIT_LOG_RETENTION_DAYS: number;
 export declare const DEFAULT_DONATE_PURPOSE_VI: string;
 export declare const DEFAULT_DONATE_PURPOSE_EN: string;
 
@@ -38,6 +40,12 @@ export interface EffectiveDonationSummary {
   updatedAt: unknown;
 }
 
+export declare function toRetentionTimestampMs(value: unknown): number;
+export declare function isOlderThanRetentionDays(
+  value: unknown,
+  retentionDays: number,
+  nowMs?: number,
+): boolean;
 export declare function getVietnamMonthKey(date?: Date): string;
 export declare function formatMonthLabel(monthKey: string, locale?: string): string;
 export declare function formatVnd(amount: number): string;

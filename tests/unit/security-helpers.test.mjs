@@ -248,7 +248,7 @@ test("firestore.rules blocks self-reporting, binds social get IDs to auth UID, l
   assert.match(rules, /&& isNotSelfReport\(incoming\(\)\)/);
   assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?isOwnedBySuffix\(reactionId, request\.auth\.uid\)/);
   assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?isOwnedByPrefix\(blockId, request\.auth\.uid\)/);
-  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?isOwnedByPrefix\(followId, request\.auth\.uid\)[\s\S]*?isOwnedBySuffix\(followId, request\.auth\.uid\)/);
+  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow get:\s*if isVerifiedUser\(\) && isValidId\(followId\);[\s\S]*?allow list:\s*if isVerifiedUser\(\);[\s\S]*?allow create:\s*if isVerifiedUser\(\)[\s\S]*?followId == request\.auth\.uid \+ '_' \+ incoming\(\)\.followingUid[\s\S]*?allow delete:\s*if isVerifiedUser\(\)[\s\S]*?isOwnedByPrefix\(followId, request\.auth\.uid\)/);
   assert.match(rules, /match \/notifications\/\{notificationId\}[\s\S]*?allow create:\s*if isValidId\(notificationId\)\s*&& isAdmin\(\)\s*&& isValidNotificationCreate\(incoming\(\)\);/);
 
   const srcRoot = new URL("../../src", import.meta.url).pathname;
@@ -377,21 +377,24 @@ test("Cloudflare Turnstile validator enforces hostname, environment, and action 
   );
 });
 
-test("server routes fail closed on missing Firebase Admin and rules lock direct writes on rate-limited collections", async () => {
+test("server routes fail closed on missing Firebase Admin and rules lock direct writes on server-only collections", async () => {
   const fs = await import("node:fs");
   const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
   assert.doesNotMatch(chatRoute, /memoryQuota/);
   assert.match(chatRoute, /if\s*\(\s*!hasAdminCredentials\s*\)/);
+  assert.match(chatRoute, /readOwnProfileViaRest/);
+  assert.match(chatRoute, /AI_DAILY_LIMIT_FREE/);
   assert.match(chatRoute, /status:\s*503/);
 
   const drlRoute = fs.readFileSync(new URL("../../src/app/api/drl/scan/route.ts", import.meta.url), "utf8");
   assert.match(drlRoute, /if\s*\(\s*!hasAdminCredentials\s*\)/);
 
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
-  for (const locked of ["forumReactions", "userBlocks", "follows"]) {
-    assert.match(rules, new RegExp(`match \\/${locked}\\/[\\s\\S]*?allow create, update, delete: if false;`));
-  }
-  assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if false;/);
+  assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?allow update: if false;/);
+  assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?allow update: if false;/);
+  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow update: if false;/);
+  assert.match(rules, /function isValidForumCommentCreate\(data\)/);
+  assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if isValidId\(commentId\)[\s\S]*?isVerifiedUser\(\)[\s\S]*?isValidForumCommentCreate\(incoming\(\)\)[\s\S]*?memberName\(request\.auth\.uid\)/);
   for (const serverOnly of ["rateLimits", "mediaUploadUsage", "mediaSignUsage", "searchUsage", "aiChatUsage", "toolSecrets", "serverSecrets"]) {
     assert.match(rules, new RegExp(`match \\/${serverOnly}\\/\\{[A-Za-z]+\\}\\s*\\{\\s*allow read, write: if false;\\s*\\}`));
   }
@@ -446,10 +449,12 @@ test("maintenance script config helper falls back to firebase-applet-config.json
   assert.equal(resolveStorageBucket({ NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: "custom-bucket" }), "custom-bucket");
 });
 
-test("bookmarks lock direct client creates in firestore.rules, enforce rank quotas on /api/bookmarks, and keep 1B Premium tool modal", async () => {
+test("bookmarks validate client creates in firestore.rules, enforce rank quotas on /api/bookmarks and client fallback, and keep 1B Premium tool modal", async () => {
   const fs = await import("node:fs");
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
-  assert.match(rules, /match \/bookmarks\/\{bookmarkId\}[\s\S]*?allow create, update: if false;/);
+  assert.match(rules, /function isValidBookmarkCreate\(data, bookmarkId\)/);
+  assert.match(rules, /match \/bookmarks\/\{bookmarkId\}[\s\S]*?allow create: if isVerifiedUser\(\)[\s\S]*?isValidId\(bookmarkId\)[\s\S]*?isValidBookmarkCreate\(incoming\(\), bookmarkId\);/);
+  assert.match(rules, /match \/bookmarks\/\{bookmarkId\}[\s\S]*?allow update: if false;/);
 
   const bookmarksRoute = fs.readFileSync(new URL("../../src/app/api/bookmarks/route.ts", import.meta.url), "utf8");
   assert.match(bookmarksRoute, /export async function POST\(/);
@@ -460,7 +465,8 @@ test("bookmarks lock direct client creates in firestore.rules, enforce rank quot
   const bookmarkButton = fs.readFileSync(new URL("../../src/components/layout/bookmark-button.tsx", import.meta.url), "utf8");
   assert.match(bookmarkButton, /fetch\("\/api\/bookmarks"/);
   assert.match(bookmarkButton, /BOOKMARK_LIMIT_REACHED/);
-  assert.doesNotMatch(bookmarkButton, /\bsetDoc\(/);
+  assert.match(bookmarkButton, /isFirebaseAdminAvailable/);
+  assert.match(bookmarkButton, /\bsetDoc\(/);
 
   const toolsPage = fs.readFileSync(new URL("../../src/app/(workspace)/tools/page.tsx", import.meta.url), "utf8");
   assert.match(toolsPage, /isPremium && !canAccessPremium/);
@@ -490,6 +496,11 @@ test("premium tools store URLs in server-only toolSecrets and enforce rank/admin
   assert.match(connectionsRoute, /if\s*\(\s*!hasAdminCredentials\s*\)/);
   assert.match(connectionsRoute, /profileVisibility/);
   assert.match(connectionsRoute, /collection\("userBlocks"\)/);
+
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  assert.match(rules, /function isActivePremiumUser\(\)/);
+  assert.match(rules, /function isValidPremiumToolLink\(data\)/);
+  assert.match(rules, /match \/premiumToolLinks\/\{toolId\}[\s\S]*?allow get: if request\.auth != null && isValidId\(toolId\) && \(isAdmin\(\) \|\| isActivePremiumUser\(\)\);[\s\S]*?allow list: if isAdmin\(\);[\s\S]*?allow create, update: if request\.auth != null && isValidId\(toolId\) && isValidPremiumToolLink\(incoming\(\)\) && isAdmin\(\);[\s\S]*?allow delete: if request\.auth != null && isValidId\(toolId\) && isAdmin\(\);/);
 });
 
 test("next.config.ts defines Content-Security-Policy (iFrame-compatible) and hardening headers", async () => {

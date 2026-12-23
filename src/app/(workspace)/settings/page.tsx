@@ -135,9 +135,23 @@ export default function SettingsPage() {
 
   async function finishForcedChange() {
     if (!auth?.currentUser) return;
+    if (!(await isFirebaseAdminAvailable())) {
+      throw new Error(
+        isEn
+          ? "Security claim confirmation requires server Admin credentials."
+          : "Xác nhận đổi mật khẩu khởi tạo cần cấu hình Firebase Admin trên máy chủ.",
+      );
+    }
     const token = await auth.currentUser.getIdToken(true);
     const response = await fetch("/api/account/complete-password-change", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
-    if (!response.ok) throw new Error("Mật khẩu mới chưa được xác nhận trên Firebase.");
+    if (response.status === 503) {
+      throw new Error(
+        isEn
+          ? "Security claim confirmation requires server Admin credentials."
+          : "Xác nhận đổi mật khẩu khởi tạo cần cấu hình Firebase Admin trên máy chủ.",
+      );
+    }
+    if (!response.ok) throw new Error(isEn ? "New password has not been confirmed on Firebase." : "Mật khẩu mới chưa được xác nhận trên Firebase.");
     await auth.currentUser.getIdToken(true);
     setForcePasswordChange(false);
     setCompletionPending(false);

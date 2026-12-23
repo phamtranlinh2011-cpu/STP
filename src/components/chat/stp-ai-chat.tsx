@@ -474,7 +474,7 @@ export function StpAiChat() {
                       <div className="ai-sources">
                         <span className="ai-sources-label">
                           <Globe size={11} aria-hidden="true" />
-                          {isEn ? "Google Search sources" : "Nguồn tham khảo Google"}
+                          {isEn ? "Sources" : "Nguồn tham khảo"}
                         </span>
                         <div className="ai-sources-list">
                           {msg.sources.map((src) => (

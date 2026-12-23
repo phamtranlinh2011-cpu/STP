@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import Image from "next/image";
 import {
   addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy,
-  query, serverTimestamp, startAfter, updateDoc, where,
+  query, runTransaction, serverTimestamp, startAfter, updateDoc, where,
   type DocumentData, type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import {
@@ -554,34 +554,67 @@ export default function ForumPage() {
     setCommentBusyKey(busyKey);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      if (!useServerApi) {
-        throw new Error(isEn ? "Comment service requires server Admin configuration." : "Chức năng bình luận yêu cầu dịch vụ máy chủ hoạt động.");
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/forum/comment", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            postId,
+            content: clean,
+            ...(parentComment ? { parentCommentId: parentComment.id } : {}),
+          }),
+          cache: "no-store",
+        });
       }
-      const token = await user.getIdToken();
-      const response = await fetch("/api/forum/comment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
+      let newCommentId = "";
+      let resolvedAuthorName = "";
+      let resolvedParentCommentId: string | undefined;
+      let resolvedReplyToAuthorId: string | undefined;
+      let resolvedReplyToAuthorName: string | undefined;
+
+      if (!response || response.status === 503) {
+        const { authorName } = await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
+        const safeParentId = parentComment ? parentComment.parentCommentId || parentComment.id : undefined;
+        const payload = {
           postId,
+          authorId: user.uid,
+          authorName,
           content: clean,
-          ...(parentComment ? { parentCommentId: parentComment.id } : {}),
-        }),
-        cache: "no-store",
-      });
-      const result = await response.json() as Comment & { message?: string };
-      if (!response.ok || !result.id) throw new Error(result.message || (isEn ? "Unable to submit comment." : "Không thể gửi bình luận."));
+          createdAt: serverTimestamp(),
+          ...(safeParentId ? { parentCommentId: safeParentId } : {}),
+          ...(parentComment?.authorId ? { replyToAuthorId: parentComment.authorId } : {}),
+          ...(parentComment?.authorName ? { replyToAuthorName: parentComment.authorName.slice(0, 60) } : {}),
+        };
+        const ref = await addDoc(collection(db, "forumComments"), payload);
+        newCommentId = ref.id;
+        resolvedAuthorName = authorName;
+        resolvedParentCommentId = safeParentId;
+        resolvedReplyToAuthorId = parentComment?.authorId;
+        resolvedReplyToAuthorName = parentComment?.authorName?.slice(0, 60);
+      } else {
+        const result = await response.json() as Comment & { message?: string };
+        if (!response.ok || !result.id) throw new Error(result.message || (isEn ? "Unable to submit comment." : "Không thể gửi bình luận."));
+        newCommentId = result.id;
+        resolvedAuthorName = result.authorName;
+        resolvedParentCommentId = result.parentCommentId;
+        resolvedReplyToAuthorId = result.replyToAuthorId;
+        resolvedReplyToAuthorName = result.replyToAuthorName;
+      }
+
       const nowDate = new Date();
       const nowMs = nowDate.getTime();
       const newComment: Comment = {
-        id: result.id,
+        id: newCommentId,
         postId,
         authorId: user.uid,
-        authorName: result.authorName,
+        authorName: resolvedAuthorName,
         content: clean,
         createdAt: nowDate,
-        ...(result.parentCommentId ? { parentCommentId: result.parentCommentId } : {}),
-        ...(result.replyToAuthorId ? { replyToAuthorId: result.replyToAuthorId } : {}),
-        ...(result.replyToAuthorName ? { replyToAuthorName: result.replyToAuthorName } : {}),
+        ...(resolvedParentCommentId ? { parentCommentId: resolvedParentCommentId } : {}),
+        ...(resolvedReplyToAuthorId ? { replyToAuthorId: resolvedReplyToAuthorId } : {}),
+        ...(resolvedReplyToAuthorName ? { replyToAuthorName: resolvedReplyToAuthorName } : {}),
       };
       setLatestCommentAt((current) => ({ ...current, [postId]: Math.max(current[postId] ?? 0, nowMs) }));
       setPosts((current) => current.map((post) => post.id === postId ? { ...post, lastCommentAt: nowDate } : post));
@@ -756,23 +789,63 @@ export default function ForumPage() {
     setBusyId(postId);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      if (!useServerApi) {
-        throw new Error(isEn ? "Reaction service requires server Admin configuration." : "Chức năng thả tim yêu cầu dịch vụ máy chủ hoạt động.");
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/forum/reaction", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ postId }),
+          cache: "no-store",
+        });
       }
-      const token = await user.getIdToken();
-      const response = await fetch("/api/forum/reaction", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ postId }),
-        cache: "no-store",
-      });
-      const payload = await response.json() as { liked?: boolean; count?: number; message?: string };
-      if (!response.ok || typeof payload.count !== "number" || typeof payload.liked !== "boolean") {
-        throw new Error(payload.message || (isEn ? "Unable to update reaction." : "Không thể cập nhật lượt thích."));
+      let nextLiked = false;
+      let nextCount = 0;
+
+      if (!response || response.status === 503) {
+        const database = db;
+        const postRef = doc(database, "forumPosts", postId);
+        const reactionRef = doc(database, "forumReactions", `${postId}_${user.uid}`);
+        const txResult = await runTransaction(database, async (tx) => {
+          const [postSnap, reactionSnap] = await Promise.all([
+            tx.get(postRef),
+            tx.get(reactionRef),
+          ]);
+          if (!postSnap.exists() || postSnap.data()?.status !== "published") {
+            throw new Error(isEn ? "This post is no longer available." : "Bài viết không còn khả dụng.");
+          }
+          const currentCount = Math.max(0, Number(postSnap.data()?.reactionCount) || 0);
+          if (reactionSnap.exists()) {
+            const updatedCount = Math.max(0, currentCount - 1);
+            tx.delete(reactionRef);
+            if (currentCount > 0) {
+              tx.update(postRef, { reactionCount: updatedCount });
+            }
+            return { liked: false, count: updatedCount };
+          }
+          const updatedCount = currentCount + 1;
+          tx.set(reactionRef, {
+            uid: user.uid,
+            postId,
+            createdAt: serverTimestamp(),
+          });
+          tx.update(postRef, { reactionCount: updatedCount });
+          return { liked: true, count: updatedCount };
+        });
+        nextLiked = txResult.liked;
+        nextCount = txResult.count;
+      } else {
+        const payload = await response.json() as { liked?: boolean; count?: number; message?: string };
+        if (!response.ok || typeof payload.count !== "number" || typeof payload.liked !== "boolean") {
+          throw new Error(payload.message || (isEn ? "Unable to update reaction." : "Không thể cập nhật lượt thích."));
+        }
+        nextLiked = payload.liked;
+        nextCount = payload.count;
       }
-      setLiked(current => ({ ...current, [postId]: payload.liked! }));
-      setLikeCounts(current => ({ ...current, [postId]: payload.count! }));
-      setPosts(current => current.map(post => post.id === postId ? { ...post, reactionCount: payload.count } : post));
+
+      setLiked(current => ({ ...current, [postId]: nextLiked }));
+      setLikeCounts(current => ({ ...current, [postId]: nextCount }));
+      setPosts(current => current.map(post => post.id === postId ? { ...post, reactionCount: nextCount } : post));
       setError("");
     } catch (err) {
       if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {

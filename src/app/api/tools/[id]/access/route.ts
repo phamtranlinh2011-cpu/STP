@@ -64,12 +64,13 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       );
     }
 
-    const [viewerSnap, privateSnap, adminSnap, toolSnap, secretSnap] = await Promise.all([
+    const [viewerSnap, privateSnap, adminSnap, toolSnap, secretSnap, protectedSnap] = await Promise.all([
       db.collection("users").doc(decoded.uid).get(),
       db.collection("privateUsers").doc(decoded.uid).get(),
       db.collection("admins").doc(decoded.uid).get(),
       db.collection("tools").doc(id).get(),
       db.collection("toolSecrets").doc(id).get(),
+      db.collection("premiumToolLinks").doc(id).get(),
     ]);
 
     const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(
@@ -111,8 +112,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
 
     const secretUrl = typeof secretSnap.get("sourceUrl") === "string" ? String(secretSnap.get("sourceUrl")) : "";
+    const protectedUrl = typeof protectedSnap.get("sourceUrl") === "string" ? String(protectedSnap.get("sourceUrl")) : "";
     const publicUrl = typeof toolSnap.get("sourceUrl") === "string" ? String(toolSnap.get("sourceUrl")) : "";
-    const resolvedUrl = safeExternalUrl(secretUrl || publicUrl);
+    const resolvedUrl = safeExternalUrl(secretUrl || protectedUrl || publicUrl);
 
     if (!resolvedUrl) {
       return NextResponse.json(

@@ -7,6 +7,7 @@ import {
   type GroqMessageTurn,
 } from "@/lib/groq/server";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
+import appletConfig from "../../../../firebase-applet-config.json";
 import {
   AI_DAILY_LIMIT_FREE,
   isActivePrivateUserData,
@@ -81,6 +82,64 @@ function vietnamDateKey(): string {
   }).formatToParts(new Date());
   const part = (type: string) => parts.find(item => item.type === type)?.value || "00";
   return part("year") + "-" + part("month") + "-" + part("day");
+}
+
+const starterDailyUsageHost = globalThis as typeof globalThis & {
+  __stpStarterAiDailyUsage?: Map<string, number>;
+};
+
+function getStarterDailyUsageMap(): Map<string, number> {
+  if (!starterDailyUsageHost.__stpStarterAiDailyUsage) {
+    starterDailyUsageHost.__stpStarterAiDailyUsage = new Map<string, number>();
+  }
+  return starterDailyUsageHost.__stpStarterAiDailyUsage;
+}
+
+function pruneStarterDailyUsage(dateKey: string): void {
+  const map = getStarterDailyUsageMap();
+  if (map.size < 256) return;
+  const suffix = `_${dateKey}`;
+  for (const key of map.keys()) {
+    if (!key.endsWith(suffix)) {
+      map.delete(key);
+    }
+  }
+}
+
+async function readOwnProfileViaRest(
+  uid: string,
+  idToken: string,
+): Promise<{ found: boolean; status: string; rank: string } | null> {
+  const projectId = (process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || appletConfig.projectId || "").trim();
+  const databaseId = (process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId || "(default)").trim();
+  if (!projectId) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`;
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${idToken}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (res.status === 404) {
+      return { found: false, status: "", rank: "free" };
+    }
+    if (!res.ok) return null;
+    const payload = (await res.json().catch(() => null)) as {
+      fields?: {
+        status?: { stringValue?: unknown };
+        rank?: { stringValue?: unknown };
+      };
+    } | null;
+    if (!payload) return null;
+    return {
+      found: true,
+      status: typeof payload.fields?.status?.stringValue === "string" ? payload.fields.status.stringValue : "",
+      rank: typeof payload.fields?.rank?.stringValue === "string" ? payload.fields.rank.stringValue : "free",
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function POST(request: Request) {
@@ -164,73 +223,143 @@ export async function POST(request: Request) {
 
     const auth = adminAuth();
     if (!hasAdminCredentials) {
+      let decoded;
       try {
-        const decoded = await auth.verifyIdToken(token, false);
-        const isSuper = decoded.email_verified === true
-          && decoded.mustChangePassword !== true
-          && isBootstrappedSuperAdminIdentity(decoded.email, true);
-        if (isSuper) {
-          const burst = getEdgeBurstLimiter().consume(`ai-chat:${decoded.uid}`, {
-            bucket: "ai-chat-uid",
-            limit: 6,
-            windowMs: 60_000,
-            penaltyThreshold: 4,
-            penaltyMs: 300_000,
-            maxBodyBytes: AI_LIMITS.maxBodyBytes,
-          });
-          if (!burst.allowed) {
-            return NextResponse.json(
-              { message: "Bạn gửi quá nhanh. Vui lòng chờ một lát rồi thử lại." },
-              { status: 429, headers: { ...rateLimitHeaders(burst), "Cache-Control": "no-store" } },
-            );
-          }
-          if (isPromptInjectionAttempt(message)) {
-            return NextResponse.json(
-              { message: INJECTION_REFUSAL_MESSAGE },
-              { status: 400, headers: { "Cache-Control": "no-store" } },
-            );
-          }
-          const groqConfig = await resolveGroqConfig(null);
-          if (!groqConfig.configured || !groqConfig.apiKey) {
-            return NextResponse.json(
-              { message: "Trợ lý AI chưa sẵn sàng. Hãy vào Giám sát hệ thống (/admin/monitoring) để nhập GROQ_API_KEY." },
-              { status: 503, headers: { "Cache-Control": "no-store" } },
-            );
-          }
-          const history: GroqMessageTurn[] = sanitizeAiHistory(body.history);
-          const localeHint = body.locale === "en"
-            ? "\n\nƯu tiên trả lời bằng tiếng Anh nếu người dùng dùng giao diện tiếng Anh và câu hỏi viết bằng tiếng Anh."
-            : "";
-          const result = await callGroqChat({
-            apiKey: groqConfig.apiKey,
-            model: groqConfig.model,
-            systemInstruction: SYSTEM_INSTRUCTION + localeHint,
-            history,
-            message,
-          });
-          const cleaned = sanitizeAiReply(result.reply);
-          if (!cleaned.reply) {
-            return NextResponse.json(
-              { message: "Trợ lý AI chưa thể tạo câu trả lời cho yêu cầu này. Hãy thử diễn đạt lại." },
-              { status: 502, headers: { "Cache-Control": "no-store" } },
-            );
-          }
-          return NextResponse.json(
-            {
-              reply: cleaned.reply,
-              sources: [],
-              rank: "premium",
-              usage: buildAiUsageSummary({ used: 0, isPremium: true }),
-            },
-            { status: 200, headers: { "Cache-Control": "no-store" } },
-          );
+        decoded = await auth.verifyIdToken(token, false);
+      } catch {
+        return NextResponse.json(
+          { message: "Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại." },
+          { status: 401, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      if (decoded.email_verified !== true || decoded.mustChangePassword === true) {
+        return NextResponse.json(
+          { message: "Vui lòng xác minh email trước khi sử dụng Trợ lý AI." },
+          { status: 403, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const isSuper = isBootstrappedSuperAdminIdentity(decoded.email, true);
+      const profileRest = await readOwnProfileViaRest(decoded.uid, token);
+      if (!profileRest && !isSuper) {
+        return NextResponse.json(
+          { message: "Không thể xác minh trạng thái tài khoản lúc này. Vui lòng thử lại sau." },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const starterAllowed = isSuper
+        ? (!profileRest?.found || profileRest.status !== "suspended")
+        : Boolean(profileRest?.found && profileRest.status === "active");
+      if (!starterAllowed) {
+        return NextResponse.json(
+          { message: "Tài khoản chưa hoàn tất xác minh thành viên hoặc đang bị khóa." },
+          { status: 403, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const starterRank = isSuper ? "premium" : normalizeUserRank(profileRest?.rank);
+      const starterIsPremium = starterRank === "premium";
+      const burst = getEdgeBurstLimiter().consume(`ai-chat:${decoded.uid}`, {
+        bucket: "ai-chat-uid",
+        limit: 6,
+        windowMs: 60_000,
+        penaltyThreshold: 4,
+        penaltyMs: 300_000,
+        maxBodyBytes: AI_LIMITS.maxBodyBytes,
+      });
+      if (!burst.allowed) {
+        return NextResponse.json(
+          { message: "Bạn gửi quá nhanh. Vui lòng chờ một lát rồi thử lại." },
+          { status: 429, headers: { ...rateLimitHeaders(burst), "Cache-Control": "no-store" } },
+        );
+      }
+      if (isPromptInjectionAttempt(message)) {
+        return NextResponse.json(
+          { message: INJECTION_REFUSAL_MESSAGE },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      const groqConfig = await resolveGroqConfig(null);
+      if (!groqConfig.configured || !groqConfig.apiKey) {
+        return NextResponse.json(
+          { message: "Trợ lý AI chưa sẵn sàng. Hãy vào Giám sát hệ thống (/admin/monitoring) để nhập GROQ_API_KEY." },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const dateKey = vietnamDateKey();
+      pruneStarterDailyUsage(dateKey);
+      const usageMap = getStarterDailyUsageMap();
+      const usageKey = `${decoded.uid}_${dateKey}`;
+      const usedBefore = usageMap.get(usageKey) ?? 0;
+      if (!starterIsPremium && usedBefore >= AI_DAILY_LIMIT_FREE) {
+        return NextResponse.json(
+          {
+            message: `Bạn đã sử dụng hết ${AI_DAILY_LIMIT_FREE} lượt hỏi STP AI hôm nay. Hãy nâng cấp Premium để nhắn tin không giới hạn.`,
+            rank: starterRank,
+            usage: buildAiUsageSummary({ used: usedBefore, isPremium: false }),
+          },
+          { status: 429, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const chargedUsed = starterIsPremium ? usedBefore : computeNextUsageCount(usedBefore);
+      if (!starterIsPremium) usageMap.set(usageKey, chargedUsed);
+
+      const refundStarterUsage = (): AiUsageSummary | null => {
+        if (starterIsPremium) return null;
+        const current = usageMap.get(usageKey) ?? chargedUsed;
+        const refunded = computeRefundedUsageCount(current);
+        usageMap.set(usageKey, refunded);
+        return buildAiUsageSummary({ used: refunded, isPremium: false });
+      };
+
+      const history: GroqMessageTurn[] = sanitizeAiHistory(body.history);
+      const localeHint = body.locale === "en"
+        ? "\n\nƯu tiên trả lời bằng tiếng Anh nếu người dùng dùng giao diện tiếng Anh và câu hỏi viết bằng tiếng Anh."
+        : "";
+      let result;
+      try {
+        const callStarterModel = () => callGroqChat({
+          apiKey: groqConfig.apiKey!,
+          model: groqConfig.model,
+          systemInstruction: SYSTEM_INSTRUCTION + localeHint,
+          history,
+          message,
+        });
+        try {
+          result = await callStarterModel();
+        } catch (firstErr) {
+          const firstStatus = getErrorStatus(firstErr);
+          if (firstStatus !== null && firstStatus >= 400 && firstStatus < 500) throw firstErr;
+          await sleep(400);
+          result = await callStarterModel();
         }
-      } catch (fallbackErr) {
-        if (fallbackErr instanceof GroqApiError) throw fallbackErr;
+      } catch (groqErr) {
+        refundStarterUsage();
+        throw groqErr;
+      }
+
+      const cleaned = sanitizeAiReply(result.reply);
+      if (!cleaned.reply) {
+        const refundedUsage = refundStarterUsage();
+        return NextResponse.json(
+          {
+            message: "Trợ lý AI chưa thể tạo câu trả lời cho yêu cầu này. Hãy thử diễn đạt lại.",
+            ...(refundedUsage ? { usage: refundedUsage } : {}),
+          },
+          { status: 502, headers: { "Cache-Control": "no-store" } },
+        );
       }
       return NextResponse.json(
-        { message: "Trợ lý AI tạm thời không khả dụng vì máy chủ chưa cấu hình Firebase Admin." },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
+        {
+          reply: cleaned.reply,
+          sources: [],
+          rank: starterRank,
+          usage: buildAiUsageSummary({ used: chargedUsed, isPremium: starterIsPremium }),
+        },
+        { status: 200, headers: { "Cache-Control": "no-store" } },
       );
     }
 

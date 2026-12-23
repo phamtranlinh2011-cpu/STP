@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Bookmark, BookmarkCheck, Crown, X } from "lucide-react";
-import { deleteDoc, doc } from "firebase/firestore";
+import { deleteDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
+import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { BOOKMARK_LIMITS, getBookmarkLimitForRank } from "@/lib/firebase/onboarding-helpers.mjs";
 import {
   loadUserBookmarksMap,
@@ -85,16 +86,20 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
     setActionError("");
 
     try {
-      const token = await currentUser.getIdToken();
+      const useServerApi = await isFirebaseAdminAvailable();
+      const token = useServerApi ? await currentUser.getIdToken() : "";
       if (saved) {
-        const response = await fetch(`/api/bookmarks?id=${encodeURIComponent(bookmarkId)}`, {
-          method: "DELETE",
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
-        if (response.status === 503 && db) {
+        let response: Response | null = null;
+        if (useServerApi) {
+          response = await fetch(`/api/bookmarks?id=${encodeURIComponent(bookmarkId)}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          });
+        }
+        if ((!response || response.status === 503) && db) {
           await deleteDoc(doc(db, "bookmarks", bookmarkId));
-        } else if (!response.ok && response.status !== 404) {
+        } else if (response && !response.ok && response.status !== 404) {
           const payload = (await response.json().catch(() => null)) as { message?: string } | null;
           throw new Error(payload?.message || (isEn ? "Unable to remove bookmark." : "Không thể bỏ lưu mục này."));
         }
@@ -111,29 +116,46 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
         }
         const cleanTitle = title.trim().slice(0, 160) || "STP";
         const cleanCategory = category ? category.trim().slice(0, 60) || undefined : undefined;
-        const response = await fetch("/api/bookmarks", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
+        let response: Response | null = null;
+        if (useServerApi) {
+          response = await fetch("/api/bookmarks", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              itemId,
+              itemType,
+              title: cleanTitle,
+              path,
+              ...(cleanCategory ? { category: cleanCategory } : {}),
+            }),
+            cache: "no-store",
+          });
+        }
+        if ((!response || response.status === 503) && db) {
+          await setDoc(doc(db, "bookmarks", bookmarkId), {
+            uid: currentUser.uid,
             itemId,
             itemType,
             title: cleanTitle,
             path,
             ...(cleanCategory ? { category: cleanCategory } : {}),
-          }),
-          cache: "no-store",
-        });
-        const payload = (await response.json().catch(() => null)) as { code?: string; message?: string } | null;
-        if (response.status === 403 && payload?.code === "BOOKMARK_LIMIT_REACHED") {
-          void loadUserBookmarksMap(currentUser.uid, true);
-          setLimitModalOpen(true);
-          return;
-        }
-        if (!response.ok) {
-          throw new Error(payload?.message || (isEn ? "Unable to save bookmark." : "Không thể lưu mục này."));
+            createdAt: serverTimestamp(),
+          });
+        } else if (response) {
+          const payload = (await response.json().catch(() => null)) as { code?: string; message?: string } | null;
+          if (response.status === 403 && payload?.code === "BOOKMARK_LIMIT_REACHED") {
+            void loadUserBookmarksMap(currentUser.uid, true);
+            setLimitModalOpen(true);
+            return;
+          }
+          if (!response.ok) {
+            throw new Error(payload?.message || (isEn ? "Unable to save bookmark." : "Không thể lưu mục này."));
+          }
+        } else {
+          throw new Error(isEn ? "Unable to save bookmark." : "Không thể lưu mục này.");
         }
         setSaved(true);
         setBookmarkCacheEntry(currentUser.uid, bookmarkId, {

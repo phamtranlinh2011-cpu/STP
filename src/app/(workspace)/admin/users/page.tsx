@@ -436,7 +436,9 @@ export default function AdminUsersPage() {
         setRows((current) => current.map((row) => row.uid === member.uid ? { ...row, status } : row));
         setNotice(
           status === "suspended"
-            ? (isEn ? `Suspended ${member.fullName || member.username || member.uid}.` : `Đã tạm khóa tài khoản ${member.fullName || member.username || member.uid}.`)
+            ? (isEn
+              ? `Suspended ${member.fullName || member.username || member.uid} in Firestore. Existing Auth tokens are not revoked without Firebase Admin.`
+              : `Đã tạm khóa ${member.fullName || member.username || member.uid} trên Firestore (thu hồi phiên Auth đang mở cần Firebase Admin).`)
             : (isEn ? `Reactivated ${member.fullName || member.username || member.uid}.` : `Đã mở khóa tài khoản ${member.fullName || member.username || member.uid}.`),
         );
         return;

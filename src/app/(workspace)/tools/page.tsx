@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { collection, getDocs, limit, orderBy, query, startAfter, where, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, limit, orderBy, query, startAfter, where, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
 import { ArrowUpRight, CalendarClock, Crown, Lock, Search, Wrench, X } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { BookmarkButton } from "@/components/layout/bookmark-button";
@@ -208,13 +208,29 @@ export default function ToolsPage() {
           setDeniedTool(item);
           return;
         }
-        const directFallback = safeExternalUrl(item.sourceUrl);
-        if (directFallback) {
-          setUnlockedUrls(current => ({ ...current, [item.id]: directFallback }));
-          setUnlockedToolModal({ item, url: directFallback });
+        let protectedUrl: string | null = null;
+        if (db && (item.hasProtectedUrl || isPremiumToolPricing(item.pricing))) {
+          try {
+            const linkSnap = await getDoc(doc(db, "premiumToolLinks", item.id));
+            if (linkSnap.exists()) {
+              protectedUrl = safeExternalUrl(linkSnap.data()?.sourceUrl);
+            }
+          } catch (readErr) {
+            const code = typeof readErr === "object" && readErr && "code" in readErr ? String((readErr as { code?: unknown }).code) : "";
+            if (code === "permission-denied" || (readErr instanceof Error && /permission|insufficient/i.test(readErr.message))) {
+              setDeniedTool(item);
+              return;
+            }
+            throw readErr;
+          }
+        }
+        const resolvedUrl = protectedUrl || safeExternalUrl(item.sourceUrl);
+        if (resolvedUrl) {
+          setUnlockedUrls(current => ({ ...current, [item.id]: resolvedUrl }));
+          setUnlockedToolModal({ item, url: resolvedUrl });
           return;
         }
-        throw new Error(isEn ? "Premium link verification requires server Admin setup." : "Xác thực liên kết Premium yêu cầu dịch vụ máy chủ hoạt động.");
+        throw new Error(isEn ? "This tool does not have a valid official link yet." : "Công cụ này chưa có liên kết chính thức hợp lệ.");
       }
       const token = await user.getIdToken();
       const response = await fetch(`/api/tools/${encodeURIComponent(item.id)}/access`, {
@@ -442,8 +458,8 @@ export default function ToolsPage() {
           <div className="confirm-modal-body">
             <p className="confirm-modal-desc">
               {isEn
-                ? "Your Premium entitlement was verified on the server. Click below to open the official tool website."
-                : "Quyền tài khoản Premium của bạn đã được xác thực phía máy chủ. Bấm nút bên dưới để truy cập trang chính thức."}
+                ? "Your Premium access has been verified. Click below to open the official tool website."
+                : "Quyền tài khoản Premium của bạn đã được xác thực. Bấm nút bên dưới để truy cập trang chính thức."}
             </p>
             <div className="forum-composer-actions">
               <button type="button" className="btn btn-outline" onClick={() => setUnlockedToolModal(null)}>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { collection, getDocs, limit, orderBy, query, startAfter, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
+import { collection, getDocs, limit, orderBy, query, startAfter, Timestamp, where, writeBatch, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
 import { ClipboardList, RefreshCw, Search, ShieldAlert, X } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -9,6 +9,7 @@ import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
 import { ErrorState } from "@/components/ui/error-state";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
+import { AUDIT_LOG_RETENTION_DAYS, isOlderThanRetentionDays } from "@/lib/donate/transparency-core.mjs";
 import { isPermissionDeniedError } from "@/lib/firebase/onboarding-helpers.mjs";
 import { formatDateTime } from "@/lib/utils";
 
@@ -68,7 +69,6 @@ export default function AdminAuditPage() {
         snap = await getDocs(query(collection(db, "auditLogs"), orderBy("createdAt", "desc"), limit(AUDIT_PAGE_SIZE)));
         orderedSupportedRef.current = true;
         lastDocRef.current = snap.docs[snap.docs.length - 1] ?? null;
-        setHasMore(snap.docs.length === AUDIT_PAGE_SIZE);
       } catch (orderedErr) {
         if (isPermissionDeniedError(orderedErr)) throw orderedErr;
         snap = await getDocs(query(collection(db, "auditLogs"), limit(AUDIT_PAGE_SIZE)));
@@ -76,8 +76,34 @@ export default function AdminAuditPage() {
       }
       const mapped = snap.docs
         .map((item) => ({ id: item.id, ...item.data() } as AuditRow))
+        .filter((item) => !isOlderThanRetentionDays(item.createdAt, AUDIT_LOG_RETENTION_DAYS))
         .sort((a, b) => auditTimeMs(b.createdAt) - auditTimeMs(a.createdAt));
+      if (orderedSupportedRef.current) {
+        setHasMore(snap.docs.length === AUDIT_PAGE_SIZE && mapped.length > 0);
+      }
       setRows(mapped);
+      void (async () => {
+        if (!db) return;
+        try {
+          const cutoff = Timestamp.fromMillis(
+            Date.now() - AUDIT_LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+          );
+          for (let batchIndex = 0; batchIndex < 5; batchIndex += 1) {
+            const expiredSnap = await getDocs(
+              query(collection(db, "auditLogs"), where("createdAt", "<", cutoff), limit(25)),
+            );
+            if (expiredSnap.empty) break;
+            const batch = writeBatch(db);
+            for (const docSnap of expiredSnap.docs) {
+              batch.delete(docSnap.ref);
+            }
+            await batch.commit();
+            if (expiredSnap.size < 25) break;
+          }
+        } catch {
+          // Non-fatal; Firestore rules still reject deleting logs <= 90 days old.
+        }
+      })();
     } catch (caught) {
       if (isPermissionDeniedError(caught)) {
         setError(
@@ -101,8 +127,10 @@ export default function AdminAuditPage() {
         query(collection(db, "auditLogs"), orderBy("createdAt", "desc"), startAfter(lastDocRef.current), limit(AUDIT_PAGE_SIZE)),
       );
       lastDocRef.current = snap.docs[snap.docs.length - 1] ?? lastDocRef.current;
-      setHasMore(snap.docs.length === AUDIT_PAGE_SIZE);
-      const nextRows = snap.docs.map((item) => ({ id: item.id, ...item.data() } as AuditRow));
+      const nextRows = snap.docs
+        .map((item) => ({ id: item.id, ...item.data() } as AuditRow))
+        .filter((item) => !isOlderThanRetentionDays(item.createdAt, AUDIT_LOG_RETENTION_DAYS));
+      setHasMore(snap.docs.length === AUDIT_PAGE_SIZE && nextRows.length > 0);
       if (nextRows.length > 0) {
         setRows((current) => {
           const seen = new Set(current.map((entry) => entry.id));
@@ -144,7 +172,11 @@ export default function AdminAuditPage() {
       <PageHeading
         eyebrow="ADMIN SECURITY"
         title={isEn ? "Audit log" : "Nhật ký hoạt động"}
-        description={isEn ? "Immutable record of administrative actions across accounts, moderation, and content." : "Lịch sử bất biến các thao tác quản trị đối với tài khoản, kiểm duyệt và nội dung."}
+        description={
+          isEn
+            ? `Record of administrative actions across accounts, moderation, and content. Logs older than ${AUDIT_LOG_RETENTION_DAYS} days are automatically deleted.`
+            : `Lịch sử thao tác quản trị đối với tài khoản, kiểm duyệt và nội dung. Nhật ký quá ${AUDIT_LOG_RETENTION_DAYS} ngày sẽ tự động xóa.`
+        }
         action={
           <button className="btn btn-outline" onClick={() => void load()}>
             <RefreshCw size={14} aria-hidden="true" />

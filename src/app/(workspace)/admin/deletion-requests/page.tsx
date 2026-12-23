@@ -189,7 +189,13 @@ export default function AdminDeletionRequestsPage() {
         );
         setRows(current => current.filter(row => row.id !== item.id));
         setPendingApprove(null);
-        setMessage(isEn ? "Request status updated." : "Đã cập nhật trạng thái yêu cầu.");
+        setMessage(
+          status === "approved"
+            ? (isEn
+              ? "Marked as approved in Firestore. Permanent deletion requires running the server worker with Firebase Admin credentials."
+              : "Đã chuyển trạng thái sang Đã duyệt trên Firestore. Việc xóa vĩnh viễn Auth và dữ liệu cần chạy worker máy chủ có quyền Firebase Admin.")
+            : (isEn ? "Request status updated." : "Đã cập nhật trạng thái yêu cầu."),
+        );
         return;
       }
       if (!response) throw new Error("Request failed");

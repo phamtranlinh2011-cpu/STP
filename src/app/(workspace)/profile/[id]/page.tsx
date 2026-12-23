@@ -5,8 +5,8 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
-  addDoc, collection, doc, getCountFromServer, getDoc, getDocs,
-  limit, orderBy, query, serverTimestamp, where, writeBatch,
+  addDoc, collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs,
+  limit, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
   type DocumentData, type Query,
 } from "firebase/firestore";
 import {
@@ -81,6 +81,7 @@ export default function MemberProfilePage() {
   const [editFullName, setEditFullName] = useState("");
   const [editBio, setEditBio] = useState("");
   const [editUsername, setEditUsername] = useState("");
+  const [canEditUsername, setCanEditUsername] = useState(true);
   const [lookupId, setLookupId] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState<"avatar" | "cover" | null>(null);
@@ -137,6 +138,7 @@ export default function MemberProfilePage() {
     setLoading(true); setNotFound(false); setLoadError(""); setFeedback(null);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
+      setCanEditUsername(useServerApi);
       let response: Response | null = null;
       if (useServerApi) {
         const token = await user.getIdToken();
@@ -182,8 +184,8 @@ export default function MemberProfilePage() {
             query(collection(database, "materials"), where("authorId", "==", targetUid), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(30)),
             query(collection(database, "materials"), where("authorId", "==", targetUid), where("status", "==", "published"), limit(30)),
           ),
-          isOwn ? getCountFromServer(query(collection(database, "follows"), where("followingUid", "==", targetUid))).then(s => s.data().count).catch(() => 0) : Promise.resolve(0),
-          isOwn ? getCountFromServer(query(collection(database, "follows"), where("followerUid", "==", targetUid))).then(s => s.data().count).catch(() => 0) : Promise.resolve(0),
+          getCountFromServer(query(collection(database, "follows"), where("followingUid", "==", targetUid))).then(s => s.data().count).catch(() => 0),
+          getCountFromServer(query(collection(database, "follows"), where("followerUid", "==", targetUid))).then(s => s.data().count).catch(() => 0),
           getOrderedDocs(
             query(collection(database, "forumComments"), where("authorId", "==", targetUid), orderBy("createdAt", "desc"), limit(30)),
             query(collection(database, "forumComments"), where("authorId", "==", targetUid), limit(30)),
@@ -312,20 +314,40 @@ export default function MemberProfilePage() {
     setFeedback(null);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      if (!useServerApi) {
-        throw new Error(isEn ? "Follow service requires server Admin configuration." : "Chức năng theo dõi yêu cầu dịch vụ máy chủ hoạt động.");
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/social/follow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ targetUid: profile.uid }),
+          cache: "no-store",
+        });
       }
-      const token = await user.getIdToken();
-      const response = await fetch("/api/social/follow", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ targetUid: profile.uid }),
-        cache: "no-store",
-      });
-      const result = await response.json() as { following?: boolean; message?: string };
-      if (!response.ok || typeof result.following !== "boolean") throw new Error(result.message || "Follow failed");
-      setIsFollowing(result.following);
-      setStats(current => ({ ...current, followers: Math.max(0, current.followers + (result.following ? 1 : -1)) }));
+      let nextFollowing: boolean;
+      if ((!response || response.status === 503) && db) {
+        const followRef = doc(db, "follows", `${user.uid}_${profile.uid}`);
+        const existingSnap = await getDoc(followRef);
+        if (existingSnap.exists()) {
+          await deleteDoc(followRef);
+          nextFollowing = false;
+        } else {
+          await setDoc(followRef, {
+            followerUid: user.uid,
+            followingUid: profile.uid,
+            createdAt: serverTimestamp(),
+          });
+          nextFollowing = true;
+        }
+      } else if (response) {
+        const result = await response.json() as { following?: boolean; message?: string };
+        if (!response.ok || typeof result.following !== "boolean") throw new Error(result.message || "Follow failed");
+        nextFollowing = result.following;
+      } else {
+        throw new Error(isEn ? "Unable to update follow status." : "Không thể cập nhật trạng thái theo dõi.");
+      }
+      setIsFollowing(nextFollowing);
+      setStats(current => ({ ...current, followers: Math.max(0, current.followers + (nextFollowing ? 1 : -1)) }));
     } catch (error) {
       const message = error instanceof Error && error.message && error.message !== "Follow failed"
         ? error.message
@@ -346,21 +368,46 @@ export default function MemberProfilePage() {
     setBlockBusy(true);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      if (!useServerApi) {
-        throw new Error(isEn ? "Block service requires server Admin configuration." : "Chức năng chặn thành viên yêu cầu dịch vụ máy chủ hoạt động.");
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/social/block", {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }), cache: "no-store",
+        });
       }
-      const token = await user.getIdToken();
-      const response = await fetch("/api/social/block", {
-        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }), cache: "no-store",
-      });
-      const result = await response.json() as { blocked?: boolean; message?: string };
-      if (!response.ok || typeof result.blocked !== "boolean") throw new Error(result.message || "Block update failed");
-      setBlockedByMe(result.blocked);
-      setIsFollowing(false);
+      let resolvedBlocked: boolean;
+      if ((!response || response.status === 503) && db) {
+        const blockRef = doc(db, "userBlocks", `${user.uid}_${profile.uid}`);
+        const followRef = doc(db, "follows", `${user.uid}_${profile.uid}`);
+        if (nextBlocked) {
+          const followSnap = await getDoc(followRef).catch(() => null);
+          const batch = writeBatch(db);
+          batch.set(blockRef, {
+            blockerUid: user.uid,
+            blockedUid: profile.uid,
+            createdAt: serverTimestamp(),
+          });
+          if (followSnap?.exists()) {
+            batch.delete(followRef);
+          }
+          await batch.commit();
+        } else {
+          await deleteDoc(blockRef);
+        }
+        resolvedBlocked = nextBlocked;
+      } else if (response) {
+        const result = await response.json() as { blocked?: boolean; message?: string };
+        if (!response.ok || typeof result.blocked !== "boolean") throw new Error(result.message || "Block update failed");
+        resolvedBlocked = result.blocked;
+      } else {
+        throw new Error(isEn ? "Unable to update block status." : "Không thể cập nhật trạng thái chặn.");
+      }
+      setBlockedByMe(resolvedBlocked);
+      if (resolvedBlocked) setIsFollowing(false);
       setBlockConfirmOpen(false);
       await loadProfile();
-      setFeedback({ type: "success", text: result.blocked ? (isEn ? "Member blocked." : "Đã chặn thành viên.") : (isEn ? "Member unblocked." : "Đã bỏ chặn thành viên.") });
+      setFeedback({ type: "success", text: resolvedBlocked ? (isEn ? "Member blocked." : "Đã chặn thành viên.") : (isEn ? "Member unblocked." : "Đã bỏ chặn thành viên.") });
     } catch (error) {
       setBlockConfirmOpen(false);
       setFeedback({ type: "error", text: error instanceof Error && error.message ? error.message : (isEn ? "Unable to update block status." : "Không thể cập nhật trạng thái chặn.") });
@@ -378,16 +425,49 @@ export default function MemberProfilePage() {
     setSaving(true); setFeedback(null);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      if (!useServerApi) {
-        throw new Error(isEn ? "Profile editing requires server Admin configuration." : "Chỉnh sửa hồ sơ yêu cầu dịch vụ máy chủ hoạt động.");
+      let response: Response | null = null;
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        response = await fetch("/api/profile/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ fullName: cleanName, username: cleanUsername, bio: cleanBio }),
+          cache: "no-store",
+        });
       }
-      const token = await user.getIdToken();
-      const response = await fetch("/api/profile/update", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ fullName: cleanName, username: cleanUsername, bio: cleanBio }),
-        cache: "no-store",
-      });
+      if ((!response || response.status === 503) && db) {
+        if (cleanUsername !== profile.username) {
+          throw new Error(
+            isEn
+              ? "Changing username requires server Admin configuration. You can still update your display name and bio."
+              : "Đổi username cần dịch vụ máy chủ để kiểm tra trùng lặp. Bạn hãy giữ nguyên username để lưu tên hiển thị và giới thiệu.",
+          );
+        }
+        const actor = await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
+        const targetMemberId = actor.memberId || profile.memberId;
+        const batch = writeBatch(db);
+        batch.update(doc(db, "users", user.uid), {
+          fullName: cleanName,
+          bio: cleanBio,
+          updatedAt: serverTimestamp(),
+        });
+        if (/^[0-9]{6}$/.test(targetMemberId) && targetMemberId !== "000000") {
+          const publicSnap = await getDoc(doc(db, "publicProfiles", targetMemberId)).catch(() => null);
+          if (publicSnap?.exists() && publicSnap.data()?.uid === user.uid) {
+            batch.update(doc(db, "publicProfiles", targetMemberId), {
+              fullName: cleanName,
+              bio: cleanBio,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+        setProfile(current => current ? { ...current, fullName: cleanName, bio: cleanBio } : current);
+        setEditing(false);
+        setFeedback({ type: "success", text: isEn ? "Profile updated." : "Đã cập nhật hồ sơ thành công." });
+        return;
+      }
+      if (!response) throw new Error(isEn ? "Could not save profile changes." : "Không thể lưu thay đổi hồ sơ.");
       const result = await response.json() as { message?: string; fullName?: string; username?: string; bio?: string };
       if (!response.ok) throw new Error(result.message || "Profile update failed");
       setProfile(current => current ? { ...current, fullName: cleanName, username: cleanUsername, bio: cleanBio } : current);
@@ -655,7 +735,7 @@ export default function MemberProfilePage() {
             {!isOwnProfile && user && profile.uid !== user.uid && <><button type="button" className="profile-more-btn" title={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-label={isEn ? "Report profile" : "Báo cáo hồ sơ"} aria-expanded={reportOpen} onClick={() => setReportOpen(value => !value)}><Flag size={16} aria-hidden="true"/></button><button type="button" className="profile-more-btn" title={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-label={blockedByMe ? (isEn ? "Unblock member" : "Bỏ chặn thành viên") : (isEn ? "Block member" : "Chặn thành viên")} aria-pressed={blockedByMe} disabled={blockBusy} onClick={requestToggleBlock}><Ban size={16} aria-hidden="true"/></button></>}
           </div>
         </div>
-        {isOwnProfile && editing && <form className="profile-edit-form" onSubmit={event => void saveProfile(event)}><div className="field"><label htmlFor="profile-edit-name">{isEn ? "Display name" : "Tên hiển thị"}</label><input id="profile-edit-name" value={editFullName} onChange={event => setEditFullName(event.target.value)} required maxLength={60}/></div><div className="field"><label htmlFor="profile-edit-username">{isEn ? "Username" : "Tên người dùng"}</label><input id="profile-edit-username" value={editUsername} onChange={event => setEditUsername(event.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, "").slice(0, 20))} minLength={3} maxLength={20} required/><small className="settings-hint">{isEn ? "3–20 lowercase letters, numbers, dots or underscores. Must be unique." : "3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới. Username phải duy nhất."}</small></div><div className="field"><label htmlFor="profile-edit-bio">{isEn ? "About you" : "Giới thiệu"}</label><textarea id="profile-edit-bio" rows={3} maxLength={500} value={editBio} onChange={event => setEditBio(event.target.value)} placeholder={isEn ? "Tell the community about yourself..." : "Viết vài dòng giới thiệu về bạn..."}/></div><div className="toolbar"><button type="submit" className="btn btn-primary" disabled={saving}><Check size={14} aria-hidden="true"/>{saving ? (isEn ? "Saving..." : "Đang lưu...") : (isEn ? "Save" : "Lưu thay đổi")}</button><button type="button" className="btn btn-outline" onClick={() => setEditing(false)}><X size={14} aria-hidden="true"/>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
+        {isOwnProfile && editing && <form className="profile-edit-form" onSubmit={event => void saveProfile(event)}><div className="field"><label htmlFor="profile-edit-name">{isEn ? "Display name" : "Tên hiển thị"}</label><input id="profile-edit-name" value={editFullName} onChange={event => setEditFullName(event.target.value)} required maxLength={60}/></div><div className="field"><label htmlFor="profile-edit-username">{isEn ? "Username" : "Tên người dùng"}</label><input id="profile-edit-username" value={editUsername} disabled={!canEditUsername} onChange={event => setEditUsername(event.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, "").slice(0, 20))} minLength={3} maxLength={20} required/><small className="settings-hint">{!canEditUsername ? (isEn ? "Changing username requires server Admin uniqueness checks. Display name and bio can be saved directly." : "Đổi username cần máy chủ Admin để kiểm tra trùng lặp. Bạn vẫn có thể lưu tên hiển thị và giới thiệu bình thường.") : (isEn ? "3–20 lowercase letters, numbers, dots or underscores. Must be unique." : "3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới. Username phải duy nhất.")}</small></div><div className="field"><label htmlFor="profile-edit-bio">{isEn ? "About you" : "Giới thiệu"}</label><textarea id="profile-edit-bio" rows={3} maxLength={500} value={editBio} onChange={event => setEditBio(event.target.value)} placeholder={isEn ? "Tell the community about yourself..." : "Viết vài dòng giới thiệu về bạn..."}/></div><div className="toolbar"><button type="submit" className="btn btn-primary" disabled={saving}><Check size={14} aria-hidden="true"/>{saving ? (isEn ? "Saving..." : "Đang lưu...") : (isEn ? "Save" : "Lưu thay đổi")}</button><button type="button" className="btn btn-outline" onClick={() => setEditing(false)}><X size={14} aria-hidden="true"/>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
         {reportOpen && !isOwnProfile && profile.uid !== user?.uid && <form className="profile-report-form" onSubmit={event => void reportProfile(event)}><label htmlFor="profile-report-reason">{isEn ? "Why are you reporting this profile?" : "Lý do báo cáo hồ sơ"}</label><textarea id="profile-report-reason" rows={3} minLength={5} maxLength={1000} value={reportReason} onChange={event => setReportReason(event.target.value)} required/><div className="toolbar"><button className="btn btn-danger" type="submit" disabled={reportBusy || reportReason.trim().length < 5}>{reportBusy ? (isEn ? "Sending..." : "Đang gửi...") : (isEn ? "Submit report" : "Gửi báo cáo")}</button><button className="btn btn-outline" type="button" onClick={() => setReportOpen(false)}>{isEn ? "Cancel" : "Hủy"}</button></div></form>}
       </section>
 

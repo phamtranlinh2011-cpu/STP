@@ -8,12 +8,16 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  Timestamp,
   where,
+  writeBatch,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import {
+  DONATION_LEDGER_RETENTION_DAYS,
   applyDonationAdjustment,
+  isOlderThanRetentionDays,
   resolveEffectiveDonationSummary,
   type DonationOperation,
   type DonationSummaryRecord,
@@ -71,13 +75,15 @@ export async function fetchDonationTransparency(): Promise<{
       collection(db, "donationLedger"),
       where("status", "==", "published"),
       orderBy("createdAt", "desc"),
-      limit(30),
+      limit(100),
     );
     const snap = await getDocs(orderedQuery);
-    ledger = snap.docs.map((item) => ({
-      id: item.id,
-      ...(item.data() as Omit<DonationLedgerItem, "id">),
-    }));
+    ledger = snap.docs
+      .map((item) => ({
+        id: item.id,
+        ...(item.data() as Omit<DonationLedgerItem, "id">),
+      }))
+      .filter((entry) => !isOlderThanRetentionDays(entry.createdAt, DONATION_LEDGER_RETENTION_DAYS));
   } catch (error) {
     const code =
       typeof error === "object" && error && "code" in error
@@ -86,7 +92,7 @@ export async function fetchDonationTransparency(): Promise<{
     if (code === "failed-precondition" || (error instanceof Error && /index/i.test(error.message))) {
       try {
         const fallbackSnap = await getDocs(
-          query(collection(db, "donationLedger"), where("status", "==", "published"), limit(60)),
+          query(collection(db, "donationLedger"), where("status", "==", "published"), limit(120)),
         );
         ledger = fallbackSnap.docs
           .map((item) => ({
@@ -94,7 +100,8 @@ export async function fetchDonationTransparency(): Promise<{
             ...(item.data() as Omit<DonationLedgerItem, "id">),
           }))
           .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
-          .slice(0, 30);
+          .filter((entry) => !isOlderThanRetentionDays(entry.createdAt, DONATION_LEDGER_RETENTION_DAYS))
+          .slice(0, 100);
       } catch (fallbackError) {
         logFirestoreError(fallbackError, OperationType.LIST, "donationLedger");
         throw fallbackError;
@@ -109,6 +116,31 @@ export async function fetchDonationTransparency(): Promise<{
     summary: resolveEffectiveDonationSummary(rawSummary),
     ledger,
   };
+}
+
+export async function purgeExpiredDonationLedger(): Promise<number> {
+  if (!db) return 0;
+  try {
+    const cutoff = Timestamp.fromMillis(
+      Date.now() - DONATION_LEDGER_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const snap = await getDocs(
+      query(
+        collection(db, "donationLedger"),
+        where("createdAt", "<", cutoff),
+        limit(25),
+      ),
+    );
+    if (snap.empty) return 0;
+    const batch = writeBatch(db);
+    for (const item of snap.docs) {
+      batch.delete(item.ref);
+    }
+    await batch.commit();
+    return snap.size;
+  } catch {
+    return 0;
+  }
 }
 
 export async function recordAdminDonationAdjustment(input: {

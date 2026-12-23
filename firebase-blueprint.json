@@ -221,6 +221,16 @@
       },
       "required": ["sourceUrl", "updatedAt"]
     },
+    "PremiumToolLink": {
+      "title": "PremiumToolLink",
+      "description": "Protected external destination URLs for Premium tools, readable only by verified active Premium members or administrators via Firestore Security Rules.",
+      "type": "object",
+      "properties": {
+        "sourceUrl": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https?://.*$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sourceUrl", "updatedAt"]
+    },
     "MaterialItem": {
       "title": "MaterialItem",
       "description": "Student study material submission that requires administrator approval before public listing.",
@@ -481,7 +491,7 @@
     },
     "UpgradeRequest": {
       "title": "UpgradeRequest",
-      "description": "Member request to upgrade from Free to STP Premium (20,000 VND/month).",
+      "description": "Member request to upgrade from Free to STP Premium (15,000 VND/month).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
@@ -582,6 +592,10 @@
     "/toolSecrets/{toolId}": {
       "schema": { "$ref": "#/entities/ToolSecret" },
       "description": "Server-only Premium tool URLs unlocked exclusively via /api/tools/[id]/access."
+    },
+    "/premiumToolLinks/{toolId}": {
+      "schema": { "$ref": "#/entities/PremiumToolLink" },
+      "description": "Premium tool destination URLs enforced by Firestore Security Rules for verified active Premium members and administrators."
     },
     "/materials/{materialId}": {
       "schema": { "$ref": "#/entities/MaterialItem" },

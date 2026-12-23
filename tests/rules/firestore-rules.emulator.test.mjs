@@ -252,16 +252,20 @@ test("social get rules block cross-user existence oracles even on non-existent d
   await assertSucceeds(getDoc(doc(db, "follows/member-a_member-b")));
   await assertSucceeds(getDoc(doc(db, "follows/member-b_member-a")));
 
-  // Third-party probes (existing or absent) fail
+  // Third-party probes on private relationships fail; verified members can read follows for profile counts.
   await assertFails(getDoc(doc(db, "forumReactions/post-missing_member-b")));
   await assertFails(getDoc(doc(db, "userBlocks/member-b_member-a")));
   await assertFails(getDoc(doc(db, "userBlocks/member-b_member-c")));
-  await assertFails(getDoc(doc(db, "follows/member-b_member-c")));
+  await assertSucceeds(getDoc(doc(db, "follows/member-b_member-c")));
 });
 
-test("members cannot create or delete forumReactions, forumComments, follows, userBlocks, or rateLimits directly", async () => {
+test("members can only perform validated self-scoped social writes and never mutate counters, usernames, or rateLimits", async () => {
   await env.withSecurityRulesDisabled(async context => {
     const adminDb = context.firestore();
+    await setDoc(doc(adminDb, "users/member-a"), {
+      uid: "member-a", memberId: "000001", fullName: "Member A", username: "member_a",
+      bio: "", role: "member", rank: "free", status: "active", emailVerified: true, profileVisibility: "members", createdAt: new Date(),
+    });
     await setDoc(doc(adminDb, "forumPosts/post-1"), {
       title: "Published Post Title",
       content: "Published forum post body with sufficient length.",
@@ -274,21 +278,28 @@ test("members cannot create or delete forumReactions, forumComments, follows, us
     });
     await setDoc(doc(adminDb, "publicProfiles/000001"), {
       uid: "member-a", memberId: "000001", fullName: "Member A", username: "member_a",
-      bio: "", role: "member", emailVerified: true, profileVisibility: "members", createdAt: new Date(),
+      bio: "", role: "member", rank: "free", emailVerified: true, profileVisibility: "members", createdAt: new Date(),
     });
   });
 
   const db = env.authenticatedContext("member-a", { email_verified: true }).firestore();
-  await assertFails(setDoc(doc(db, "forumReactions/post-1_member-a"), { uid: "member-a", postId: "post-1", createdAt: serverTimestamp() }));
+  await assertSucceeds(setDoc(doc(db, "forumReactions/post-1_member-a"), { uid: "member-a", postId: "post-1", createdAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(db, "forumReactions/post-1_member-b"), { uid: "member-b", postId: "post-1", createdAt: serverTimestamp() }));
   await assertFails(setDoc(doc(db, "forumPosts/post-1"), { reactionCount: 5 }, { merge: true }));
-  await assertFails(setDoc(doc(db, "forumComments/comment-direct-1"), {
+  await assertSucceeds(setDoc(doc(db, "forumComments/comment-direct-1"), {
     postId: "post-1", authorId: "member-a", authorName: "Member A", content: "Direct client comment", createdAt: serverTimestamp(),
   }));
-  await assertFails(setDoc(doc(db, "follows/member-a_member-b"), { followerUid: "member-a", followingUid: "member-b", createdAt: serverTimestamp() }));
-  await assertFails(setDoc(doc(db, "userBlocks/member-a_member-b"), { blockerUid: "member-a", blockedUid: "member-b", createdAt: serverTimestamp() }));
-  await assertFails(setDoc(doc(db, "users/member-a"), { fullName: "Bypass Name", updatedAt: serverTimestamp() }, { merge: true }));
-  await assertFails(setDoc(doc(db, "users/member-a"), { bio: "Bypass Bio", updatedAt: serverTimestamp() }, { merge: true }));
-  await assertFails(setDoc(doc(db, "publicProfiles/000001"), { fullName: "Bypass Name", updatedAt: serverTimestamp() }, { merge: true }));
+  await assertFails(setDoc(doc(db, "forumComments/comment-spoof-1"), {
+    postId: "post-1", authorId: "member-a", authorName: "Spoofed Name", content: "Direct client comment", createdAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(doc(db, "follows/member-a_member-b"), { followerUid: "member-a", followingUid: "member-b", createdAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(db, "follows/member-a_member-a"), { followerUid: "member-a", followingUid: "member-a", createdAt: serverTimestamp() }));
+  await assertSucceeds(setDoc(doc(db, "userBlocks/member-a_member-b"), { blockerUid: "member-a", blockedUid: "member-b", createdAt: serverTimestamp() }));
+  await assertSucceeds(setDoc(doc(db, "users/member-a"), { fullName: "Updated Name", updatedAt: serverTimestamp() }, { merge: true }));
+  await assertSucceeds(setDoc(doc(db, "users/member-a"), { bio: "Updated Bio", updatedAt: serverTimestamp() }, { merge: true }));
+  await assertFails(setDoc(doc(db, "users/member-a"), { username: "hacked_name", updatedAt: serverTimestamp() }, { merge: true }));
+  await assertSucceeds(setDoc(doc(db, "publicProfiles/000001"), { fullName: "Updated Name", updatedAt: serverTimestamp() }, { merge: true }));
+  await assertFails(setDoc(doc(db, "publicProfiles/000001"), { username: "hacked_name", updatedAt: serverTimestamp() }, { merge: true }));
   await assertFails(getDoc(doc(db, "rateLimits/limit-1")));
   await assertFails(setDoc(doc(db, "rateLimits/limit-1"), { count: 0, blockedUntil: 0 }));
 
