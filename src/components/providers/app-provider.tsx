@@ -7,7 +7,8 @@ import { MotionConfig } from "motion/react";
 import { auth, db, isFirebaseConfigured } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { ensureClientMemberOnboarding, isCompletePrivateUserRecord, resolveAdminRole } from "@/lib/firebase/onboarding";
-import { normalizeUserRank, type UserRank } from "@/lib/firebase/onboarding-helpers.mjs";
+import { type UserRank } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank, toMillisOrNull } from "@/lib/redeem-code.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { dictionaries, type Locale } from "@/lib/i18n";
 
@@ -135,6 +136,7 @@ type AppContextValue = {
   accountStatus: AccountStatus;
   userRole: string | null;
   userRank: UserRank;
+  premiumExpiresAtMs: number | null;
   memberId: string | null;
   mustChangePassword: boolean;
   theme: Theme;
@@ -184,6 +186,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [accountStatus, setAccountStatus] = useState<AccountStatus>(null);
   const [userRole, setUserRole] = useState<string | null>(null);
   const [userRank, setUserRank] = useState<UserRank>("free");
+  const [premiumExpiresAtMs, setPremiumExpiresAtMs] = useState<number | null>(null);
   const [memberId, setMemberId] = useState<string | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
@@ -194,7 +197,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const lastUserId = useRef<string | null>(null);
   const lastSyncedUid = useRef<string | null>(null);
   const lastEnsuredUid = useRef<string | null>(null);
+  const lastDowngradedProfileKey = useRef<string | null>(null);
   const authEventGeneration = useRef(0);
+
+  const syncExpiredPublicRank = useCallback(async (uid: string, targetMemberId: string | null, rawRank: unknown, expiresAtMs: number | null) => {
+    if (!db || !targetMemberId || !/^[0-9]{6}$/.test(targetMemberId) || targetMemberId === "000000") return;
+    if (String(rawRank || "").trim().toLowerCase() !== "premium") return;
+    if (expiresAtMs === null || expiresAtMs > Date.now()) return;
+    const syncKey = `${uid}:${targetMemberId}:${expiresAtMs}`;
+    if (lastDowngradedProfileKey.current === syncKey) return;
+    lastDowngradedProfileKey.current = syncKey;
+    try {
+      const publicRef = doc(db, "publicProfiles", targetMemberId);
+      const publicSnap = await getDoc(publicRef);
+      if (publicSnap.exists() && publicSnap.data()?.uid === uid && publicSnap.data()?.rank === "premium") {
+        await updateDoc(publicRef, {
+          rank: "free",
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      lastDowngradedProfileKey.current = null;
+    }
+  }, []);
 
   const applyPreferencesState = useCallback((next: UserPreferences) => {
     preferencesRef.current = next;
@@ -223,6 +248,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAccountStatus(null);
         setUserRole(null);
         setUserRank("free");
+        setPremiumExpiresAtMs(null);
         setMemberId(null);
         setMustChangePassword(false);
         setAccountReady(true);
@@ -240,6 +266,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAccountStatus(null);
         setUserRole(null);
         setUserRank("free");
+        setPremiumExpiresAtMs(null);
         setMemberId(null);
         setMustChangePassword(false);
         setAccountReady(!current.emailVerified || !db);
@@ -351,7 +378,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setMemberId(existingMemberId);
           const resolvedStatus = normalizeAccountStatus(existingData?.status);
           setAccountStatus(resolvedStatus);
-          setUserRank(normalizeUserRank(existingData?.rank));
+          const resolvedExpiryMs = toMillisOrNull(existingData?.premiumExpiresAt);
+          setPremiumExpiresAtMs(resolvedExpiryMs);
+          setUserRank(resolveEffectiveUserRank(existingData?.rank, existingData?.premiumExpiresAt));
+          if (resolvedStatus !== "suspended") {
+            void syncExpiredPublicRank(current.uid, existingMemberId, existingData?.rank, resolvedExpiryMs);
+          }
           if (resolvedStatus === "suspended") {
             resolvedRole = null;
             setUserRole(null);
@@ -405,7 +437,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => { authEventGeneration.current += 1; unsubscribe(); };
-  }, [applyPreferencesState]);
+  }, [applyPreferencesState, syncExpiredPublicRank]);
 
   useEffect(() => {
     if (!db || !user || !user.emailVerified || !accountReady) return;
@@ -419,14 +451,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (nextStatus === "suspended") {
           setUserRole(null);
         }
-        setUserRank(normalizeUserRank(data?.rank));
-        if (typeof data?.memberId === "string" && /^[0-9]{6}$/.test(data.memberId) && data.memberId !== "000000") {
-          setMemberId(data.memberId);
+        const nextExpiryMs = toMillisOrNull(data?.premiumExpiresAt);
+        setPremiumExpiresAtMs(nextExpiryMs);
+        setUserRank(resolveEffectiveUserRank(data?.rank, data?.premiumExpiresAt));
+        const snapMemberId = typeof data?.memberId === "string" && /^[0-9]{6}$/.test(data.memberId) && data.memberId !== "000000"
+          ? data.memberId
+          : memberId;
+        if (snapMemberId) {
+          setMemberId(snapMemberId);
+        }
+        if (nextStatus !== "suspended") {
+          void syncExpiredPublicRank(user.uid, snapMemberId, data?.rank, nextExpiryMs);
         }
       },
       () => undefined,
     );
-  }, [user, accountReady]);
+  }, [user, accountReady, memberId, syncExpiredPublicRank]);
+
+  useEffect(() => {
+    if (userRank !== "premium" || premiumExpiresAtMs === null) return;
+    const remainingMs = premiumExpiresAtMs - Date.now();
+    if (remainingMs <= 0) {
+      Promise.resolve().then(() => setUserRank("free"));
+      if (user && accountStatus !== "suspended") {
+        void syncExpiredPublicRank(user.uid, memberId, "premium", premiumExpiresAtMs);
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (Date.now() >= premiumExpiresAtMs) {
+        setUserRank("free");
+        if (user && accountStatus !== "suspended") {
+          void syncExpiredPublicRank(user.uid, memberId, "premium", premiumExpiresAtMs);
+        }
+      }
+    }, Math.min(remainingMs + 250, 2_147_483_647));
+    return () => window.clearTimeout(timer);
+  }, [userRank, premiumExpiresAtMs, user, memberId, accountStatus, syncExpiredPublicRank]);
 
   useEffect(() => {
     applyDocumentPreferences(preferences);
@@ -539,11 +600,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setLocale = useCallback(async (value: Locale) => updatePreferences({ locale: value }), [updatePreferences]);
 
   const value = useMemo<AppContextValue>(() => ({
-    user, authLoading, accountReady, accountStatus, userRole, userRank, memberId, mustChangePassword,
+    user, authLoading, accountReady, accountStatus, userRole, userRank, premiumExpiresAtMs, memberId, mustChangePassword,
     theme: preferences.theme, locale: preferences.locale, preferences,
     t: key => dictionaries[preferences.locale][key] ?? dictionaries.vi[key],
     setTheme, setLocale, updatePreferences,
-  }), [user, authLoading, accountReady, accountStatus, userRole, userRank, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
+  }), [user, authLoading, accountReady, accountStatus, userRole, userRank, premiumExpiresAtMs, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
 
   return <AppContext.Provider value={value}>
     <MotionConfig reducedMotion={preferences.reducedMotion ? "always" : "user"}>

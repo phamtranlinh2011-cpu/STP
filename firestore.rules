@@ -119,7 +119,96 @@ service cloud.firestore {
       return isVerifiedUser()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && ('rank' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rank == 'premium';
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rank == 'premium'
+        && (
+          !('premiumExpiresAt' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.premiumExpiresAt == null
+          || (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.premiumExpiresAt is timestamp
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.premiumExpiresAt > request.time
+          )
+        );
+    }
+    function isValidRedeemCodeId(codeId) {
+      return codeId is string
+        && codeId.size() >= 1
+        && codeId.size() <= 15
+        && codeId.matches('^[A-Z0-9_-]{1,15}$');
+    }
+    function isValidRedeemDuration(durationKey, durationSeconds) {
+      return (durationKey == '1d' && durationSeconds == 86400)
+        || (durationKey == '3d' && durationSeconds == 259200)
+        || (durationKey == '5d' && durationSeconds == 432000)
+        || (durationKey == '1w' && durationSeconds == 604800)
+        || (durationKey == '3w' && durationSeconds == 1814400)
+        || (durationKey == '2mo' && durationSeconds == 5184000)
+        || (durationKey == '3mo' && durationSeconds == 7776000)
+        || (durationKey == '6mo' && durationSeconds == 15552000)
+        || (durationKey == '1y' && durationSeconds == 31536000)
+        || (durationKey == 'unlimited' && durationSeconds == null);
+    }
+    function isValidRedeemExpiry(expiryKey, expiresAt) {
+      return (expiryKey == 'unlimited' && expiresAt == null)
+        || (expiryKey in ['3h', '6h', '12h', '3d', '1w', '2w', '1mo'] && expiresAt is timestamp && expiresAt > request.time);
+    }
+    function isValidRedeemCodeCreate(data, codeId) {
+      return data.keys().hasAll(['code', 'reward', 'durationKey', 'durationSeconds', 'expiryKey', 'expiresAt', 'maxSlots', 'usedSlots', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'reward', 'durationKey', 'durationSeconds', 'expiryKey', 'expiresAt', 'maxSlots', 'usedSlots', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.code == codeId
+        && data.reward == 'premium'
+        && isValidRedeemDuration(data.durationKey, data.durationSeconds)
+        && isValidRedeemExpiry(data.expiryKey, data.expiresAt)
+        && data.maxSlots is int && data.maxSlots >= 1 && data.maxSlots <= 100000
+        && data.usedSlots is int && data.usedSlots == 0
+        && data.active is bool && data.active == true
+        && data.createdBy == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+    function isValidRedemptionGrantedExpiry(codeData, userData, grantedExpiresAt) {
+      return (codeData.durationSeconds == null && grantedExpiresAt == null)
+        || (
+          codeData.durationSeconds is int
+          && grantedExpiresAt is timestamp
+          && (
+            (
+              ('rank' in userData && userData.rank == 'premium')
+              && ('premiumExpiresAt' in userData && userData.premiumExpiresAt is timestamp && userData.premiumExpiresAt > request.time)
+              && grantedExpiresAt >= userData.premiumExpiresAt + duration.value(codeData.durationSeconds - 30, 's')
+              && grantedExpiresAt <= userData.premiumExpiresAt + duration.value(codeData.durationSeconds + 30, 's')
+            ) || (
+              !(
+                ('rank' in userData && userData.rank == 'premium')
+                && ('premiumExpiresAt' in userData && userData.premiumExpiresAt is timestamp && userData.premiumExpiresAt > request.time)
+              )
+              && grantedExpiresAt >= request.time + duration.value(codeData.durationSeconds - 180, 's')
+              && grantedExpiresAt <= request.time + duration.value(codeData.durationSeconds + 180, 's')
+            )
+          )
+        );
+    }
+    function isValidRedemptionCreate(codeId, uid, data, codeData, userData) {
+      return data.keys().hasAll(['uid', 'code', 'durationKey', 'durationSeconds', 'grantedExpiresAt', 'redeemedAt'])
+        && data.keys().hasOnly(['uid', 'code', 'durationKey', 'durationSeconds', 'grantedExpiresAt', 'redeemedAt'])
+        && data.uid == uid
+        && data.code == codeId
+        && codeData.active == true
+        && codeData.usedSlots is int
+        && codeData.maxSlots is int
+        && codeData.usedSlots < codeData.maxSlots
+        && (codeData.expiresAt == null || (codeData.expiresAt is timestamp && codeData.expiresAt > request.time))
+        && !(
+          ('rank' in userData && userData.rank == 'premium')
+          && (!('premiumExpiresAt' in userData) || userData.premiumExpiresAt == null)
+        )
+        && data.durationKey == codeData.durationKey
+        && data.durationSeconds == codeData.durationSeconds
+        && isValidRedemptionGrantedExpiry(codeData, userData, data.grantedExpiresAt)
+        && data.redeemedAt == request.time
+        && getAfter(/databases/$(database)/documents/redeemCodes/$(codeId)).data.usedSlots == codeData.usedSlots + 1
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.rank == 'premium'
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.lastRedeemedCode == codeId
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.premiumExpiresAt == data.grantedExpiresAt;
     }
     function isValidPremiumToolLink(data) {
       return data.keys().hasAll(['sourceUrl', 'updatedAt'])
@@ -153,12 +242,14 @@ service cloud.firestore {
 
     function isValidUserCreate(data) {
       return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
-        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'rank', 'status', 'studentVerified', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
+        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'rank', 'premiumExpiresAt', 'lastRedeemedCode', 'status', 'studentVerified', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
         && (!('memberId' in data) || isValidMemberId(data.memberId))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
         && (data.role == 'member' || (isBootstrappedSuperAdmin() && data.role == 'super_admin'))
         && (!('rank' in data) || data.rank == 'free' || (isBootstrappedSuperAdmin() && data.rank in ['free', 'premium']))
+        && (!('premiumExpiresAt' in data) || data.premiumExpiresAt == null || data.premiumExpiresAt is timestamp)
+        && (!('lastRedeemedCode' in data) || isValidRedeemCodeId(data.lastRedeemedCode))
         && data.status == 'active'
         && (!('studentVerified' in data) || (data.studentVerified is bool && data.studentVerified == false))
         && data.bio is string && data.bio.size() <= 500
@@ -175,12 +266,14 @@ service cloud.firestore {
 
     function isValidUserUpdate(data) {
       return data.keys().hasAll(['fullName', 'username', 'role', 'status', 'bio', 'createdAt', 'preferences'])
-        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'rank', 'status', 'studentVerified', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
+        && data.keys().hasOnly(['memberId', 'fullName', 'username', 'studentIdMasked', 'role', 'rank', 'premiumExpiresAt', 'lastRedeemedCode', 'status', 'studentVerified', 'bio', 'avatarUrl', 'coverUrl', 'receivedLikesCount', 'createdAt', 'updatedAt', 'emailVerifiedAt', 'preferences', 'profileVisibility'])
         && (!('memberId' in data) || isValidMemberId(data.memberId))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 60
         && data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_.]{3,20}$')
         && data.role in ['member', 'admin', 'super_admin']
         && (!('rank' in data) || data.rank in ['free', 'premium'])
+        && (!('premiumExpiresAt' in data) || data.premiumExpiresAt == null || data.premiumExpiresAt is timestamp)
+        && (!('lastRedeemedCode' in data) || isValidRedeemCodeId(data.lastRedeemedCode))
         && data.status in ['pending_email', 'active', 'suspended']
         && (!('studentVerified' in data) || data.studentVerified is bool)
         && data.bio is string && data.bio.size() <= 500
@@ -412,16 +505,18 @@ service cloud.firestore {
 
     function isValidOpportunityCreate(data) {
       return data.keys().hasAll(['title', 'summary', 'category', 'status', 'createdAt'])
-        && data.keys().hasOnly(['title', 'summary', 'details', 'category', 'reward', 'deadline', 'sourceUrl', 'imageUrl', 'imagePath', 'verified', 'status', 'createdAt'])
+        && data.keys().hasOnly(['title', 'summary', 'details', 'moreDetails', 'category', 'reward', 'deadline', 'sourceUrl', 'imageUrl', 'imagePath', 'hasUploadedMedia', 'verified', 'status', 'createdAt'])
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
         && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
         && (!('details' in data) || (data.details is string && data.details.size() <= 8000))
+        && (!('moreDetails' in data) || (data.moreDetails is string && data.moreDetails.size() <= 12000))
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && (!('reward' in data) || (data.reward is string && data.reward.size() <= 120))
         && (!('deadline' in data) || data.deadline is timestamp)
         && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && data.imageUrl.matches('^https://.*$')))
         && (!('imagePath' in data) || (data.imagePath is string && data.imagePath.size() <= 256 && data.imagePath.matches('^opportunity-images/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9._-]{1,160}$')))
+        && (!('hasUploadedMedia' in data) || data.hasUploadedMedia is bool)
         && (!('verified' in data) || data.verified is bool)
         && data.status in ['draft', 'published', 'archived']
         && data.createdAt is timestamp;
@@ -429,16 +524,18 @@ service cloud.firestore {
 
     function isValidOpportunityUpdate(data) {
       return data.keys().hasAll(['title', 'summary', 'category', 'status', 'createdAt'])
-        && data.keys().hasOnly(['title', 'summary', 'details', 'category', 'reward', 'deadline', 'sourceUrl', 'imageUrl', 'imagePath', 'verified', 'status', 'createdAt', 'updatedAt', 'searchTokens', 'searchIndexedAt'])
+        && data.keys().hasOnly(['title', 'summary', 'details', 'moreDetails', 'category', 'reward', 'deadline', 'sourceUrl', 'imageUrl', 'imagePath', 'hasUploadedMedia', 'verified', 'status', 'createdAt', 'updatedAt', 'searchTokens', 'searchIndexedAt'])
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
         && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
         && (!('details' in data) || (data.details is string && data.details.size() <= 8000))
+        && (!('moreDetails' in data) || (data.moreDetails is string && data.moreDetails.size() <= 12000))
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && (!('reward' in data) || (data.reward is string && data.reward.size() <= 120))
         && (!('deadline' in data) || data.deadline is timestamp)
         && (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 2048))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048 && data.imageUrl.matches('^https://.*$')))
         && (!('imagePath' in data) || (data.imagePath is string && data.imagePath.size() <= 256 && data.imagePath.matches('^opportunity-images/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9._-]{1,160}$')))
+        && (!('hasUploadedMedia' in data) || data.hasUploadedMedia is bool)
         && (!('verified' in data) || data.verified is bool)
         && data.status in ['draft', 'published', 'archived']
         && data.createdAt is timestamp
@@ -707,6 +804,20 @@ service cloud.firestore {
           && (!('status' in existing()) || existing().status != 'suspended')
           && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'bio', 'preferences', 'avatarUrl', 'coverUrl', 'profileVisibility', 'updatedAt'])
         ) || (
+          isSelf(uid)
+          && isVerifiedUser()
+          && (!('status' in existing()) || existing().status != 'suspended')
+          && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'premiumExpiresAt', 'lastRedeemedCode', 'updatedAt'])
+          && 'lastRedeemedCode' in incoming()
+          && isValidRedeemCodeId(incoming().lastRedeemedCode)
+          && incoming().rank == 'premium'
+          && 'premiumExpiresAt' in incoming()
+          && (incoming().premiumExpiresAt == null || incoming().premiumExpiresAt is timestamp)
+          && incoming().updatedAt == request.time
+          && !exists(/databases/$(database)/documents/redeemCodes/$(incoming().lastRedeemedCode)/redemptions/$(uid))
+          && existsAfter(/databases/$(database)/documents/redeemCodes/$(incoming().lastRedeemedCode)/redemptions/$(uid))
+          && incoming().premiumExpiresAt == getAfter(/databases/$(database)/documents/redeemCodes/$(incoming().lastRedeemedCode)/redemptions/$(uid)).data.grantedExpiresAt
+        ) || (
           isValidUserStatusAdminUpdate(incoming())
           && isSuperAdmin()
           && !isSelf(uid)
@@ -776,6 +887,35 @@ service cloud.firestore {
           && (!('role' in existing()) || incoming().role == existing().role)
           && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
           && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'bio', 'avatarUrl', 'coverUrl', 'profileVisibility', 'emailVerified', 'updatedAt'])
+        ) || (
+          ('uid' in existing() && existing().uid == request.auth.uid)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'updatedAt'])
+          && incoming().rank == 'premium'
+          && incoming().updatedAt == request.time
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.rank == 'premium'
+          && (
+            !('premiumExpiresAt' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            || getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.premiumExpiresAt == null
+            || (
+              getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.premiumExpiresAt is timestamp
+              && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.premiumExpiresAt > request.time
+            )
+          )
+        ) || (
+          ('uid' in existing() && existing().uid == request.auth.uid)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['rank', 'updatedAt'])
+          && incoming().rank == 'free'
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && (
+            !('rank' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+            || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.rank != 'premium'
+            || (
+              'premiumExpiresAt' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+              && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.premiumExpiresAt is timestamp
+              && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.premiumExpiresAt <= request.time
+            )
+          )
         )
       );
       allow delete: if isValidMemberId(memberId) && isAdmin();
@@ -983,8 +1123,80 @@ service cloud.firestore {
       allow create: if isValidId(opportunityId) && isAdmin() && isValidOpportunityCreate(incoming()) && incoming().createdAt == request.time;
       allow update: if isValidId(opportunityId) && isAdmin() && isValidOpportunityUpdate(incoming()) && existing().status != 'archived'
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'details', 'category', 'reward', 'deadline', 'sourceUrl', 'imageUrl', 'imagePath', 'verified', 'status', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'details', 'moreDetails', 'category', 'reward', 'deadline', 'sourceUrl', 'imageUrl', 'imagePath', 'hasUploadedMedia', 'verified', 'status', 'updatedAt']);
       allow delete: if isValidId(opportunityId) && isAdmin();
+    }
+
+    match /opportunityMedia/{opportunityId} {
+      allow get: if isValidId(opportunityId) && (
+        isAdmin()
+        || (
+          exists(/databases/$(database)/documents/opportunities/$(opportunityId))
+          && get(/databases/$(database)/documents/opportunities/$(opportunityId)).data.status == 'published'
+        )
+      );
+      allow list: if false;
+      allow create, update: if isValidId(opportunityId)
+        && isAdmin()
+        && incoming().keys().hasAll(['imageDataUrl', 'updatedAt'])
+        && incoming().keys().hasOnly(['imageDataUrl', 'updatedAt'])
+        && incoming().imageDataUrl is string
+        && incoming().imageDataUrl.size() >= 32
+        && incoming().imageDataUrl.size() <= 350000
+        && incoming().imageDataUrl.matches('^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$')
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(opportunityId) && isAdmin();
+    }
+
+    match /redeemCodes/{codeId} {
+      allow get: if isValidRedeemCodeId(codeId) && (isSuperAdmin() || isVerifiedUser());
+      allow list: if isSuperAdmin();
+      allow create: if isValidRedeemCodeId(codeId) && isSuperAdmin() && isValidRedeemCodeCreate(incoming(), codeId);
+      allow update: if isValidRedeemCodeId(codeId) && (
+        (
+          isSuperAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'maxSlots', 'updatedAt'])
+          && incoming().active is bool
+          && incoming().maxSlots is int
+          && incoming().maxSlots >= existing().usedSlots
+          && incoming().maxSlots >= 1
+          && incoming().maxSlots <= 100000
+          && incoming().updatedAt == request.time
+        ) || (
+          isVerifiedUser()
+          && existing().active == true
+          && existing().usedSlots is int
+          && existing().maxSlots is int
+          && existing().usedSlots < existing().maxSlots
+          && (existing().expiresAt == null || (existing().expiresAt is timestamp && existing().expiresAt > request.time))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['usedSlots', 'updatedAt'])
+          && incoming().usedSlots == existing().usedSlots + 1
+          && incoming().updatedAt == request.time
+          && !exists(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
+          && existsAfter(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
+        )
+      );
+      allow delete: if isValidRedeemCodeId(codeId) && isSuperAdmin();
+
+      match /redemptions/{uid} {
+        allow get: if isValidRedeemCodeId(codeId) && isValidId(uid) && (isSelf(uid) || isSuperAdmin());
+        allow list: if isValidRedeemCodeId(codeId) && isSuperAdmin();
+        allow create: if isValidRedeemCodeId(codeId)
+          && isValidId(uid)
+          && isSelf(uid)
+          && isVerifiedUser()
+          && exists(/databases/$(database)/documents/redeemCodes/$(codeId))
+          && exists(/databases/$(database)/documents/users/$(uid))
+          && isValidRedemptionCreate(
+            codeId,
+            uid,
+            incoming(),
+            get(/databases/$(database)/documents/redeemCodes/$(codeId)).data,
+            get(/databases/$(database)/documents/users/$(uid)).data
+          );
+        allow update: if false;
+        allow delete: if isValidRedeemCodeId(codeId) && isValidId(uid) && isSuperAdmin();
+      }
     }
 
     match /tools/{toolId} {

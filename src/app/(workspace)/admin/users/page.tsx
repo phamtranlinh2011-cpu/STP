@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { collection, deleteField, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, startAfter, updateDoc, where, writeBatch, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
-import { BadgeCheck, Crown, ExternalLink, RefreshCw, Search, ShieldAlert, Users, X, XCircle } from "lucide-react";
+import { collection, deleteDoc, deleteField, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, startAfter, Timestamp, updateDoc, where, writeBatch, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
+import { BadgeCheck, Check, Copy, Crown, ExternalLink, Pause, Play, RefreshCw, Search, ShieldAlert, TicketPlus, Trash2, Users, X, XCircle } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
 import {
   USER_RANK,
@@ -18,6 +18,21 @@ import {
 import { logAdminAction } from "@/lib/audit-client";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
+import {
+  REDEEM_CODE_MAX_LENGTH,
+  REDEEM_DURATION_OPTIONS,
+  REDEEM_EXPIRY_OPTIONS,
+  getRedeemDurationOption,
+  getRedeemExpiryOption,
+  isRedeemCodeExpired,
+  isValidRedeemCode,
+  normalizeRedeemCodeInput,
+  parseRedeemSlots,
+  resolveEffectiveUserRank,
+  toMillisOrNull,
+  type RedeemDurationKey,
+  type RedeemExpiryKey,
+} from "@/lib/redeem-code.mjs";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
 import { LoadingSkeleton } from "@/components/ui/loading-skeleton";
@@ -42,6 +57,7 @@ type Member = {
   role: string;
   status: string;
   rank: UserRank;
+  premiumExpiresAtMs: number | null;
   studentIdMasked: string;
   verificationStatus: string;
   studentVerified: boolean;
@@ -57,6 +73,18 @@ type UpgradeRequestRow = {
   amountVnd: number;
   status: "pending" | "approved" | "rejected";
   createdAt: string | null;
+};
+type RedeemCodeRow = {
+  id: string;
+  code: string;
+  durationKey: string;
+  durationSeconds: number | null;
+  expiryKey: string;
+  expiresAtMs: number | null;
+  maxSlots: number;
+  usedSlots: number;
+  active: boolean;
+  createdAtMs: number | null;
 };
 type StatusFilter = "all" | "active" | "suspended";
 
@@ -78,6 +106,16 @@ export default function AdminUsersPage() {
   const [pendingSuspend, setPendingSuspend] = useState<Member | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [redeemCodes, setRedeemCodes] = useState<RedeemCodeRow[]>([]);
+  const [redeemModalOpen, setRedeemModalOpen] = useState(false);
+  const [newCode, setNewCode] = useState("");
+  const [newDurationKey, setNewDurationKey] = useState<RedeemDurationKey>("1d");
+  const [newExpiryKey, setNewExpiryKey] = useState<RedeemExpiryKey>("1w");
+  const [newSlots, setNewSlots] = useState("30");
+  const [redeemSaving, setRedeemSaving] = useState(false);
+  const [redeemError, setRedeemError] = useState("");
+  const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
+  const [pendingDeleteCode, setPendingDeleteCode] = useState<RedeemCodeRow | null>(null);
   const lookedUpIdsRef = useRef<Set<string>>(new Set());
   const syncedCounterKeyRef = useRef<string | null>(null);
   const lastClientDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
@@ -115,6 +153,29 @@ export default function AdminUsersPage() {
           setUpgradeRequests(reqRows);
         } catch {
           setUpgradeRequests([]);
+        }
+        try {
+          const codeSnap = await getDocs(query(collection(db, "redeemCodes"), limit(50)));
+          const codeRows: RedeemCodeRow[] = codeSnap.docs
+            .map((item) => {
+              const data = item.data();
+              return {
+                id: item.id,
+                code: String(data.code || item.id),
+                durationKey: String(data.durationKey || "1d"),
+                durationSeconds: typeof data.durationSeconds === "number" ? data.durationSeconds : null,
+                expiryKey: String(data.expiryKey || "unlimited"),
+                expiresAtMs: toMillisOrNull(data.expiresAt),
+                maxSlots: Number(data.maxSlots || 1),
+                usedSlots: Number(data.usedSlots || 0),
+                active: data.active !== false,
+                createdAtMs: toMillisOrNull(data.createdAt),
+              };
+            })
+            .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+          setRedeemCodes(codeRows);
+        } catch {
+          setRedeemCodes([]);
         }
       }
       const useServerApi = await isFirebaseAdminAvailable();
@@ -157,7 +218,8 @@ export default function AdminUsersPage() {
               memberId: String(data.memberId || ""),
               role: String(data.role || "member"),
               status: String(data.status || "active"),
-              rank: normalizeUserRank(data.rank),
+              rank: resolveEffectiveUserRank(data.rank, data.premiumExpiresAt),
+              premiumExpiresAtMs: toMillisOrNull(data.premiumExpiresAt),
               studentIdMasked: String(data.studentIdMasked || ""),
               verificationStatus,
               studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
@@ -176,10 +238,11 @@ export default function AdminUsersPage() {
       lookedUpIdsRef.current.clear();
       setRows(
         Array.isArray(data.users)
-          ? data.users.map((entry: Member & { rank?: unknown; role?: unknown }) => ({
+          ? data.users.map((entry: Member & { rank?: unknown; role?: unknown; premiumExpiresAt?: unknown }) => ({
               ...entry,
               role: typeof entry.role === "string" ? entry.role : "member",
-              rank: normalizeUserRank(entry.rank),
+              rank: resolveEffectiveUserRank(entry.rank, entry.premiumExpiresAt),
+              premiumExpiresAtMs: toMillisOrNull(entry.premiumExpiresAt),
             }))
           : [],
       );
@@ -232,7 +295,8 @@ export default function AdminUsersPage() {
               memberId: String(data.memberId || ""),
               role: String(data.role || "member"),
               status: String(data.status || "active"),
-              rank: normalizeUserRank(data.rank),
+              rank: resolveEffectiveUserRank(data.rank, data.premiumExpiresAt),
+              premiumExpiresAtMs: toMillisOrNull(data.premiumExpiresAt),
               studentIdMasked: String(data.studentIdMasked || ""),
               verificationStatus,
               studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
@@ -251,10 +315,11 @@ export default function AdminUsersPage() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Request failed");
       const appended: Member[] = Array.isArray(data.users)
-        ? data.users.map((entry: Member & { rank?: unknown; role?: unknown }) => ({
+        ? data.users.map((entry: Member & { rank?: unknown; role?: unknown; premiumExpiresAt?: unknown }) => ({
             ...entry,
             role: typeof entry.role === "string" ? entry.role : "member",
-            rank: normalizeUserRank(entry.rank),
+            rank: resolveEffectiveUserRank(entry.rank, entry.premiumExpiresAt),
+            premiumExpiresAtMs: toMillisOrNull(entry.premiumExpiresAt),
           }))
         : [];
       setRows((current) => {
@@ -355,7 +420,8 @@ export default function AdminUsersPage() {
                 memberId: String(data.memberId || ""),
                 role: String(data.role || "member"),
                 status: String(data.status || "active"),
-                rank: normalizeUserRank(data.rank),
+                rank: resolveEffectiveUserRank(data.rank, data.premiumExpiresAt),
+                premiumExpiresAtMs: toMillisOrNull(data.premiumExpiresAt),
                 studentIdMasked: String(data.studentIdMasked || ""),
                 verificationStatus,
                 studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),
@@ -606,6 +672,7 @@ export default function AdminUsersPage() {
             : memberId;
         batch.update(doc(db, "users", targetUid), {
           rank: nextRank,
+          premiumExpiresAt: deleteField(),
           updatedAt: serverTimestamp(),
         });
         if (/^\d{6}$/.test(effectiveMemberId) && effectiveMemberId !== "000000") {
@@ -635,7 +702,7 @@ export default function AdminUsersPage() {
           targetUid,
           `Cập nhật gói tài khoản ${targetUid} sang ${nextRank.toUpperCase()}`,
         );
-        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: nextRank } : row)));
+        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: nextRank, premiumExpiresAtMs: null } : row)));
         if (nextRank === USER_RANK.PREMIUM) {
           setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "approved" } : req)));
         }
@@ -650,7 +717,7 @@ export default function AdminUsersPage() {
         setNotice(isEn ? "Rejected Premium upgrade request." : "Đã từ chối yêu cầu nâng cấp Premium.");
       } else {
         const resolvedRank = normalizeUserRank(data.rank ?? nextRank);
-        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: resolvedRank } : row)));
+        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: resolvedRank, premiumExpiresAtMs: null } : row)));
         if (data.requestStatus === "approved" || resolvedRank === USER_RANK.PREMIUM) {
           setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "approved" } : req)));
         }
@@ -676,6 +743,176 @@ export default function AdminUsersPage() {
     return { text: isEn ? "Pending" : "Chờ xác minh", tone: "badge-red" };
   }
 
+  function openRedeemModal() {
+    setRedeemError("");
+    setNewCode("");
+    setNewDurationKey("1d");
+    setNewExpiryKey("1w");
+    setNewSlots("30");
+    setRedeemModalOpen(true);
+  }
+
+  async function handleCreateRedeemCode(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!db || !user || redeemSaving) return;
+    setRedeemError("");
+    const code = normalizeRedeemCodeInput(newCode);
+    if (!isValidRedeemCode(code)) {
+      setRedeemError(
+        isEn
+          ? `Code must be 1-${REDEEM_CODE_MAX_LENGTH} characters using A-Z, 0-9, '-' or '_'.`
+          : `Mã code cần từ 1 đến ${REDEEM_CODE_MAX_LENGTH} ký tự (chữ A-Z, số 0-9, dấu '-' hoặc '_').`,
+      );
+      return;
+    }
+    const durationOpt = getRedeemDurationOption(newDurationKey);
+    const expiryOpt = getRedeemExpiryOption(newExpiryKey);
+    const parsedSlots = parseRedeemSlots(newSlots);
+    if (!durationOpt || !expiryOpt) {
+      setRedeemError(isEn ? "Invalid duration or expiry option." : "Thời gian duy trì hoặc hết hạn không hợp lệ.");
+      return;
+    }
+    if (!parsedSlots) {
+      setRedeemError(isEn ? "Slots must be a whole number between 1 and 100,000." : "Số slot phải là số nguyên từ 1 đến 100.000.");
+      return;
+    }
+
+    setRedeemSaving(true);
+    try {
+      const codeRef = doc(db, "redeemCodes", code);
+      const existingSnap = await getDoc(codeRef);
+      if (existingSnap.exists()) {
+        setRedeemError(isEn ? `Code "${code}" already exists.` : `Mã code "${code}" đã tồn tại. Vui lòng chọn mã khác.`);
+        return;
+      }
+      const expiresAtMs = expiryOpt.seconds === null ? null : Date.now() + expiryOpt.seconds * 1000;
+      const expiresAtVal = expiresAtMs === null ? null : Timestamp.fromMillis(expiresAtMs);
+
+      await setDoc(codeRef, {
+        code,
+        reward: "premium",
+        durationKey: durationOpt.key,
+        durationSeconds: durationOpt.seconds,
+        expiryKey: expiryOpt.key,
+        expiresAt: expiresAtVal,
+        maxSlots: parsedSlots,
+        usedSlots: 0,
+        active: true,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await logAdminAction(
+        "redeem_code.create",
+        "redeemCode",
+        code,
+        `Tạo redeem code ${code} (${durationOpt.labelVi}, hết hạn: ${expiryOpt.labelVi}, ${parsedSlots} slot)`,
+      ).catch(() => undefined);
+
+      setRedeemCodes((current) => [
+        {
+          id: code,
+          code,
+          durationKey: durationOpt.key,
+          durationSeconds: durationOpt.seconds,
+          expiryKey: expiryOpt.key,
+          expiresAtMs,
+          maxSlots: parsedSlots,
+          usedSlots: 0,
+          active: true,
+          createdAtMs: Date.now(),
+        },
+        ...current.filter((item) => item.id !== code),
+      ]);
+      setRedeemModalOpen(false);
+      setNotice(
+        isEn
+          ? `Created redeem code "${code}" (${durationOpt.labelEn}, ${parsedSlots} slots).`
+          : `Đã tạo mã code "${code}" (${durationOpt.labelVi}, ${parsedSlots} slot).`,
+      );
+    } catch (err) {
+      setRedeemError(
+        isPermissionDeniedError(err)
+          ? (isEn ? "You do not have permission to create redeem codes." : "Không đủ quyền tạo mã code.")
+          : (isEn ? "Could not create redeem code. Please try again." : "Không thể tạo mã code. Vui lòng thử lại."),
+      );
+    } finally {
+      setRedeemSaving(false);
+    }
+  }
+
+  async function toggleRedeemCodeActive(row: RedeemCodeRow) {
+    if (!db || busy) return;
+    setBusy(`code:${row.id}`);
+    setError("");
+    setNotice("");
+    try {
+      const nextActive = !row.active;
+      await updateDoc(doc(db, "redeemCodes", row.id), {
+        active: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+      setRedeemCodes((current) => current.map((item) => (item.id === row.id ? { ...item, active: nextActive } : item)));
+      setNotice(
+        nextActive
+          ? (isEn ? `Re-enabled code "${row.code}".` : `Đã bật lại mã "${row.code}".`)
+          : (isEn ? `Paused code "${row.code}".` : `Đã tạm ngưng mã "${row.code}".`),
+      );
+    } catch {
+      setError(isEn ? "Could not update redeem code status." : "Không thể cập nhật trạng thái mã code.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteRedeemCode(row: RedeemCodeRow) {
+    if (!db) return;
+    setBusy(`code:${row.id}`);
+    setError("");
+    setNotice("");
+    try {
+      const redemptionsCol = collection(db, "redeemCodes", row.id, "redemptions");
+      while (true) {
+        const redemptionSnap = await getDocs(query(redemptionsCol, limit(400)));
+        if (redemptionSnap.empty) break;
+        const batch = writeBatch(db);
+        redemptionSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+        await batch.commit();
+        if (redemptionSnap.size < 400) break;
+      }
+      await deleteDoc(doc(db, "redeemCodes", row.id));
+      await logAdminAction("redeem_code.delete", "redeemCode", row.id, `Xóa redeem code ${row.code}`).catch(() => undefined);
+      setRedeemCodes((current) => current.filter((item) => item.id !== row.id));
+      setNotice(isEn ? `Deleted code "${row.code}".` : `Đã xóa mã code "${row.code}".`);
+    } catch {
+      setError(isEn ? "Could not delete redeem code." : "Không thể xóa mã code.");
+    } finally {
+      setPendingDeleteCode(null);
+      setBusy(null);
+    }
+  }
+
+  async function copyCode(code: string) {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCodeId(code);
+      window.setTimeout(() => setCopiedCodeId((curr) => (curr === code ? null : curr)), 1600);
+    } catch {
+      setError(isEn ? "Could not copy code." : "Không thể sao chép mã code.");
+    }
+  }
+
+  function formatExpiryDisplay(expiresAtMs: number | null) {
+    if (expiresAtMs === null) return isEn ? "No expiry" : "Không giới hạn";
+    return new Date(expiresAtMs).toLocaleString(isEn ? "en-US" : "vi-VN", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
   if (authLoading || !accountReady) return <LoadingSkeleton rows={4} label={isEn ? "Checking permissions" : "Đang kiểm tra quyền"}/>;
   if (userRole !== "super_admin") return <section className="card card-pad"><EmptyState icon={ShieldAlert} title={isEn ? "Super admin only" : "Chỉ Super Admin"} description={isEn ? "Only a super administrator can manage member accounts." : "Chỉ Super Admin mới được xem và quản lý trạng thái thành viên."}/></section>;
 
@@ -684,7 +921,17 @@ export default function AdminUsersPage() {
       eyebrow="ADMIN ACCESS"
       title={isEn ? "Member management" : "Quản lý thành viên"}
       description={isEn ? "Search by member ID or name, suspend or reactivate accounts, and review official student verification." : "Tìm kiếm thành viên theo mã ID hoặc tên, quản lý trạng thái tài khoản và duyệt xác minh sinh viên."}
-      action={<button className="btn btn-outline" onClick={() => void load()}><RefreshCw size={14}/>{isEn ? "Refresh" : "Tải lại"}</button>}
+      action={
+        <div className="toolbar" style={{ gap: 8 }}>
+          <button type="button" className="btn btn-primary" onClick={openRedeemModal}>
+            <TicketPlus size={14} aria-hidden="true" />
+            {isEn ? "Create code" : "Tạo code"}
+          </button>
+          <button className="btn btn-outline" onClick={() => void load()}>
+            <RefreshCw size={14}/>{isEn ? "Refresh" : "Tải lại"}
+          </button>
+        </div>
+      }
     />
     {!loading && rows.length > 0 && (
       <div className="toolbar search-sort-row" style={{ marginBottom: 16 }} role="search">
@@ -730,6 +977,82 @@ export default function AdminUsersPage() {
     {notice && !loading && <div className="alert success" role="status">{notice}</div>}
     {error && !loading && <div className="alert" role="status">{error}</div>}
     {loadError && !loading && rows.length > 0 && <div className="alert" role="status">{loadError}</div>}
+    {!loading && redeemCodes.length > 0 && (
+      <section className="card card-pad" style={{ marginBottom: 18 }}>
+        <div className="panel-head" style={{ marginBottom: 12 }}>
+          <div>
+            <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <TicketPlus size={17} aria-hidden="true" />
+              {isEn ? "Created redeem codes" : "Mã Redeem đã tạo"}
+            </h2>
+            <p className="section-subtitle">
+              {isEn
+                ? "Members can redeem these codes in Settings → Redeem code."
+                : "Thành viên nhập các mã này tại Cài đặt → Redeem code để nhận Premium."}
+            </p>
+          </div>
+        </div>
+        <div className="grid">
+          {redeemCodes.map((row) => {
+            const expired = isRedeemCodeExpired(row.expiresAtMs);
+            const full = row.usedSlots >= row.maxSlots;
+            const durationOpt = getRedeemDurationOption(row.durationKey);
+            const statusLabel = !row.active
+              ? { text: isEn ? "Paused" : "Tạm ngưng", tone: "badge-amber" }
+              : expired
+                ? { text: isEn ? "Expired" : "Đã hết hạn", tone: "badge-red" }
+                : full
+                  ? { text: isEn ? "Full" : "Hết slot", tone: "badge-red" }
+                  : { text: isEn ? "Active" : "Đang hoạt động", tone: "badge-green" };
+            return (
+              <article className="card item-card" key={`code-${row.id}`} style={{ boxShadow: "none" }}>
+                <div className="redeem-code-meta">
+                  <span className="redeem-code-mono">{row.code}</span>
+                  <span className={`badge ${statusLabel.tone}`}>{statusLabel.text}</span>
+                  <span className="badge tool-premium-badge">
+                    {isEn ? (durationOpt?.labelEn || row.durationKey) : (durationOpt?.labelVi || row.durationKey)}
+                  </span>
+                  <span className="badge">
+                    {row.usedSlots}/{row.maxSlots} slot
+                  </span>
+                </div>
+                <p className="muted" style={{ margin: "8px 0 0", fontSize: 12 }}>
+                  {isEn ? "Code expires:" : "Hạn sử dụng code:"} <strong>{formatExpiryDisplay(row.expiresAtMs)}</strong>
+                </p>
+                <div className="toolbar" style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => void copyCode(row.code)}
+                  >
+                    {copiedCodeId === row.code ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                    {copiedCodeId === row.code ? (isEn ? "Copied" : "Đã chép") : (isEn ? "Copy" : "Chép mã")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={busy === `code:${row.id}`}
+                    onClick={() => void toggleRedeemCodeActive(row)}
+                  >
+                    {row.active ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+                    {row.active ? (isEn ? "Pause" : "Tạm ngưng") : (isEn ? "Enable" : "Bật lại")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busy === `code:${row.id}`}
+                    onClick={() => setPendingDeleteCode(row)}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    {isEn ? "Delete" : "Xóa"}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+    )}
     {!loading && upgradeRequests.some((req) => req.status === "pending") && (
       <section className="card card-pad" style={{ marginBottom: 18 }}>
         <div className="panel-head" style={{ marginBottom: 12 }}>
@@ -818,7 +1141,13 @@ export default function AdminUsersPage() {
                       ? (isEn ? "Pending email" : "Chờ xác minh email")
                       : (isEn ? "Active" : "Hoạt động")}
                 </span>
-                <span className={`badge ${isPremium ? "tool-premium-badge" : ""}`}>{isPremium ? "Premium" : "Free"}</span>
+                <span className={`badge ${isPremium ? "tool-premium-badge" : ""}`}>
+                  {isPremium
+                    ? (member.premiumExpiresAtMs !== null
+                      ? `Premium · ${formatExpiryDisplay(member.premiumExpiresAtMs)}`
+                      : "Premium")
+                    : "Free"}
+                </span>
                 {isProtectedAdmin && (
                   <span className="badge badge-blue">
                     {member.role === "super_admin" ? "Super Admin" : "Admin"}
@@ -952,6 +1281,157 @@ export default function AdminUsersPage() {
         }
       }}
     />
+    <ConfirmModal
+      open={Boolean(pendingDeleteCode)}
+      eyebrow="REDEEM CODE"
+      title={isEn ? "Delete redeem code?" : "Xóa mã redeem code?"}
+      description={
+        pendingDeleteCode
+          ? (isEn
+              ? `Code "${pendingDeleteCode.code}" will be permanently removed and can no longer be redeemed.`
+              : `Mã "${pendingDeleteCode.code}" sẽ bị xóa khỏi danh sách và không thể nhập nhận thưởng được nữa.`)
+          : ""
+      }
+      confirmLabel={isEn ? "Delete code" : "Xác nhận xóa"}
+      cancelLabel={isEn ? "Cancel" : "Hủy"}
+      tone="danger"
+      busy={Boolean(pendingDeleteCode && busy === `code:${pendingDeleteCode.id}`)}
+      onClose={() => setPendingDeleteCode(null)}
+      onConfirm={async () => {
+        if (pendingDeleteCode) {
+          await deleteRedeemCode(pendingDeleteCode);
+        }
+      }}
+    />
+    {redeemModalOpen && (
+      <div
+        className="forum-modal-backdrop"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !redeemSaving) setRedeemModalOpen(false);
+        }}
+      >
+        <section
+          className="forum-composer-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="redeem-create-title"
+          style={{ width: "min(520px, 100%)" }}
+        >
+          <div className="forum-composer-head">
+            <div>
+              <span className="eyebrow">STP PREMIUM CODE</span>
+              <h2 id="redeem-create-title">{isEn ? "Create redeem code" : "Tạo mã code Premium"}</h2>
+              <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+                {isEn
+                  ? "Each member can redeem the same code only once."
+                  : "Mỗi tài khoản chỉ có thể nhập 1 lần cho cùng một mã code."}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="forum-modal-close"
+              disabled={redeemSaving}
+              onClick={() => setRedeemModalOpen(false)}
+              aria-label={isEn ? "Close" : "Đóng"}
+            >
+              <X size={19} aria-hidden="true" />
+            </button>
+          </div>
+          <form className="forum-composer-form" onSubmit={(event) => void handleCreateRedeemCode(event)}>
+            {redeemError && <div className="alert" role="alert">{redeemError}</div>}
+            <div className="field">
+              <label htmlFor="redeem-code-input">
+                {isEn ? `Redeem code (max ${REDEEM_CODE_MAX_LENGTH} chars)` : `Mã code tạo (tối đa ${REDEEM_CODE_MAX_LENGTH} ký tự)`}
+              </label>
+              <input
+                id="redeem-code-input"
+                type="text"
+                maxLength={REDEEM_CODE_MAX_LENGTH}
+                value={newCode}
+                onChange={(event) => setNewCode(event.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, REDEEM_CODE_MAX_LENGTH))}
+                placeholder="VD: STP2026"
+                required
+                autoFocus
+                style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontWeight: 700, letterSpacing: "0.06em" }}
+              />
+              <small className="muted">
+                {isEn
+                  ? `${newCode.length}/${REDEEM_CODE_MAX_LENGTH} · Letters A-Z, digits 0-9, '-' or '_'.`
+                  : `${newCode.length}/${REDEEM_CODE_MAX_LENGTH} ký tự · Chữ cái không dấu A-Z, số 0-9, dấu '-' hoặc '_'.`}
+              </small>
+            </div>
+
+            <div className="redeem-modal-grid">
+              <div className="field">
+                <label htmlFor="redeem-duration-select">
+                  {isEn ? "Reward duration" : "Thời gian duy trì"}
+                </label>
+                <select
+                  id="redeem-duration-select"
+                  value={newDurationKey}
+                  onChange={(event) => setNewDurationKey(event.target.value as RedeemDurationKey)}
+                >
+                  {REDEEM_DURATION_OPTIONS.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {isEn ? opt.labelEn : opt.labelVi}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="redeem-expiry-select">
+                  {isEn ? "Code expiration" : "Thời gian hết hạn"}
+                </label>
+                <select
+                  id="redeem-expiry-select"
+                  value={newExpiryKey}
+                  onChange={(event) => setNewExpiryKey(event.target.value as RedeemExpiryKey)}
+                >
+                  {REDEEM_EXPIRY_OPTIONS.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {isEn ? opt.labelEn : opt.labelVi}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="redeem-slots-input">
+                {isEn ? "Slots" : "Số slot"}
+              </label>
+              <input
+                id="redeem-slots-input"
+                type="number"
+                min={1}
+                max={100000}
+                step={1}
+                value={newSlots}
+                onChange={(event) => setNewSlots(event.target.value)}
+                placeholder="30"
+                required
+              />
+            </div>
+
+            <div className="toolbar" style={{ justifyContent: "flex-end", marginTop: 6 }}>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={redeemSaving}
+                onClick={() => setRedeemModalOpen(false)}
+              >
+                {isEn ? "Cancel" : "Hủy"}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={redeemSaving}>
+                <TicketPlus size={15} aria-hidden="true" />
+                {redeemSaving ? (isEn ? "Creating..." : "Đang tạo...") : (isEn ? "Create code" : "Tạo code")}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    )}
   </>;
 }
 

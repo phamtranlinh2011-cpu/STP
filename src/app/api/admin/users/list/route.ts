@@ -5,8 +5,8 @@ import {
   isBootstrappedSuperAdminIdentity,
   isFallbackStudentId,
   isOfficialStudentVerifiedStatus,
-  normalizeUserRank,
 } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank, toMillisOrNull } from "@/lib/redeem-code.mjs";
 
 export const runtime = "nodejs";
 
@@ -77,7 +77,11 @@ export async function GET(request: Request) {
         memberId: typeof data.memberId === "string" ? data.memberId : "",
         role: typeof data.role === "string" ? data.role : "member",
         status: typeof data.status === "string" ? data.status : "unknown",
-        rank: normalizeUserRank(data.rank),
+        rank: resolveEffectiveUserRank(data.rank, data.premiumExpiresAt),
+        premiumExpiresAt: (() => {
+          const ms = toMillisOrNull(data.premiumExpiresAt);
+          return ms === null ? null : new Date(ms).toISOString();
+        })(),
         studentIdMasked: typeof data.studentIdMasked === "string" ? data.studentIdMasked : "",
         verificationStatus,
         studentVerified: data.studentVerified === true || isOfficialStudentVerifiedStatus(verificationStatus),

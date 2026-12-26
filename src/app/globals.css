@@ -647,9 +647,26 @@ html[data-theme="dark"] .ai-quota-link{color:#8ab8ff}
 .opp-format-btn{min-height:28px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--ink);font-size:11px;font-weight:700;display:inline-flex;align-items:center;gap:4px}
 .opp-format-btn:hover:not(:disabled){border-color:color-mix(in srgb,var(--blue-ink) 40%,transparent);color:var(--blue-ink)}
 .opp-admin-thumb-tag{display:inline-flex;align-items:center;gap:4px}
+.opp-income-row{display:grid;grid-template-columns:minmax(78px,112px) minmax(0,1fr);gap:8px}
+.opp-income-row input{font-variant-numeric:tabular-nums}
+.opp-more-link{display:inline-flex;align-items:center;gap:6px;width:fit-content;color:#dc2626;font-size:14px;font-weight:700;text-decoration:underline;text-underline-offset:3px;cursor:pointer;transition:opacity .15s ease}
+.opp-more-link:hover{opacity:.82}
+html[data-theme="dark"] .opp-more-link{color:#f87171}
+.opp-image-fallback{padding:16px;text-align:center;color:var(--muted);font-size:13px;display:grid;gap:8px;justify-items:center}
+.opp-more-card{display:grid;gap:18px}
+.redeem-form-row{display:flex;gap:10px;align-items:stretch;flex-wrap:wrap}
+.redeem-form-row input{flex:1;min-width:200px;font:700 15px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.08em;text-transform:uppercase}
+.redeem-status-card{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:15px 16px;border:1px solid var(--line);border-radius:15px;background:var(--surface-2)}
+.redeem-status-copy{display:grid;gap:4px}
+.redeem-status-copy span{font-size:11px;color:var(--muted)}
+.redeem-status-copy strong{display:inline-flex;align-items:center;gap:6px;font:800 15px 'Plus Jakarta Sans',sans-serif;color:var(--ink)}
+.redeem-modal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.redeem-code-mono{font:800 14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;color:var(--blue-ink)}
+.redeem-code-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 @media(max-width:760px){
   .opp-detail-body{padding:16px 17px 18px}
   .opp-detail-actions-right{width:100%;justify-content:flex-end}
+  .redeem-modal-grid{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){.opp-post-card,.profile-stat-trigger{transition:none!important;transform:none!important}}
 html[data-reduced-motion="true"] .opp-post-card,html[data-reduced-motion="true"] .profile-stat-trigger{transition:none!important;transform:none!important}

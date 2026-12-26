@@ -106,3 +106,62 @@ export async function encodeInlineProfileImage(
   }
 }
 
+/**
+ * Encode an opportunity poster image into a compact, readable WebP/JPEG data URL
+ * (`<= 320_000` chars) stored in the dedicated `opportunityMedia/{id}` document
+ * when server-side Cloud Storage upload is unavailable.
+ */
+export async function encodeOpportunityImageDataUrl(
+  file: File,
+  maxLength = 320_000,
+): Promise<string> {
+  if (typeof createImageBitmap !== "function" || typeof document === "undefined") {
+    throw new Error("Trình duyệt không hỗ trợ xử lý ảnh trực tiếp.");
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    const maxEdges = [1080, 900, 760, 640, 520, 420];
+    const webpQualities = [0.82, 0.72, 0.62, 0.5, 0.38];
+    const jpegQualities = [0.76, 0.64, 0.5, 0.38];
+    const canvas = document.createElement("canvas");
+
+    for (const maxEdge of maxEdges) {
+      const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d", { alpha: true });
+      if (!context) continue;
+
+      context.clearRect(0, 0, width, height);
+      context.drawImage(bitmap, 0, 0, width, height);
+
+      for (const quality of webpQualities) {
+        const dataUrl = canvas.toDataURL("image/webp", quality);
+        if (dataUrl.startsWith("data:image/webp;base64,") && dataUrl.length <= maxLength) {
+          return dataUrl;
+        }
+      }
+
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(bitmap, 0, 0, width, height);
+
+      for (const quality of jpegQualities) {
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        if (dataUrl.startsWith("data:image/jpeg;base64,") && dataUrl.length <= maxLength) {
+          return dataUrl;
+        }
+      }
+    }
+
+    throw new Error("Ảnh quá lớn hoặc quá chi tiết để lưu trực tiếp. Vui lòng chọn ảnh nhẹ hơn hoặc dán liên kết https://.");
+  } finally {
+    bitmap?.close();
+  }
+}
+
+

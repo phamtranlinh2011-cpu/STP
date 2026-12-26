@@ -11,6 +11,8 @@
         "studentIdMasked": { "type": "string", "maxLength": 20 },
         "role": { "type": "string", "enum": ["member", "admin", "super_admin"] },
         "rank": { "type": "string", "enum": ["free", "premium"] },
+        "premiumExpiresAt": { "type": "string", "format": "date-time" },
+        "lastRedeemedCode": { "type": "string", "minLength": 1, "maxLength": 15, "pattern": "^[A-Z0-9_-]{1,15}$" },
         "status": { "type": "string", "enum": ["pending_email", "active", "suspended"] },
         "studentVerified": { "type": "boolean" },
         "bio": { "type": "string", "maxLength": 500 },
@@ -180,18 +182,30 @@
         "title": { "type": "string", "minLength": 3, "maxLength": 160 },
         "summary": { "type": "string", "minLength": 10, "maxLength": 2000 },
         "details": { "type": "string", "maxLength": 8000 },
+        "moreDetails": { "type": "string", "maxLength": 12000 },
         "category": { "type": "string", "minLength": 1, "maxLength": 60 },
         "reward": { "type": "string", "maxLength": 120 },
         "deadline": { "type": "string", "format": "date-time" },
         "sourceUrl": { "type": "string", "maxLength": 2048 },
         "imageUrl": { "type": "string", "maxLength": 2048 },
         "imagePath": { "type": "string", "maxLength": 256 },
+        "hasUploadedMedia": { "type": "boolean" },
         "verified": { "type": "boolean" },
         "status": { "type": "string", "enum": ["draft", "published", "archived"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "summary", "category", "status", "createdAt"]
+    },
+    "OpportunityMedia": {
+      "title": "OpportunityMedia",
+      "description": "Dedicated compressed poster image fallback document for published opportunities when Cloud Storage is unavailable.",
+      "type": "object",
+      "properties": {
+        "imageDataUrl": { "type": "string", "minLength": 32, "maxLength": 350000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["imageDataUrl", "updatedAt"]
     },
     "ToolItem": {
       "title": "ToolItem",
@@ -506,6 +520,40 @@
         "reviewerUid": { "type": "string", "maxLength": 128 }
       },
       "required": ["uid", "fullName", "memberId", "plan", "amountVnd", "transferNote", "status", "createdAt"]
+    },
+    "RedeemCode": {
+      "title": "RedeemCode",
+      "description": "Administrator-created Premium redeem code with reward duration, code expiration, and slot limit.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 15, "pattern": "^[A-Z0-9_-]{1,15}$" },
+        "reward": { "type": "string", "enum": ["premium"] },
+        "durationKey": { "type": "string", "enum": ["1d", "3d", "5d", "1w", "3w", "2mo", "3mo", "6mo", "1y", "unlimited"] },
+        "durationSeconds": { "type": ["integer", "null"] },
+        "expiryKey": { "type": "string", "enum": ["3h", "6h", "12h", "3d", "1w", "2w", "1mo", "unlimited"] },
+        "expiresAt": { "type": ["string", "null"], "format": "date-time" },
+        "maxSlots": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "usedSlots": { "type": "integer", "minimum": 0 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "reward", "durationKey", "durationSeconds", "expiryKey", "expiresAt", "maxSlots", "usedSlots", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "RedeemCodeRedemption": {
+      "title": "RedeemCodeRedemption",
+      "description": "Per-user redemption marker preventing duplicate claims of the same redeem code.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 15, "pattern": "^[A-Z0-9_-]{1,15}$" },
+        "durationKey": { "type": "string", "enum": ["1d", "3d", "5d", "1w", "3w", "2mo", "3mo", "6mo", "1y", "unlimited"] },
+        "durationSeconds": { "type": ["integer", "null"] },
+        "grantedExpiresAt": { "type": ["string", "null"], "format": "date-time" },
+        "redeemedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "code", "durationKey", "durationSeconds", "grantedExpiresAt", "redeemedAt"]
     }
   },
   "firestore": {
@@ -584,6 +632,10 @@
     "/opportunities/{opportunityId}": {
       "schema": { "$ref": "#/entities/OpportunityItem" },
       "description": "Published student opportunities."
+    },
+    "/opportunityMedia/{opportunityId}": {
+      "schema": { "$ref": "#/entities/OpportunityMedia" },
+      "description": "Compressed poster image fallback documents for opportunities."
     },
     "/tools/{toolId}": {
       "schema": { "$ref": "#/entities/ToolItem" },
@@ -668,6 +720,14 @@
     "/upgradeRequests/{uid}": {
       "schema": { "$ref": "#/entities/UpgradeRequest" },
       "description": "Member requests to upgrade to STP Premium awaiting administrator verification."
+    },
+    "/redeemCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/RedeemCode" },
+      "description": "Premium redeem codes created by Super Admins; non-listable by regular members and atomically claimed via transactions."
+    },
+    "/redeemCodes/{codeId}/redemptions/{uid}": {
+      "schema": { "$ref": "#/entities/RedeemCodeRedemption" },
+      "description": "One-time redemption record per member per code enforcing single-claim integrity."
     }
   }
 }

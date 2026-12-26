@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { collection, doc, getDoc, getDocs, limit, orderBy, query, startAfter, where, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
 import { ArrowUpRight, BriefcaseBusiness, CalendarClock, Check, Clipboard, Eye, Search, X } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
@@ -21,18 +22,25 @@ import { normalizeSearchText } from "@/lib/search-index.mjs";
 import { stripInlineFormatTags } from "@/lib/rich-text.mjs";
 import { sortContentItems, toTimestampMs } from "@/lib/sort-items.mjs";
 import { getHashTargetPage, includeSearchTarget, useSearchTargetHighlight } from "@/lib/search-target";
+import {
+  formatOpportunityDeadlineLabel,
+  formatOpportunityMorePath,
+  normalizeOpportunityImageUrl,
+} from "@/lib/opportunity-helpers.mjs";
 
 type Opportunity = {
   id: string;
   title: string;
   summary: string;
   details?: string;
+  moreDetails?: string;
   category: string;
   reward?: string;
   deadline?: unknown;
   sourceUrl?: string;
   imageUrl?: string;
   imagePath?: string;
+  hasUploadedMedia?: boolean;
   verified?: boolean;
   status?: string;
   createdAt?: unknown;
@@ -66,6 +74,10 @@ function isProtectedStorageOpportunityUrl(url?: string) {
   }
 }
 
+function isDataImageUrl(url?: string) {
+  return Boolean(url && /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(url));
+}
+
 function canResignOpportunityImage(item: Pick<Opportunity, "imagePath" | "imageUrl">) {
   return Boolean(item.imagePath || isProtectedStorageOpportunityUrl(item.imageUrl));
 }
@@ -97,6 +109,7 @@ export default function OpportunitiesPage() {
   const openerElRef = useRef<HTMLElement | null>(null);
   const detailSignAttemptedRef = useRef<Set<string>>(new Set());
   const detailErrorRetriedRef = useRef<Set<string>>(new Set());
+  const fallbackMediaAttemptedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => { const initial = new URLSearchParams(window.location.search).get("q"); if (initial) Promise.resolve().then(() => setSearch(initial)); }, []);
 
@@ -137,24 +150,48 @@ export default function OpportunitiesPage() {
     return signed;
   }, [user]);
 
+  const loadOpportunityFallbackMedia = useCallback(async (item: Pick<Opportunity, "id" | "hasUploadedMedia" | "imageUrl">, options?: { force?: boolean }) => {
+    if (!db || !item.hasUploadedMedia) return null;
+    if (isDataImageUrl(item.imageUrl)) return item.imageUrl || null;
+    if (!options?.force && fallbackMediaAttemptedRef.current.has(item.id)) return null;
+    fallbackMediaAttemptedRef.current.add(item.id);
+    setRefreshingDetailImgId(item.id);
+    try {
+      const snap = await getDoc(doc(db, "opportunityMedia", item.id));
+      if (!snap.exists()) return null;
+      const dataUrl = snap.data()?.imageDataUrl;
+      if (typeof dataUrl !== "string" || !isDataImageUrl(dataUrl)) return null;
+      setItems((current) => current.map((entry) => (entry.id === item.id ? { ...entry, imageUrl: dataUrl } : entry)));
+      setSelectedItem((current) => (current?.id === item.id ? { ...current, imageUrl: dataUrl } : current));
+      setDetailImgFailed(false);
+      return dataUrl;
+    } catch {
+      return null;
+    } finally {
+      setRefreshingDetailImgId((current) => (current === item.id ? null : current));
+    }
+  }, []);
+
   const signOpportunityMedia = useCallback(async (rows: Opportunity[]) => {
-    const keepHttpsOnly = (list: Opportunity[]) =>
-      list.map((item) => {
-        if (item.imageUrl && item.imageUrl.startsWith("https://") && !isProtectedStorageOpportunityUrl(item.imageUrl)) return item;
-        return { ...item, imageUrl: undefined };
-      });
+    const keepSafeUrl = (item: Opportunity): Opportunity => {
+      if (isDataImageUrl(item.imageUrl)) return item;
+      if (item.imageUrl && item.imageUrl.startsWith("https://") && !isProtectedStorageOpportunityUrl(item.imageUrl)) {
+        const normalized = normalizeOpportunityImageUrl(item.imageUrl);
+        return { ...item, imageUrl: normalized };
+      }
+      return { ...item, imageUrl: undefined };
+    };
     const ids = rows.filter((item) => canResignOpportunityImage(item)).map((item) => item.id);
-    if (!user || ids.length === 0) return keepHttpsOnly(rows);
+    if (!user || ids.length === 0) return rows.map(keepSafeUrl);
     try {
       const signed = await fetchSignedOpportunityMap(ids);
       return rows.map((item) => {
         const signedUrl = signed.get(item.id);
         if (signedUrl) return { ...item, imageUrl: signedUrl };
-        if (item.imageUrl && item.imageUrl.startsWith("https://") && !isProtectedStorageOpportunityUrl(item.imageUrl)) return item;
-        return { ...item, imageUrl: undefined };
+        return keepSafeUrl(item);
       });
     } catch {
-      return keepHttpsOnly(rows);
+      return rows.map(keepSafeUrl);
     }
   }, [fetchSignedOpportunityMap, user]);
 
@@ -205,6 +242,7 @@ export default function OpportunitiesPage() {
       }
       detailSignAttemptedRef.current.clear();
       detailErrorRetriedRef.current.clear();
+      fallbackMediaAttemptedRef.current.clear();
       const signedRows = await signOpportunityMedia(rows);
       setItems(signedRows);
       const targetPage = getHashTargetPage(signedRows, OPPORTUNITIES_PAGE_SIZE);
@@ -268,10 +306,12 @@ export default function OpportunitiesPage() {
     setSelectedItem(item);
     handledDeepLinkRef.current = item.id;
     if (updateUrl) syncOpportunityPostUrl(item.id);
-    if (canResignOpportunityImage(item) && !item.imageUrl) {
+    if (item.hasUploadedMedia && !isDataImageUrl(item.imageUrl)) {
+      void loadOpportunityFallbackMedia(item, { force: true });
+    } else if (canResignOpportunityImage(item) && !item.imageUrl) {
       void refreshOpportunityImage(item.id, { force: true });
     }
-  }, [refreshOpportunityImage, syncOpportunityPostUrl]);
+  }, [loadOpportunityFallbackMedia, refreshOpportunityImage, syncOpportunityPostUrl]);
 
   const closeDetail = useCallback(() => {
     setSelectedItem(null);
@@ -352,18 +392,26 @@ export default function OpportunitiesPage() {
   );
 
   useEffect(() => {
-    if (!activeSelectedItem || authLoading || !accountReady || !user) return;
-    if (canResignOpportunityImage(activeSelectedItem) && !activeSelectedItem.imageUrl) {
+    if (!activeSelectedItem || authLoading || !accountReady) return;
+    if (
+      activeSelectedItem.hasUploadedMedia
+      && !isDataImageUrl(activeSelectedItem.imageUrl)
+      && !fallbackMediaAttemptedRef.current.has(activeSelectedItem.id)
+    ) {
+      Promise.resolve().then(() => { void loadOpportunityFallbackMedia(activeSelectedItem); });
+      return;
+    }
+    if (user && canResignOpportunityImage(activeSelectedItem) && !activeSelectedItem.imageUrl) {
       Promise.resolve().then(() => { void refreshOpportunityImage(activeSelectedItem.id); });
     }
-  }, [accountReady, activeSelectedItem, authLoading, refreshOpportunityImage, user]);
+  }, [accountReady, activeSelectedItem, authLoading, loadOpportunityFallbackMedia, refreshOpportunityImage, user]);
 
   const filtered = useMemo(() => {
     const needle = normalizeSearchText(search);
     const matched = items.filter((item) => {
       if (category !== "all" && item.category !== category) return false;
       const haystack = normalizeSearchText(
-        `${item.title} ${item.summary} ${stripInlineFormatTags(item.details || "")} ${item.category} ${item.reward || ""}`,
+        `${item.title} ${item.summary} ${stripInlineFormatTags(item.details || "")} ${stripInlineFormatTags(item.moreDetails || "")} ${item.category} ${item.reward || ""}`,
       );
       return haystack.includes(needle);
     });
@@ -468,7 +516,7 @@ export default function OpportunitiesPage() {
             <p className="opp-card-summary">{item.summary}</p>
             <div className="item-footer">
               <span>{item.reward || (isEn ? "View details" : "Xem chi tiết")}</span>
-              <span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{isEn ? "Deadline:" : "Hạn:"} {formatDate(item.deadline)}</span>
+              <span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatOpportunityDeadlineLabel(item.deadline, formatDate, isEn)}</span>
             </div>
             <div className="toolbar" style={{marginTop:14}}>
               <BookmarkButton itemId={item.id} itemType="opportunity" title={item.title} path="/opportunities" category={item.category}/>
@@ -499,7 +547,7 @@ export default function OpportunitiesPage() {
                     <p className="opp-card-summary">{item.summary}</p>
                     <div className="item-footer">
                       <span>{item.reward || (isEn ? "View details" : "Xem chi tiết")}</span>
-                      <span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{isEn ? "Deadline:" : "Hạn:"} {formatDate(item.deadline)}</span>
+                      <span><CalendarClock size={13} style={{verticalAlign:"middle",marginRight:5}}/>{formatOpportunityDeadlineLabel(item.deadline, formatDate, isEn)}</span>
                     </div>
                   </article>
                 );
@@ -560,14 +608,12 @@ export default function OpportunitiesPage() {
           <div className="opp-detail-body">
             <div className="opp-detail-reward-box">
               <div>
-                <span className="opp-detail-reward-label">{isEn ? "Reward / Support" : "Tiền thưởng / Mức hỗ trợ"}</span>
+                <span className="opp-detail-reward-label">{isEn ? "Income" : "Tiền thu nhập"}</span>
                 <span className="opp-detail-reward-value">{activeSelectedItem.reward || (isEn ? "Open details" : "Thỏa thuận / Chi tiết bên dưới")}</span>
               </div>
               <span className="opp-detail-deadline">
                 <CalendarClock size={14} aria-hidden="true"/>
-                {activeSelectedItem.deadline
-                  ? `${isEn ? "Deadline:" : "Hạn:"} ${formatDate(activeSelectedItem.deadline)}`
-                  : `${isEn ? "Posted:" : "Đăng ngày:"} ${formatDate(activeSelectedItem.createdAt)}`}
+                {formatOpportunityDeadlineLabel(activeSelectedItem.deadline, formatDate, isEn)}
               </span>
             </div>
 
@@ -582,12 +628,27 @@ export default function OpportunitiesPage() {
                   referrerPolicy="no-referrer"
                   onError={() => {
                     if (
+                      activeSelectedItem.hasUploadedMedia
+                      && !isDataImageUrl(activeSelectedItem.imageUrl)
+                      && !fallbackMediaAttemptedRef.current.has(activeSelectedItem.id)
+                    ) {
+                      void loadOpportunityFallbackMedia(activeSelectedItem, { force: true }).then((dataUrl) => {
+                        if (!dataUrl) setDetailImgFailed(true);
+                      });
+                      return;
+                    }
+                    if (
                       canResignOpportunityImage(activeSelectedItem)
                       && !detailErrorRetriedRef.current.has(activeSelectedItem.id)
                     ) {
                       detailErrorRetriedRef.current.add(activeSelectedItem.id);
-                      void refreshOpportunityImage(activeSelectedItem.id, { force: true }).then((freshUrl) => {
-                        if (!freshUrl) setDetailImgFailed(true);
+                      void refreshOpportunityImage(activeSelectedItem.id, { force: true }).then(async (freshUrl) => {
+                        if (freshUrl) return;
+                        if (activeSelectedItem.hasUploadedMedia) {
+                          const dataUrl = await loadOpportunityFallbackMedia(activeSelectedItem, { force: true });
+                          if (dataUrl) return;
+                        }
+                        setDetailImgFailed(true);
                       });
                       return;
                     }
@@ -601,7 +662,28 @@ export default function OpportunitiesPage() {
                   {isEn ? "Loading image..." : "Đang tải ảnh..."}
                 </span>
               </div>
-            ) : isGuest && canResignOpportunityImage(activeSelectedItem) ? (
+            ) : detailImgFailed && activeSelectedItem.imageUrl ? (
+              <div className="opp-detail-image-wrap">
+                <div className="opp-image-fallback">
+                  <span>
+                    {isEn
+                      ? "Could not display the attached image directly."
+                      : "Không thể hiển thị trực tiếp ảnh đính kèm."}
+                  </span>
+                  {safeExternalUrl(activeSelectedItem.imageUrl) && (
+                    <a
+                      href={safeExternalUrl(activeSelectedItem.imageUrl)!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-outline"
+                    >
+                      {isEn ? "Open image" : "Mở ảnh gốc"}
+                      <ArrowUpRight size={14} aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            ) : isGuest && canResignOpportunityImage(activeSelectedItem) && !activeSelectedItem.hasUploadedMedia ? (
               <GuestActionPrompt
                 isEn={isEn}
                 message={isEn ? "Sign in or register to view the attached image." : "Đăng nhập hoặc đăng ký để xem ảnh đính kèm của bài đăng này."}
@@ -612,6 +694,15 @@ export default function OpportunitiesPage() {
               className="opp-detail-rich-text"
               text={activeSelectedItem.details?.trim() ? activeSelectedItem.details : activeSelectedItem.summary}
             />
+
+            <Link
+              href={formatOpportunityMorePath(activeSelectedItem.id)}
+              className="opp-more-link"
+            >
+              {isEn
+                ? "If you want to know more details, click here"
+                : "Nếu bạn muốn biết thêm chi tiết thì ấn vào đây"}
+            </Link>
 
             <div className="opp-detail-actions">
               <BookmarkButton

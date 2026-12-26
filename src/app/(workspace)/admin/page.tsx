@@ -5,7 +5,6 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import {
-  addDoc,
   collection,
   deleteDoc,
   deleteField,
@@ -16,6 +15,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
   startAfter,
   Timestamp,
   updateDoc,
@@ -58,9 +58,19 @@ import { db } from "@/lib/firebase/client";
 import { logFirestoreError, OperationType } from "@/lib/firebase/errors";
 import { resolveAdminRole } from "@/lib/firebase/onboarding";
 import { isPremiumToolPricing } from "@/lib/firebase/onboarding-helpers.mjs";
-import { optimizeImageFile } from "@/lib/image-optimizer";
+import { encodeOpportunityImageDataUrl, optimizeImageFile } from "@/lib/image-optimizer";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { formatDate, safeExternalUrl } from "@/lib/utils";
+import {
+  DEFAULT_OPPORTUNITY_INCOME_UNIT,
+  OPPORTUNITY_INCOME_UNITS,
+  formatOpportunityDeadlineLabel,
+  formatOpportunityIncome,
+  formatOpportunityMorePath,
+  normalizeOpportunityImageUrl,
+  parseOpportunityIncome,
+  type OpportunityIncomeUnit,
+} from "@/lib/opportunity-helpers.mjs";
 import { logAdminAction } from "@/lib/audit-client";
 import { syncSearchIndex } from "@/lib/search-client";
 import {
@@ -118,12 +128,14 @@ type OpportunityRecord = {
   title: string;
   summary: string;
   details?: string;
+  moreDetails?: string;
   category: string;
   reward?: string;
   deadline?: unknown;
   sourceUrl?: string;
   imageUrl?: string;
   imagePath?: string;
+  hasUploadedMedia?: boolean;
   verified?: boolean;
   status: "draft" | "published" | "archived";
   createdAt?: unknown;
@@ -287,17 +299,21 @@ function AdminPageInner() {
   const [editingOppId, setEditingOppId] = useState<string | null>(null);
   const [oppTitle, setOppTitle] = useState("");
   const [oppCategory, setOppCategory] = useState(OPP_CATEGORIES[0]);
-  const [oppReward, setOppReward] = useState("");
+  const [oppIncomeAmount, setOppIncomeAmount] = useState("");
+  const [oppIncomeUnit, setOppIncomeUnit] = useState<OpportunityIncomeUnit>(DEFAULT_OPPORTUNITY_INCOME_UNIT);
+  const [oppLegacyReward, setOppLegacyReward] = useState("");
   const [oppDeadline, setOppDeadline] = useState("");
   const [oppStatus, setOppStatus] = useState<OpportunityRecord["status"]>("published");
   const [oppUrl, setOppUrl] = useState("");
   const [oppSummary, setOppSummary] = useState("");
   const [oppDetails, setOppDetails] = useState("");
+  const [oppMoreDetails, setOppMoreDetails] = useState("");
   const [oppImageFile, setOppImageFile] = useState<File | null>(null);
   const [oppImageLink, setOppImageLink] = useState("");
   const [oppImagePreview, setOppImagePreview] = useState("");
   const [oppExistingImagePath, setOppExistingImagePath] = useState<string | undefined>(undefined);
   const [oppExistingImageUrl, setOppExistingImageUrl] = useState<string | undefined>(undefined);
+  const [oppExistingHasUploadedMedia, setOppExistingHasUploadedMedia] = useState(false);
   const [oppRemovedExistingImage, setOppRemovedExistingImage] = useState(false);
   const [oppComposerError, setOppComposerError] = useState("");
   const [creatingOpp, setCreatingOpp] = useState(false);
@@ -307,6 +323,7 @@ function AdminPageInner() {
   const oppOpenBtnRef = useRef<HTMLButtonElement | null>(null);
   const oppTitleInputRef = useRef<HTMLInputElement | null>(null);
   const oppDetailsRef = useRef<HTMLTextAreaElement | null>(null);
+  const oppMoreDetailsRef = useRef<HTMLTextAreaElement | null>(null);
   const oppModalWasOpenRef = useRef(false);
 
   // Donate transparency & manual adjustment state
@@ -765,6 +782,11 @@ function AdminPageInner() {
           batch.delete(doc(db, "tools", id));
           batch.delete(doc(db, "premiumToolLinks", id));
           await batch.commit();
+        } else if (colName === "opportunities") {
+          const batch = writeBatch(db);
+          batch.delete(doc(db, "opportunities", id));
+          batch.delete(doc(db, "opportunityMedia", id));
+          await batch.commit();
         } else {
           await deleteDoc(doc(db, colName, id));
         }
@@ -1098,16 +1120,20 @@ function AdminPageInner() {
     setEditingOppId(null);
     setOppTitle("");
     setOppCategory(OPP_CATEGORIES[0]);
-    setOppReward("");
+    setOppIncomeAmount("");
+    setOppIncomeUnit(DEFAULT_OPPORTUNITY_INCOME_UNIT);
+    setOppLegacyReward("");
     setOppDeadline("");
     setOppStatus("published");
     setOppUrl("");
     setOppSummary("");
     setOppDetails("");
+    setOppMoreDetails("");
     setOppImageFile(null);
     setOppImageLink("");
     setOppExistingImagePath(undefined);
     setOppExistingImageUrl(undefined);
+    setOppExistingHasUploadedMedia(false);
     setOppRemovedExistingImage(false);
     setOppComposerError("");
     setOppModalOpen(false);
@@ -1118,40 +1144,90 @@ function AdminPageInner() {
     setOppModalOpen(true);
   }
 
+  function loadOpportunityMediaForAdmin(oppId: string, onLoaded: (dataUrl: string) => void, onMissing?: () => void) {
+    if (!db) {
+      onMissing?.();
+      return;
+    }
+    void getDoc(doc(db, "opportunityMedia", oppId))
+      .then((snap) => {
+        if (!snap.exists()) {
+          onMissing?.();
+          return;
+        }
+        const dataUrl = snap.data()?.imageDataUrl;
+        if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+          onLoaded(dataUrl);
+          return;
+        }
+        onMissing?.();
+      })
+      .catch(() => {
+        onMissing?.();
+      });
+  }
+
   function openEditOpportunity(item: OpportunityRecord) {
     clearOppPreviewUrl();
     setEditingOppId(item.id);
     setOppTitle(item.title);
     setOppCategory(OPP_CATEGORIES.includes(item.category) ? item.category : OPP_CATEGORIES[0]);
-    setOppReward(item.reward || "");
+    const parsedIncome = parseOpportunityIncome(item.reward);
+    if (parsedIncome) {
+      setOppIncomeAmount(parsedIncome.amount);
+      setOppIncomeUnit(parsedIncome.unit);
+      setOppLegacyReward("");
+    } else {
+      setOppIncomeAmount("");
+      setOppIncomeUnit(DEFAULT_OPPORTUNITY_INCOME_UNIT);
+      setOppLegacyReward(item.reward || "");
+    }
     setOppDeadline(toDateInputValue(item.deadline));
     setOppStatus(item.status || "published");
     setOppUrl(item.sourceUrl || "");
     setOppSummary(item.summary);
     setOppDetails(item.details || "");
+    setOppMoreDetails(item.moreDetails || "");
     setOppImageFile(null);
     const hasUploadedPath = Boolean(item.imagePath);
+    const hasFallbackMedia = Boolean(item.hasUploadedMedia);
     setOppExistingImagePath(item.imagePath);
     setOppExistingImageUrl(item.imageUrl);
-    setOppImageLink(!hasUploadedPath && item.imageUrl && !isSignedGcsUrl(item.imageUrl) ? item.imageUrl : "");
+    setOppExistingHasUploadedMedia(hasFallbackMedia);
+    setOppImageLink(
+      !hasUploadedPath && !hasFallbackMedia && item.imageUrl && !isSignedGcsUrl(item.imageUrl) && !item.imageUrl.startsWith("data:image/")
+        ? item.imageUrl
+        : "",
+    );
     setOppRemovedExistingImage(false);
     setOppComposerError("");
     setOppModalOpen(true);
+
+    if (hasFallbackMedia && (!item.imageUrl || !item.imageUrl.startsWith("data:image/"))) {
+      loadOpportunityMediaForAdmin(item.id, (dataUrl) => {
+        setOppExistingImageUrl(dataUrl);
+        setOpportunities((prev) => prev.map((row) => (row.id === item.id ? { ...row, imageUrl: dataUrl } : row)));
+      });
+    }
   }
 
-  function applyOppDetailFormat(tag: "b" | "i") {
-    const textarea = oppDetailsRef.current;
+  function applyOppFormat(target: "details" | "moreDetails", tag: "b" | "i") {
+    const isMore = target === "moreDetails";
+    const textarea = isMore ? oppMoreDetailsRef.current : oppDetailsRef.current;
+    const currentValue = isMore ? oppMoreDetails : oppDetails;
+    const setValue = isMore ? setOppMoreDetails : setOppDetails;
+    const maxLen = isMore ? 12000 : 8000;
     const sample = tag === "b" ? (isEn ? "bold text" : "chữ đậm") : (isEn ? "italic text" : "chữ nghiêng");
     if (!textarea) {
-      setOppDetails((current) => `${current}${current ? " " : ""}<${tag}>${sample}</${tag}>`.slice(0, 8000));
+      setValue((current) => `${current}${current ? " " : ""}<${tag}>${sample}</${tag}>`.slice(0, maxLen));
       return;
     }
-    const start = textarea.selectionStart ?? oppDetails.length;
-    const end = textarea.selectionEnd ?? oppDetails.length;
-    const selected = oppDetails.slice(start, end) || sample;
+    const start = textarea.selectionStart ?? currentValue.length;
+    const end = textarea.selectionEnd ?? currentValue.length;
+    const selected = currentValue.slice(start, end) || sample;
     const wrapped = `<${tag}>${selected}</${tag}>`;
-    const next = `${oppDetails.slice(0, start)}${wrapped}${oppDetails.slice(end)}`.slice(0, 8000);
-    setOppDetails(next);
+    const next = `${currentValue.slice(0, start)}${wrapped}${currentValue.slice(end)}`.slice(0, maxLen);
+    setValue(next);
     window.requestAnimationFrame(() => {
       textarea.focus();
       const innerStart = start + tag.length + 2;
@@ -1196,8 +1272,18 @@ function AdminPageInner() {
     const cleanTitle = oppTitle.trim().slice(0, 160);
     const cleanSummary = oppSummary.trim().slice(0, 2000);
     const cleanDetails = oppDetails.trim().slice(0, 8000);
+    const cleanMoreDetails = oppMoreDetails.trim().slice(0, 12000);
     const cleanCategory = oppCategory.trim().slice(0, 60);
-    const cleanReward = oppReward.trim().slice(0, 120);
+    const formattedIncome = formatOpportunityIncome(oppIncomeAmount, oppIncomeUnit);
+    if (oppIncomeAmount.trim() && !formattedIncome) {
+      setOppComposerError(
+        isEn
+          ? "Income must be a positive number (e.g. 32, 4000, or 2.5)."
+          : "Tiền thu nhập phải là số dương hợp lệ (ví dụ: 32, 4000 hoặc 2.5).",
+      );
+      return;
+    }
+    const cleanReward = (formattedIncome || oppLegacyReward).trim().slice(0, 120);
     const deadlineTimestamp = dateInputToTimestamp(oppDeadline);
     if (oppDeadline.trim() && !deadlineTimestamp) {
       setOppComposerError(isEn ? "Please choose a valid deadline date." : "Vui lòng chọn ngày hạn nộp hợp lệ.");
@@ -1205,7 +1291,11 @@ function AdminPageInner() {
     }
     const rawUrl = oppUrl.trim();
     const validUrl = rawUrl ? safeExternalUrl(rawUrl) : null;
-    const parsedImageLink = oppImageFile ? "" : parseHttpsImageLink(oppImageLink);
+    const rawParsedImageLink = oppImageFile ? "" : parseHttpsImageLink(oppImageLink);
+    const parsedImageLink =
+      rawParsedImageLink && rawParsedImageLink.length > 0
+        ? (normalizeOpportunityImageUrl(rawParsedImageLink) ?? null)
+        : rawParsedImageLink;
 
     if (cleanTitle.length < 3 || cleanSummary.length < 10) {
       setOppComposerError(
@@ -1230,6 +1320,7 @@ function AdminPageInner() {
 
     setCreatingOpp(true);
     let uploadedPath: string | null = null;
+    let fallbackInlineDataUrl: string | null = null;
     let displayImageUrl: string | undefined = parsedImageLink || undefined;
     try {
       if (oppImageFile) {
@@ -1248,18 +1339,16 @@ function AdminPageInner() {
           });
         }
         if (!uploadResponse || uploadResponse.status === 503) {
-          throw new Error(
-            isEn
-              ? "Safe server image upload is not configured yet. Remove the selected file to paste an https:// image link or publish without an image."
-              : "Dịch vụ tải ảnh an toàn trên máy chủ chưa được kích hoạt. Hãy bỏ tệp vừa chọn để dán liên kết ảnh https:// hoặc đăng việc không kèm ảnh.",
-          );
+          fallbackInlineDataUrl = await encodeOpportunityImageDataUrl(oppImageFile);
+          displayImageUrl = fallbackInlineDataUrl;
+        } else {
+          const uploaded = (await uploadResponse.json()) as { path?: string; signedUrl?: string; message?: string };
+          if (!uploadResponse.ok || !uploaded.path || !uploaded.signedUrl) {
+            throw new Error(uploaded.message || (isEn ? "Image upload failed." : "Không tải được ảnh lên."));
+          }
+          uploadedPath = uploaded.path;
+          displayImageUrl = uploaded.signedUrl;
         }
-        const uploaded = (await uploadResponse.json()) as { path?: string; signedUrl?: string; message?: string };
-        if (!uploadResponse.ok || !uploaded.path || !uploaded.signedUrl) {
-          throw new Error(uploaded.message || (isEn ? "Image upload failed." : "Không tải được ảnh lên."));
-        }
-        uploadedPath = uploaded.path;
-        displayImageUrl = uploaded.signedUrl;
       }
 
       const safeImagePath =
@@ -1279,28 +1368,48 @@ function AdminPageInner() {
           oppExistingImagePath &&
           /^opportunity-images\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9._-]{1,160}$/.test(oppExistingImagePath),
         );
+        const keepExistingFallbackMedia = Boolean(
+          !oppImageFile &&
+          !safeImageUrl &&
+          !oppRemovedExistingImage &&
+          !keepExistingPath &&
+          oppExistingHasUploadedMedia,
+        );
         const nextImagePath = safeImagePath ?? (keepExistingPath ? oppExistingImagePath : undefined);
-        const nextDisplayImageUrl = safeImagePath
+        const nextHasUploadedMedia = Boolean(fallbackInlineDataUrl || keepExistingFallbackMedia);
+        const nextDisplayImageUrl = safeImagePath || fallbackInlineDataUrl
           ? displayImageUrl
           : safeImageUrl
             ? safeImageUrl
-            : keepExistingPath
+            : keepExistingPath || keepExistingFallbackMedia
               ? oppExistingImageUrl
               : undefined;
 
-        await updateDoc(doc(db, "opportunities", editingOppId), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, "opportunities", editingOppId), {
           title: cleanTitle,
           summary: cleanSummary,
           details: cleanDetails ? cleanDetails : deleteField(),
+          moreDetails: cleanMoreDetails ? cleanMoreDetails : deleteField(),
           category: cleanCategory,
           reward: cleanReward ? cleanReward : deleteField(),
           deadline: deadlineTimestamp ? deadlineTimestamp : deleteField(),
           sourceUrl: validUrl ? validUrl : deleteField(),
           imagePath: nextImagePath ? nextImagePath : deleteField(),
           imageUrl: safeImageUrl ? safeImageUrl : deleteField(),
+          hasUploadedMedia: nextHasUploadedMedia ? true : deleteField(),
           status: oppStatus,
           updatedAt: serverTimestamp(),
         });
+        if (fallbackInlineDataUrl) {
+          batch.set(doc(db, "opportunityMedia", editingOppId), {
+            imageDataUrl: fallbackInlineDataUrl,
+            updatedAt: serverTimestamp(),
+          });
+        } else if (oppExistingHasUploadedMedia && !keepExistingFallbackMedia) {
+          batch.delete(doc(db, "opportunityMedia", editingOppId));
+        }
+        await batch.commit();
 
         const shouldDeletePreviousGcsImage = Boolean(
           oppExistingImagePath &&
@@ -1336,12 +1445,14 @@ function AdminPageInner() {
                   title: cleanTitle,
                   summary: cleanSummary,
                   details: cleanDetails || undefined,
+                  moreDetails: cleanMoreDetails || undefined,
                   category: cleanCategory,
                   reward: cleanReward || undefined,
                   deadline: deadlineTimestamp || undefined,
                   sourceUrl: validUrl || undefined,
                   imagePath: nextImagePath,
                   imageUrl: nextDisplayImageUrl,
+                  hasUploadedMedia: nextHasUploadedMedia || undefined,
                   status: oppStatus,
                 }
               : row,
@@ -1353,21 +1464,35 @@ function AdminPageInner() {
         return;
       }
 
-      const ref = await addDoc(collection(db, "opportunities"), {
+      const oppRef = doc(collection(db, "opportunities"));
+      const oppData = {
         title: cleanTitle,
         summary: cleanSummary,
         ...(cleanDetails ? { details: cleanDetails } : {}),
+        ...(cleanMoreDetails ? { moreDetails: cleanMoreDetails } : {}),
         category: cleanCategory,
         ...(cleanReward ? { reward: cleanReward } : {}),
         ...(deadlineTimestamp ? { deadline: deadlineTimestamp } : {}),
         ...(validUrl ? { sourceUrl: validUrl } : {}),
         ...(safeImagePath ? { imagePath: safeImagePath } : {}),
         ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+        ...(fallbackInlineDataUrl ? { hasUploadedMedia: true } : {}),
         verified: true,
-        status: "published",
+        status: "published" as const,
         createdAt: serverTimestamp(),
-      });
-      void syncSearchIndex(user, "opportunities", ref.id).catch(() =>
+      };
+      if (fallbackInlineDataUrl) {
+        const batch = writeBatch(db);
+        batch.set(oppRef, oppData);
+        batch.set(doc(db, "opportunityMedia", oppRef.id), {
+          imageDataUrl: fallbackInlineDataUrl,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } else {
+        await setDoc(oppRef, oppData);
+      }
+      void syncSearchIndex(user, "opportunities", oppRef.id).catch(() =>
         setError(
           isEn
             ? "Opportunity created, but its search index has not updated yet."
@@ -1376,15 +1501,17 @@ function AdminPageInner() {
       );
       setOpportunities((prev) => [
         {
-          id: ref.id,
+          id: oppRef.id,
           title: cleanTitle,
           summary: cleanSummary,
           ...(cleanDetails ? { details: cleanDetails } : {}),
+          ...(cleanMoreDetails ? { moreDetails: cleanMoreDetails } : {}),
           category: cleanCategory,
           ...(cleanReward ? { reward: cleanReward } : {}),
           ...(deadlineTimestamp ? { deadline: deadlineTimestamp } : {}),
           ...(validUrl ? { sourceUrl: validUrl } : {}),
           ...(safeImagePath ? { imagePath: safeImagePath } : {}),
+          ...(fallbackInlineDataUrl ? { hasUploadedMedia: true } : {}),
           ...(displayImageUrl ? { imageUrl: displayImageUrl } : {}),
           verified: true,
           status: "published",
@@ -1392,7 +1519,7 @@ function AdminPageInner() {
         },
         ...prev,
       ]);
-      await logAdminAction("opportunity.create", "opportunity", ref.id, `Created opportunity: ${cleanTitle}`);
+      await logAdminAction("opportunity.create", "opportunity", oppRef.id, `Created opportunity: ${cleanTitle}`);
       setMessage(isEn ? `Published opportunity "${cleanTitle}".` : `Đã đăng cơ hội "${cleanTitle}" lên trang Kiếm tiền.`);
       resetOppModal();
     } catch (err) {
@@ -2130,13 +2257,11 @@ function AdminPageInner() {
                                   {item.status === "draft" ? (isEn ? "Draft" : "Bản nháp") : (isEn ? "Archived" : "Lưu trữ")}
                                 </span>
                               )}
-                              {Boolean(item.deadline) && (
-                                <span className="badge">
-                                  <CalendarClock size={11} aria-hidden="true" />
-                                  {isEn ? "Deadline:" : "Hạn:"} {formatDate(item.deadline)}
-                                </span>
-                              )}
-                              {(item.imagePath || item.imageUrl) && (
+                              <span className="badge">
+                                <CalendarClock size={11} aria-hidden="true" />
+                                {formatOpportunityDeadlineLabel(item.deadline, formatDate, isEn)}
+                              </span>
+                              {(item.imagePath || item.imageUrl || item.hasUploadedMedia) && (
                                 <span className="badge badge-green opp-admin-thumb-tag">
                                   <ImagePlus size={11} aria-hidden="true" />
                                   {isEn ? "Image" : "Có ảnh"}
@@ -2146,7 +2271,16 @@ function AdminPageInner() {
                                 type="button"
                                 className="btn btn-outline"
                                 style={{ minHeight: 28, padding: "0 10px", fontSize: 11 }}
-                                onClick={() => { setPreviewOppImgFailed(false); setPreviewOpp(item); }}
+                                onClick={() => {
+                                  setPreviewOppImgFailed(false);
+                                  setPreviewOpp(item);
+                                  if (item.hasUploadedMedia && (!item.imageUrl || !item.imageUrl.startsWith("data:image/"))) {
+                                    loadOpportunityMediaForAdmin(item.id, (dataUrl) => {
+                                      setOpportunities((prev) => prev.map((row) => (row.id === item.id ? { ...row, imageUrl: dataUrl } : row)));
+                                      setPreviewOpp((curr) => (curr?.id === item.id ? { ...curr, imageUrl: dataUrl } : curr));
+                                    });
+                                  }
+                                }}
                               >
                                 <Eye size={12} aria-hidden="true" />
                                 {isEn ? "View post" : "Xem bài"}
@@ -2265,14 +2399,41 @@ function AdminPageInner() {
                           </select>
                         </div>
                         <div className="field">
-                          <label htmlFor="opp-reward">{isEn ? "Reward / Support" : "Phần thưởng / Mức hỗ trợ"}</label>
-                          <input
-                            id="opp-reward"
-                            maxLength={120}
-                            value={oppReward}
-                            onChange={(e) => setOppReward(e.target.value)}
-                            placeholder={isEn ? "Example: 5,000,000 VND" : "Ví dụ: 5.000.000đ / Học bổng 100%"}
-                          />
+                          <label htmlFor="opp-income-amount">{isEn ? "Income" : "Tiền thu nhập"}</label>
+                          <div className="opp-income-row">
+                            <input
+                              id="opp-income-amount"
+                              type="text"
+                              inputMode="decimal"
+                              maxLength={16}
+                              value={oppIncomeAmount}
+                              onChange={(e) => {
+                                const cleaned = e.target.value.replace(/[^0-9.,]/g, "");
+                                setOppIncomeAmount(cleaned);
+                                if (cleaned) setOppLegacyReward("");
+                              }}
+                              placeholder={oppIncomeUnit.startsWith("usd") ? "2" : "32"}
+                              aria-label={isEn ? "Income amount" : "Số tiền thu nhập"}
+                            />
+                            <select
+                              id="opp-income-unit"
+                              value={oppIncomeUnit}
+                              onChange={(e) => setOppIncomeUnit(e.target.value as OpportunityIncomeUnit)}
+                              aria-label={isEn ? "Income unit" : "Đơn vị thu nhập"}
+                            >
+                              {OPPORTUNITY_INCOME_UNITS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {isEn ? opt.labelEn : opt.labelVi}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          {(formatOpportunityIncome(oppIncomeAmount, oppIncomeUnit) || oppLegacyReward) && (
+                            <small>
+                              {isEn ? "Shown as:" : "Hiển thị:"}{" "}
+                              <strong>{formatOpportunityIncome(oppIncomeAmount, oppIncomeUnit) || oppLegacyReward}</strong>
+                            </small>
+                          )}
                         </div>
                       </div>
 
@@ -2336,7 +2497,7 @@ function AdminPageInner() {
                             <button
                               type="button"
                               className="opp-format-btn"
-                              onClick={() => applyOppDetailFormat("b")}
+                              onClick={() => applyOppFormat("details", "b")}
                               disabled={creatingOpp}
                               title={isEn ? "Bold (<b>text</b>)" : "In đậm (<b>chữ</b>)"}
                             >
@@ -2346,7 +2507,7 @@ function AdminPageInner() {
                             <button
                               type="button"
                               className="opp-format-btn"
-                              onClick={() => applyOppDetailFormat("i")}
+                              onClick={() => applyOppFormat("details", "i")}
                               disabled={creatingOpp}
                               title={isEn ? "Italic (<i>text</i>)" : "In nghiêng (<i>chữ</i>)"}
                             >
@@ -2358,7 +2519,7 @@ function AdminPageInner() {
                         <textarea
                           ref={oppDetailsRef}
                           id="opp-details"
-                          rows={6}
+                          rows={5}
                           maxLength={8000}
                           value={oppDetails}
                           onChange={(e) => setOppDetails(e.target.value)}
@@ -2368,6 +2529,50 @@ function AdminPageInner() {
                           {isEn
                             ? "Supports <b>bold</b> and <i>italic</i> formatting inside the detailed description."
                             : "Hỗ trợ thẻ <b>chữ đậm</b> và <i>chữ nghiêng</i> trong mô tả chi tiết."}
+                        </small>
+                      </div>
+
+                      <div className="field">
+                        <div className="opp-format-toolbar">
+                          <label htmlFor="opp-more-details">
+                            {isEn ? "Extended details (/opportunities/more page)" : "Chi tiết bổ sung (trang xem thêm)"}
+                          </label>
+                          <div className="opp-format-buttons">
+                            <button
+                              type="button"
+                              className="opp-format-btn"
+                              onClick={() => applyOppFormat("moreDetails", "b")}
+                              disabled={creatingOpp}
+                              title={isEn ? "Bold (<b>text</b>)" : "In đậm (<b>chữ</b>)"}
+                            >
+                              <Bold size={12} aria-hidden="true" />
+                              &lt;b&gt;
+                            </button>
+                            <button
+                              type="button"
+                              className="opp-format-btn"
+                              onClick={() => applyOppFormat("moreDetails", "i")}
+                              disabled={creatingOpp}
+                              title={isEn ? "Italic (<i>text</i>)" : "In nghiêng (<i>chữ</i>)"}
+                            >
+                              <Italic size={12} aria-hidden="true" />
+                              &lt;i&gt;
+                            </button>
+                          </div>
+                        </div>
+                        <textarea
+                          ref={oppMoreDetailsRef}
+                          id="opp-more-details"
+                          rows={5}
+                          maxLength={12000}
+                          value={oppMoreDetails}
+                          onChange={(e) => setOppMoreDetails(e.target.value)}
+                          placeholder={isEn ? "Shown on /opportunities/more?post=... Supports <b>bold</b> and <i>italic</i>." : "Nội dung chi tiết mở tại trang /opportunities/more?post=... Hỗ trợ <b>chữ đậm</b> và <i>chữ nghiêng</i>."}
+                        />
+                        <small>
+                          {isEn
+                            ? "Opened from the red \"click here\" link at the bottom of the job post."
+                            : "Hiển thị khi người dùng bấm dòng chữ đỏ \"Nếu bạn muốn biết thêm chi tiết thì ấn vào đây\" ở cuối bài."}
                         </small>
                       </div>
 
@@ -2392,23 +2597,31 @@ function AdminPageInner() {
                             value={oppImageLink}
                             onChange={(e) => {
                               setOppImageLink(e.target.value);
-                              if (e.target.value.trim()) setOppRemovedExistingImage(true);
                             }}
                             placeholder="https://example.com/poster.jpg"
                           />
                         </div>
                       )}
 
-                      {(oppImagePreview || parseHttpsImageLink(oppImageLink) || (!oppRemovedExistingImage && oppExistingImageUrl)) && (
-                        <div className="forum-image-preview">
-                          <Image
-                            src={oppImagePreview || parseHttpsImageLink(oppImageLink) || (!oppRemovedExistingImage ? oppExistingImageUrl : "") || ""}
-                            alt={isEn ? "Opportunity image preview" : "Xem trước ảnh cơ hội"}
-                            width={600}
-                            height={400}
-                            sizes="(max-width: 760px) 100vw, 560px"
-                            unoptimized
-                          />
+                      {(() => {
+                        const normalizedLinkPreview = parseHttpsImageLink(oppImageLink)
+                          ? normalizeOpportunityImageUrl(parseHttpsImageLink(oppImageLink) || "")
+                          : undefined;
+                        const activeComposerPreview =
+                          oppImagePreview
+                          || normalizedLinkPreview
+                          || (!oppRemovedExistingImage && !oppImageLink.trim() ? oppExistingImageUrl : undefined);
+                        if (!activeComposerPreview) return null;
+                        return (
+                          <div className="forum-image-preview">
+                            <Image
+                              src={activeComposerPreview}
+                              alt={isEn ? "Opportunity image preview" : "Xem trước ảnh cơ hội"}
+                              width={600}
+                              height={400}
+                              sizes="(max-width: 760px) 100vw, 560px"
+                              unoptimized
+                            />
                           <button
                             type="button"
                             className="forum-preview-remove"
@@ -2423,7 +2636,8 @@ function AdminPageInner() {
                             <X size={15} aria-hidden="true" />
                           </button>
                         </div>
-                      )}
+                        );
+                      })()}
 
                       {oppComposerError && <div className="alert" role="status">{oppComposerError}</div>}
 
@@ -2474,12 +2688,12 @@ function AdminPageInner() {
                     <div className="opp-detail-body">
                       <div className="opp-detail-reward-box">
                         <div>
-                          <span className="opp-detail-reward-label">{isEn ? "Reward / Support" : "Tiền thưởng / Mức hỗ trợ"}</span>
+                          <span className="opp-detail-reward-label">{isEn ? "Income" : "Tiền thu nhập"}</span>
                           <span className="opp-detail-reward-value">{previewOpp.reward || (isEn ? "Open details" : "Thỏa thuận")}</span>
                         </div>
                         <span className="opp-detail-deadline">
                           <CalendarClock size={14} aria-hidden="true" />
-                          {previewOpp.deadline ? `${isEn ? "Deadline:" : "Hạn:"} ${formatDate(previewOpp.deadline)}` : formatDate(previewOpp.createdAt)}
+                          {formatOpportunityDeadlineLabel(previewOpp.deadline, formatDate, isEn)}
                         </span>
                       </div>
                       {previewOpp.imageUrl && !previewOppImgFailed && (
@@ -2492,26 +2706,75 @@ function AdminPageInner() {
                             className="opp-detail-image"
                             referrerPolicy="no-referrer"
                             onError={() => {
-                              if (previewOpp.imagePath || isSignedGcsUrl(previewOpp.imageUrl || "")) {
+                              const currentUrl = previewOpp.imageUrl || "";
+                              const canRefreshSigned = Boolean(previewOpp.imagePath || isSignedGcsUrl(currentUrl));
+                              if (previewOpp.hasUploadedMedia && !currentUrl.startsWith("data:image/")) {
+                                loadOpportunityMediaForAdmin(
+                                  previewOpp.id,
+                                  (dataUrl) => {
+                                    setPreviewOpp((curr) => (curr?.id === previewOpp.id ? { ...curr, imageUrl: dataUrl } : curr));
+                                    setOpportunities((prev) => prev.map((row) => (row.id === previewOpp.id ? { ...row, imageUrl: dataUrl } : row)));
+                                    setPreviewOppImgFailed(false);
+                                  },
+                                  () => {
+                                    if (!canRefreshSigned) setPreviewOppImgFailed(true);
+                                  },
+                                );
+                              }
+                              if (canRefreshSigned) {
                                 void signOpportunityRows([{ ...previewOpp, imageUrl: undefined }]).then(([refreshed]) => {
-                                  if (refreshed?.imageUrl && refreshed.imageUrl !== previewOpp.imageUrl) {
+                                  if (refreshed?.imageUrl && refreshed.imageUrl !== currentUrl) {
                                     setPreviewOpp(refreshed);
                                     setOpportunities((prev) => prev.map((row) => (row.id === refreshed.id ? refreshed : row)));
                                     return;
                                   }
-                                  setPreviewOppImgFailed(true);
+                                  if (!previewOpp.hasUploadedMedia || currentUrl.startsWith("data:image/")) {
+                                    setPreviewOppImgFailed(true);
+                                  }
                                 });
                                 return;
                               }
-                              setPreviewOppImgFailed(true);
+                              if (!previewOpp.hasUploadedMedia || currentUrl.startsWith("data:image/")) {
+                                setPreviewOppImgFailed(true);
+                              }
                             }}
                           />
+                        </div>
+                      )}
+                      {previewOppImgFailed && previewOpp.imageUrl && (
+                        <div className="opp-detail-image-wrap">
+                          <div className="opp-image-fallback">
+                            <span>
+                              {isEn
+                                ? "Could not display the attached image directly."
+                                : "Không thể hiển thị trực tiếp ảnh đính kèm."}
+                            </span>
+                            {safeExternalUrl(previewOpp.imageUrl) && (
+                              <a
+                                href={safeExternalUrl(previewOpp.imageUrl)!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn btn-outline"
+                              >
+                                {isEn ? "Open image" : "Mở ảnh gốc"}
+                                <ArrowUpRight size={14} aria-hidden="true" />
+                              </a>
+                            )}
+                          </div>
                         </div>
                       )}
                       <SafeRichText
                         className="opp-detail-rich-text"
                         text={previewOpp.details?.trim() ? previewOpp.details : previewOpp.summary}
                       />
+                      <Link
+                        href={formatOpportunityMorePath(previewOpp.id)}
+                        className="opp-more-link"
+                      >
+                        {isEn
+                          ? "If you want to know more details, click here"
+                          : "Nếu bạn muốn biết thêm chi tiết thì ấn vào đây"}
+                      </Link>
                       <div className="opp-detail-actions">
                         <div className="opp-detail-actions-right">
                           {safeExternalUrl(previewOpp.sourceUrl) && (

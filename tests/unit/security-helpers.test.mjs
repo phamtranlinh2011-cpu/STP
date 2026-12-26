@@ -529,7 +529,11 @@ test("opportunities enforce admin-only image uploads, signed reads, validated ru
   }
   assert.match(
     rules,
-    /match \/opportunities\/\{opportunityId\}[\s\S]*?affectedKeys\(\)\.hasOnly\(\['title', 'summary', 'details', 'category', 'reward', 'deadline', 'sourceUrl', 'imageUrl', 'imagePath', 'verified', 'status', 'updatedAt'\]\)/,
+    /match \/opportunities\/\{opportunityId\}[\s\S]*?affectedKeys\(\)\.hasOnly\(\['title', 'summary', 'details', 'moreDetails', 'category', 'reward', 'deadline', 'sourceUrl', 'imageUrl', 'imagePath', 'hasUploadedMedia', 'verified', 'status', 'updatedAt'\]\)/,
+  );
+  assert.match(
+    rules,
+    /match \/opportunityMedia\/\{opportunityId\}[\s\S]*?allow list: if false;[\s\S]*?data:image\/\(webp\|jpeg\|png\);base64/,
   );
 
   const uploadRoute = fs.readFileSync(new URL("../../src/app/api/media/upload/route.ts", import.meta.url), "utf8");

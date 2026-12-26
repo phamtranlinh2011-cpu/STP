@@ -29,6 +29,7 @@ import {
   ensureVerifiedMemberActor,
 } from "@/lib/firebase/onboarding";
 import { isPermissionDeniedError, normalizeUserRank, type UserRank } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "@/lib/redeem-code.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { formatDate, formatDateTime, initials } from "@/lib/utils";
 import {
@@ -237,9 +238,9 @@ export default function MemberProfilePage() {
           username: String(data.username || "member"),
           bio: String(data.bio || ""),
           role: String(data.role || "member"),
-          rank: normalizeUserRank(
-            ownUserSnap?.exists() ? ownUserSnap.data().rank : data.rank,
-          ),
+          rank: ownUserSnap?.exists()
+            ? resolveEffectiveUserRank(ownUserSnap.data().rank, ownUserSnap.data().premiumExpiresAt)
+            : normalizeUserRank(data.rank),
           emailVerified: data.emailVerified === true,
           studentVerified: data.studentVerified === true,
           avatarUrl: avatarResolved.url,

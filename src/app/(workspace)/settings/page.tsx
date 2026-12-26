@@ -4,11 +4,11 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { signOut, updatePassword } from "firebase/auth";
-import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
+import { doc, getDoc, runTransaction, serverTimestamp, setDoc, Timestamp, writeBatch } from "firebase/firestore";
 import {
-  Bell, BookOpen, Check, ChevronRight, Eye, EyeOff, Globe2, KeyRound,
+  Bell, BookOpen, Check, ChevronRight, Crown, Eye, EyeOff, Globe2, KeyRound,
   Languages, LogOut, Monitor, Moon, Palette, ShieldCheck, SlidersHorizontal,
-  Sun, Trash2, UserRound, Users, Zap,
+  Sun, Ticket, Trash2, UserRound, Users, Zap,
 } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
 import {
@@ -27,8 +27,18 @@ import { useApp } from "@/components/providers/app-provider";
 import { PageHeading } from "@/components/ui/page-heading";
 import { ConfirmModal } from "@/components/ui/confirm-modal";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
+import { isPermissionDeniedError } from "@/lib/firebase/onboarding-helpers.mjs";
+import {
+  REDEEM_CODE_MAX_LENGTH,
+  computeGrantedPremiumExpiresAtMs,
+  getRedeemDurationOption,
+  isRedeemCodeExpired,
+  isValidRedeemCode,
+  normalizeRedeemCodeInput,
+  toMillisOrNull,
+} from "@/lib/redeem-code.mjs";
 
-const sections = ["account", "appearance", "notifications", "privacy", "experience", "support"] as const;
+const sections = ["account", "appearance", "notifications", "privacy", "experience", "redeem", "support"] as const;
 
 function SettingRow({ icon, title, description, control }: { icon: ReactNode; title: string; description: string; control: ReactNode }) {
   return <div className="settings-row"><div className="settings-row-icon" aria-hidden="true">{icon}</div><div className="settings-row-copy"><strong>{title}</strong><p>{description}</p></div><div className="settings-row-control">{control}</div></div>;
@@ -42,7 +52,7 @@ type ProfileVisibility = "members" | "private";
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { user, accountReady, memberId, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
+  const { user, accountReady, memberId, userRank, premiumExpiresAtMs, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -62,6 +72,8 @@ export default function SettingsPage() {
   const [deletionPhrase, setDeletionPhrase] = useState("");
   const [deletionRequestStatus, setDeletionRequestStatus] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<"revoke" | "delete" | null>(null);
+  const [redeemInput, setRedeemInput] = useState("");
+  const [redeemBusy, setRedeemBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -324,17 +336,181 @@ export default function SettingsPage() {
     finally { setBusy(false); setConfirmAction(null); }
   }
 
+  async function handleRedeemCode(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user || !db || redeemBusy) return;
+    setFeedback(null);
+    const code = normalizeRedeemCodeInput(redeemInput);
+    if (!isValidRedeemCode(code)) {
+      notify(
+        "error",
+        isEn
+          ? `Please enter a valid code (1-${REDEEM_CODE_MAX_LENGTH} characters: A-Z, 0-9, '-' or '_').`
+          : `Vui lòng nhập mã code hợp lệ (1–${REDEEM_CODE_MAX_LENGTH} ký tự: chữ A-Z, số 0-9, '-' hoặc '_').`,
+      );
+      return;
+    }
+
+    setRedeemBusy(true);
+    try {
+      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
+      const database = db;
+      const result = await runTransaction(database, async (tx) => {
+        const codeRef = doc(database, "redeemCodes", code);
+        const redemptionRef = doc(database, "redeemCodes", code, "redemptions", user.uid);
+        const userRef = doc(database, "users", user.uid);
+
+        const [codeSnap, redemptionSnap, userSnap] = await Promise.all([
+          tx.get(codeRef),
+          tx.get(redemptionRef),
+          tx.get(userRef),
+        ]);
+
+        if (!codeSnap.exists()) throw new Error("CODE_NOT_FOUND");
+        const codeData = codeSnap.data();
+        if (codeData.active !== true) throw new Error("CODE_INACTIVE");
+        if (isRedeemCodeExpired(codeData.expiresAt)) throw new Error("CODE_EXPIRED");
+        if (redemptionSnap.exists()) throw new Error("ALREADY_REDEEMED");
+
+        const usedSlots = Number(codeData.usedSlots || 0);
+        const maxSlots = Number(codeData.maxSlots || 0);
+        if (usedSlots >= maxSlots) throw new Error("CODE_FULL");
+
+        if (!userSnap.exists()) throw new Error("USER_MISSING");
+        const userData = userSnap.data();
+        if (userData.status === "suspended") throw new Error("USER_SUSPENDED");
+
+        const currentExpMs = toMillisOrNull(userData.premiumExpiresAt);
+        const hasUnlimitedPremium = userData.rank === "premium" && currentExpMs === null;
+        if (hasUnlimitedPremium) throw new Error("ALREADY_UNLIMITED");
+
+        const durationSeconds = typeof codeData.durationSeconds === "number" ? codeData.durationSeconds : null;
+        const durationKey = typeof codeData.durationKey === "string" ? codeData.durationKey : "unlimited";
+        const grantedExpiresAtMs = computeGrantedPremiumExpiresAtMs({
+          currentRank: userData.rank,
+          currentExpiresAt: userData.premiumExpiresAt,
+          durationSeconds,
+        });
+        const grantedExpiresAtVal = grantedExpiresAtMs === null ? null : Timestamp.fromMillis(grantedExpiresAtMs);
+
+        const effectiveMemberId =
+          typeof userData.memberId === "string" && /^\d{6}$/.test(userData.memberId) && userData.memberId !== "000000"
+            ? userData.memberId
+            : (memberId || "");
+        const publicRef = /^\d{6}$/.test(effectiveMemberId) && effectiveMemberId !== "000000"
+          ? doc(database, "publicProfiles", effectiveMemberId)
+          : null;
+        const publicSnap = publicRef ? await tx.get(publicRef) : null;
+
+        tx.set(redemptionRef, {
+          uid: user.uid,
+          code,
+          durationKey,
+          durationSeconds,
+          grantedExpiresAt: grantedExpiresAtVal,
+          redeemedAt: serverTimestamp(),
+        });
+        tx.update(codeRef, {
+          usedSlots: usedSlots + 1,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(userRef, {
+          rank: "premium",
+          premiumExpiresAt: grantedExpiresAtVal,
+          lastRedeemedCode: code,
+          updatedAt: serverTimestamp(),
+        });
+        if (publicRef && publicSnap?.exists() && publicSnap.data()?.uid === user.uid) {
+          tx.update(publicRef, {
+            rank: "premium",
+            updatedAt: serverTimestamp(),
+          });
+        }
+        return { durationKey, grantedExpiresAtMs };
+      });
+
+      setRedeemInput("");
+      const durationOpt = getRedeemDurationOption(result.durationKey);
+      const durationLabel = isEn
+        ? (durationOpt?.labelEn || result.durationKey)
+        : (durationOpt?.labelVi || result.durationKey);
+      if (result.grantedExpiresAtMs === null) {
+        notify(
+          "success",
+          isEn
+            ? `Redeemed successfully! You unlocked unlimited STP Premium.`
+            : `Nhận thưởng thành công! Tài khoản của bạn đã được nâng cấp Premium không giới hạn.`,
+        );
+      } else {
+        const expText = new Date(result.grantedExpiresAtMs).toLocaleString(isEn ? "en-US" : "vi-VN", {
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        notify(
+          "success",
+          isEn
+            ? `Redeemed successfully! Added ${durationLabel} of Premium (valid until ${expText}).`
+            : `Nhận thưởng thành công! Đã cộng thêm ${durationLabel} Premium (hiệu lực đến ${expText}).`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
+        notify("error", err.message);
+      } else {
+        const codeMsg = err instanceof Error ? err.message : "";
+        switch (codeMsg) {
+          case "CODE_NOT_FOUND":
+            notify("error", isEn ? "Redeem code not found." : "Mã code không tồn tại.");
+            break;
+          case "CODE_INACTIVE":
+            notify("error", isEn ? "This redeem code is currently paused." : "Mã code này đang tạm ngưng hoạt động.");
+            break;
+          case "CODE_EXPIRED":
+            notify("error", isEn ? "This redeem code has expired." : "Mã code này đã hết hạn sử dụng.");
+            break;
+          case "ALREADY_REDEEMED":
+            notify("error", isEn ? "You have already redeemed this code." : "Bạn đã nhập mã code này rồi và không thể nhập lại.");
+            break;
+          case "CODE_FULL":
+            notify("error", isEn ? "This redeem code has reached its slot limit." : "Mã code này đã hết slot.");
+            break;
+          case "ALREADY_UNLIMITED":
+            notify("error", isEn ? "Your account already has unlimited Premium." : "Tài khoản của bạn đã có Premium không giới hạn.");
+            break;
+          case "USER_SUSPENDED":
+            notify("error", isEn ? "Suspended accounts cannot redeem codes." : "Tài khoản đang bị tạm khóa nên không thể nhập mã.");
+            break;
+          case "USER_MISSING":
+            notify("error", isEn ? "Account profile not found. Please sign in again." : "Không tìm thấy hồ sơ tài khoản. Vui lòng đăng nhập lại.");
+            break;
+          default:
+            notify(
+              "error",
+              isPermissionDeniedError(err)
+                ? (isEn ? "Cannot redeem this code right now. Verify your email and try again." : "Không thể nhận thưởng mã này. Hãy đảm bảo email đã xác minh, mã còn hạn và bạn chưa nhập mã này.")
+                : (isEn ? "Could not redeem this code. Please try again." : "Không thể xử lý mã code lúc này. Vui lòng thử lại."),
+            );
+        }
+      }
+    } finally {
+      setRedeemBusy(false);
+    }
+  }
+
   async function logout() { if (auth) await signOut(auth); router.replace("/login"); }
 
   const labels: Record<Section, string> = isEn ? {
-    account: "Account", appearance: "Appearance", notifications: "Notifications", privacy: "Privacy & security", experience: "Experience", support: "Help & about",
+    account: "Account", appearance: "Appearance", notifications: "Notifications", privacy: "Privacy & security", experience: "Experience", redeem: "Redeem code", support: "Help & about",
   } : {
-    account: "Tài khoản", appearance: "Giao diện", notifications: "Thông báo", privacy: "Quyền riêng tư & bảo mật", experience: "Trải nghiệm", support: "Hỗ trợ & thông tin",
+    account: "Tài khoản", appearance: "Giao diện", notifications: "Thông báo", privacy: "Quyền riêng tư & bảo mật", experience: "Trải nghiệm", redeem: "Redeem code", support: "Hỗ trợ & thông tin",
   };
   const descriptions: Record<Section, string> = isEn ? {
-    account: "Manage your identity and sign-in methods.", appearance: "Personalize how STP looks.", notifications: "Choose which in-app activities should notify you.", privacy: "Control who can see your profile and protect your account.", experience: "Adjust reading comfort and motion preferences.", support: "Policies, help and project information.",
+    account: "Manage your identity and sign-in methods.", appearance: "Personalize how STP looks.", notifications: "Choose which in-app activities should notify you.", privacy: "Control who can see your profile and protect your account.", experience: "Adjust reading comfort and motion preferences.", redeem: "Enter a redeem code to unlock a Premium reward.", support: "Policies, help and project information.",
   } : {
-    account: "Quản lý thông tin tài khoản và phương thức đăng nhập.", appearance: "Cá nhân hóa giao diện STP.", notifications: "Chọn các hoạt động trong ứng dụng bạn muốn nhận thông báo.", privacy: "Kiểm soát ai có thể xem hồ sơ và bảo vệ tài khoản.", experience: "Điều chỉnh khả năng đọc và hiệu ứng chuyển động.", support: "Chính sách, trợ giúp và thông tin dự án.",
+    account: "Quản lý thông tin tài khoản và phương thức đăng nhập.", appearance: "Cá nhân hóa giao diện STP.", notifications: "Chọn các hoạt động trong ứng dụng bạn muốn nhận thông báo.", privacy: "Kiểm soát ai có thể xem hồ sơ và bảo vệ tài khoản.", experience: "Điều chỉnh khả năng đọc và hiệu ứng chuyển động.", redeem: "Nhập mã code để nhận thưởng nâng cấp Premium.", support: "Chính sách, trợ giúp và thông tin dự án.",
   };
 
   return <>
@@ -422,6 +598,68 @@ export default function SettingsPage() {
           <SettingRow icon={<Zap size={18}/>} title={isEn ? "Reduce motion" : "Giảm hiệu ứng chuyển động"} description={isEn ? "Limit page and component animations." : "Hạn chế hoạt ảnh chuyển trang và hiệu ứng thành phần."} control={<Toggle label={isEn ? "Reduce motion" : "Giảm hiệu ứng chuyển động"} checked={preferences.reducedMotion} onChange={value => void togglePref("reducedMotion", value)}/>}/>
           <SettingRow icon={<SlidersHorizontal size={18}/>} title={isEn ? "Compact layout" : "Chế độ hiển thị gọn"} description={isEn ? "Use tighter spacing for content lists." : "Thu gọn khoảng cách để xem được nhiều nội dung hơn."} control={<Toggle label={isEn ? "Compact layout" : "Chế độ hiển thị gọn"} checked={preferences.compactMode} onChange={value => void togglePref("compactMode", value)}/>}/>
           <div className="settings-subsection"><h3><BookOpen size={17} aria-hidden="true"/>{isEn ? "Text size" : "Cỡ chữ"}</h3><div className="settings-choice-grid">{([{value:"small",label:isEn?"Small":"Nhỏ"},{value:"normal",label:isEn?"Default":"Mặc định"},{value:"large",label:isEn?"Large":"Lớn"}] as const).map(choice => <button key={choice.value} aria-pressed={preferences.fontScale === choice.value} className={`settings-choice ${preferences.fontScale === choice.value ? "selected" : ""}`} type="button" onClick={() => void updatePreferences({fontScale:choice.value}).then(() => notify("success", isEn ? "Text size saved." : "Đã lưu cỡ chữ.")).catch(() => notify("error", isEn ? "Could not save text size." : "Không thể lưu cỡ chữ."))}>{choice.label}{preferences.fontScale === choice.value && <Check size={15} aria-hidden="true"/>}</button>)}</div></div>
+        </div>}
+
+        {section === "redeem" && <div className="settings-group-stack">
+          <div className="redeem-status-card">
+            <div className="redeem-status-copy">
+              <span>{isEn ? "Current plan" : "Gói hiện tại"}</span>
+              <strong>
+                {userRank === "premium" ? (
+                  <>
+                    <Crown size={17} aria-hidden="true" />
+                    {isEn ? "STP Premium" : "STP Premium"}
+                  </>
+                ) : (isEn ? "Free" : "Miễn phí (Free)")}
+              </strong>
+              <span>
+                {userRank === "premium"
+                  ? (premiumExpiresAtMs === null
+                    ? (isEn ? "Unlimited duration" : "Hiệu lực: không giới hạn")
+                    : `${isEn ? "Expires:" : "Hết hạn lúc:"} ${new Date(premiumExpiresAtMs).toLocaleString(isEn ? "en-US" : "vi-VN", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}`)
+                  : (isEn ? "Enter a valid code below to receive Premium." : "Nhập mã code hợp lệ bên dưới để nhận nâng cấp Premium.")}
+              </span>
+            </div>
+            <span className={`badge ${userRank === "premium" ? "tool-premium-badge" : ""}`}>
+              {userRank === "premium" ? "Premium" : "Free"}
+            </span>
+          </div>
+
+          <form className="settings-subsection" onSubmit={(event) => void handleRedeemCode(event)}>
+            <h3><Ticket size={17} aria-hidden="true"/>{isEn ? "Enter redeem code" : "Nhập mã Redeem code"}</h3>
+            <p>
+              {isEn
+                ? "Each member can redeem a given code once while it is active, unexpired, and still has slots available. Active timed Premium stacks automatically."
+                : "Mỗi tài khoản chỉ được nhập 1 lần cho mỗi mã code khi mã còn hạn và còn slot. Nếu bạn đang có Premium có thời hạn, thời gian thưởng sẽ được cộng dồn tự động."}
+            </p>
+            <div className="redeem-form-row">
+              <input
+                id="settings-redeem-input"
+                type="text"
+                maxLength={REDEEM_CODE_MAX_LENGTH}
+                value={redeemInput}
+                disabled={redeemBusy || !user}
+                onChange={(event) => setRedeemInput(event.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, REDEEM_CODE_MAX_LENGTH))}
+                placeholder={isEn ? "Enter code (e.g. STP2026)" : "Nhập mã code (vd: STP2026)"}
+                aria-label="Redeem code"
+                autoComplete="off"
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={redeemBusy || !user || redeemInput.trim().length === 0}
+              >
+                <Ticket size={15} aria-hidden="true" />
+                {redeemBusy ? (isEn ? "Redeeming..." : "Đang kiểm tra...") : (isEn ? "Redeem" : "Nhận thưởng")}
+              </button>
+            </div>
+          </form>
         </div>}
 
         {section === "support" && <div className="settings-group-stack">

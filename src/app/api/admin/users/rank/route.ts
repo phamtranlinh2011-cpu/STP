@@ -96,6 +96,7 @@ export async function POST(request: Request) {
 
       transaction.update(userRef, {
         rank: nextRank,
+        premiumExpiresAt: FieldValue.delete(),
         updatedAt: now,
       });
       if (publicRef && publicSnap?.exists && publicSnap.get("uid") === targetUid) {
