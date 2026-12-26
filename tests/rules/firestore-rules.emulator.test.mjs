@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 
 const requireTools = createRequire(path.join(process.env.STP_RULES_TEST_TOOLS_DIR || process.cwd(), "package.json"));
 const { initializeTestEnvironment, assertSucceeds, assertFails } = requireTools("@firebase/rules-unit-testing");
-const { doc, getDoc, setDoc, serverTimestamp, writeBatch } = await import("firebase/firestore");
+const { doc, getDoc, setDoc, updateDoc, serverTimestamp, writeBatch } = await import("firebase/firestore");
 
 let env;
 before(async () => {
@@ -48,6 +48,19 @@ test("member cannot self-assign admin privileges or write server-owned reactions
 });
 
 test("verified member can submit a valid report without changing its moderation status", async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    const adminDb = context.firestore();
+    await setDoc(doc(adminDb, "forumPosts/post-1"), {
+      title: "Published Post Title",
+      content: "Published forum post body with sufficient length.",
+      category: "Học tập",
+      authorId: "member-b",
+      authorName: "Member B",
+      status: "published",
+      reactionCount: 0,
+      createdAt: new Date(),
+    });
+  });
   const db = env.authenticatedContext("member-a", { email_verified: true }).firestore();
   await assertSucceeds(setDoc(doc(db, "reports/report-1"), { reporterId: "member-a", targetId: "post-1", targetType: "forumPost", reason: "Spam and misleading content", status: "open", createdAt: serverTimestamp() }));
   await assertFails(setDoc(doc(db, "reports/report-2"), { reporterId: "member-a", targetId: "post-1", targetType: "forumPost", reason: "Spam and misleading content", status: "resolved", createdAt: serverTimestamp() }));
@@ -224,15 +237,11 @@ test("only super admins can grant student_verified; members cannot self-grant st
     email: "deffqsqw@gmail.com",
     email_verified: true,
   }).firestore();
-  await assertSucceeds(setDoc(doc(superDb, "privateUsers/member-a"), {
-    email: "member-a@gmail.com",
-    studentId: "52200001",
+  await assertSucceeds(updateDoc(doc(superDb, "privateUsers/member-a"), {
     verificationStatus: "student_verified",
-    termsVersion: "2026-12-08",
-    termsAcceptedAt: new Date(),
     studentVerifiedAt: serverTimestamp(),
     studentVerifiedBy: "bootstrapped-super",
-  }, { merge: true }));
+  }));
 });
 
 test("clientUsernameClaims and clientStudentIdClaims deny all client reads and writes", async () => {

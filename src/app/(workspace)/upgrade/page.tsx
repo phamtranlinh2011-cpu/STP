@@ -2,7 +2,8 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import QRCode from "qrcode";
 import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import {
   BadgeCheck,
@@ -10,7 +11,9 @@ import {
   Check,
   Clipboard,
   Crown,
+  Download,
   LockOpen,
+  Maximize2,
   Sparkles,
   UserCheck,
   Wrench,
@@ -26,6 +29,11 @@ import {
   BOOKMARK_LIMITS,
   PREMIUM_MONTHLY_PRICE_VND,
 } from "@/lib/firebase/onboarding-helpers.mjs";
+import {
+  STP_MOMO_VIETQR_CONFIG,
+  buildDynamicVietQrPayload,
+  sanitizeVietQrNote,
+} from "@/lib/vietqr.mjs";
 
 type UpgradeRequestDoc = {
   uid: string;
@@ -49,9 +57,22 @@ export default function UpgradePage() {
   const transferNote = customTransferNote ?? defaultTransferNote;
   const setTransferNote = setCustomTransferNote;
   const [submitting, setSubmitting] = useState(false);
-  const [copyDone, setCopyDone] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<"account" | "amount" | "note" | null>(null);
+  const [qrZoomOpen, setQrZoomOpen] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+  const [downloadingQr, setDownloadingQr] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [modalError, setModalError] = useState("");
+
+  const vietQrPayload = useMemo(
+    () =>
+      buildDynamicVietQrPayload({
+        amountVnd: PREMIUM_MONTHLY_PRICE_VND,
+        note: transferNote,
+      }),
+    [transferNote],
+  );
+  const sanitizedQrNote = useMemo(() => sanitizeVietQrNote(transferNote), [transferNote]);
 
   const loadUpgradeRequest = useCallback(async () => {
     await Promise.resolve();
@@ -90,24 +111,115 @@ export default function UpgradePage() {
 
   useEffect(() => {
     if (!modalOpen) return;
+    let active = true;
+    void QRCode.toDataURL(vietQrPayload, {
+      errorCorrectionLevel: "M",
+      margin: 2,
+      width: 512,
+      color: {
+        dark: "#000000",
+        light: "#FFFFFF",
+      },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl("");
+      });
+    return () => { active = false; };
+  }, [modalOpen, vietQrPayload]);
+
+  useEffect(() => {
+    if (!modalOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) {
+      if (event.key !== "Escape") return;
+      if (qrZoomOpen) {
+        setQrZoomOpen(false);
+        return;
+      }
+      if (!submitting) {
         setModalError("");
         setModalOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modalOpen, submitting]);
+  }, [modalOpen, qrZoomOpen, submitting]);
 
-  async function copyTransferNote() {
+  async function copyField(key: "account" | "amount" | "note", value: string) {
     setModalError("");
     try {
-      await navigator.clipboard.writeText(transferNote);
-      setCopyDone(true);
-      window.setTimeout(() => setCopyDone(false), 1800);
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((current) => (current === key ? null : current));
+      }, 1800);
     } catch {
-      setModalError(isEn ? "Could not copy transfer note." : "Không thể sao chép nội dung chuyển khoản.");
+      setModalError(isEn ? "Could not copy to clipboard." : "Không thể sao chép nội dung.");
+    }
+  }
+
+  async function downloadQrImage() {
+    setModalError("");
+    setDownloadingQr(true);
+    try {
+      const highResQr = await QRCode.toDataURL(vietQrPayload, {
+        errorCorrectionLevel: "M",
+        margin: 2,
+        width: 540,
+        color: {
+          dark: "#000000",
+          light: "#FFFFFF",
+        },
+      });
+      const qrImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new window.Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("QR image load failed"));
+        img.src = highResQr;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 760;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas unavailable");
+
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = "#0F172A";
+      ctx.textAlign = "center";
+      ctx.font = "700 22px system-ui, -apple-system, sans-serif";
+      ctx.fillText("STP PREMIUM · VIETQR NAPAS 247", 320, 48);
+
+      ctx.drawImage(qrImg, 50, 72, 540, 540);
+
+      ctx.fillStyle = "#0F172A";
+      ctx.font = "800 24px system-ui, -apple-system, sans-serif";
+      ctx.fillText(`${STP_MOMO_VIETQR_CONFIG.accountName} · 15.000 đ`, 320, 650);
+
+      ctx.fillStyle = "#334155";
+      ctx.font = "600 18px system-ui, -apple-system, sans-serif";
+      ctx.fillText(`TK: ${STP_MOMO_VIETQR_CONFIG.accountNumber}`, 320, 684);
+
+      if (sanitizedQrNote) {
+        ctx.fillStyle = "#1E3A8A";
+        ctx.font = "700 18px system-ui, -apple-system, sans-serif";
+        ctx.fillText(`ND: ${sanitizedQrNote}`, 320, 718);
+      }
+
+      const blobUrl = canvas.toDataURL("image/png");
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = `stp-premium-qr-${memberId || "pay"}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch {
+      setModalError(isEn ? "Could not download QR image." : "Không thể tải ảnh QR xuống thiết bị.");
+    } finally {
+      setDownloadingQr(false);
     }
   }
 
@@ -468,16 +580,77 @@ export default function UpgradePage() {
 
             <form className="forum-composer-form" onSubmit={(e) => void submitUpgradeRequest(e)}>
               <div className="upgrade-qr-box">
-                <Image
-                  src="/assets/aistudio/715adf73ccde4c8015cf_9b0531ed.jpg"
-                  alt="MoMo VietQR STP Premium"
-                  width={260}
-                  height={278}
-                  style={{ width: 220, height: "auto", borderRadius: 12, display: "block", margin: "0 auto" }}
-                />
+                <div className="upgrade-qr-frame">
+                  <Image
+                    src={qrDataUrl || "/assets/aistudio/715adf73ccde4c8015cf_9b0531ed.jpg"}
+                    alt="VietQR STP Premium 15.000đ"
+                    width={260}
+                    height={260}
+                    unoptimized
+                    className="upgrade-qr-img"
+                  />
+                </div>
                 <div className="upgrade-qr-meta">
-                  <span className="badge badge-blue">MoMo · VietQR · Napas 247</span>
-                  <strong>LY HOANG GIA BAO · 15.000 đ</strong>
+                  <span className="badge badge-blue">VietQR động · MoMo · Napas 247</span>
+                  <strong>{STP_MOMO_VIETQR_CONFIG.accountName} · 15.000 đ</strong>
+                  <span className="muted">
+                    {isEn
+                      ? "Auto-fills 15,000 đ and your transfer note in banking/MoMo apps."
+                      : "Tự điền sẵn 15.000 đ và nội dung chuyển khoản khi quét."}
+                  </span>
+                </div>
+                <div className="upgrade-qr-actions">
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={downloadingQr}
+                    onClick={() => void downloadQrImage()}
+                  >
+                    <Download size={14} aria-hidden="true" />
+                    {downloadingQr
+                      ? (isEn ? "Preparing..." : "Đang tạo ảnh...")
+                      : (isEn ? "Download QR" : "Tải ảnh QR")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => setQrZoomOpen(true)}
+                  >
+                    <Maximize2 size={14} aria-hidden="true" />
+                    {isEn ? "Enlarge QR" : "Phóng to QR"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="upgrade-copy-list">
+                <div className="upgrade-copy-row">
+                  <div className="upgrade-copy-row-text">
+                    <span>{isEn ? "Recipient account (MoMo VietQR)" : "Tài khoản nhận (MoMo VietQR)"}</span>
+                    <strong>{STP_MOMO_VIETQR_CONFIG.accountNumber}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => void copyField("account", STP_MOMO_VIETQR_CONFIG.accountNumber)}
+                  >
+                    {copiedKey === "account" ? <Check size={14} aria-hidden="true" /> : <Clipboard size={14} aria-hidden="true" />}
+                    {copiedKey === "account" ? (isEn ? "Copied" : "Đã chép") : (isEn ? "Copy" : "Chép")}
+                  </button>
+                </div>
+
+                <div className="upgrade-copy-row">
+                  <div className="upgrade-copy-row-text">
+                    <span>{isEn ? "Amount" : "Số tiền"}</span>
+                    <strong>15.000 đ</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => void copyField("amount", String(PREMIUM_MONTHLY_PRICE_VND))}
+                  >
+                    {copiedKey === "amount" ? <Check size={14} aria-hidden="true" /> : <Clipboard size={14} aria-hidden="true" />}
+                    {copiedKey === "amount" ? (isEn ? "Copied" : "Đã chép") : (isEn ? "Copy" : "Chép")}
+                  </button>
                 </div>
               </div>
 
@@ -496,10 +669,10 @@ export default function UpgradePage() {
                   <button
                     type="button"
                     className="btn btn-outline"
-                    onClick={() => void copyTransferNote()}
+                    onClick={() => void copyField("note", transferNote)}
                   >
-                    <Clipboard size={14} aria-hidden="true" />
-                    {copyDone ? (isEn ? "Copied" : "Đã chép") : (isEn ? "Copy" : "Chép")}
+                    {copiedKey === "note" ? <Check size={14} aria-hidden="true" /> : <Clipboard size={14} aria-hidden="true" />}
+                    {copiedKey === "note" ? (isEn ? "Copied" : "Đã chép") : (isEn ? "Copy" : "Chép")}
                   </button>
                 </div>
               </div>
@@ -524,6 +697,51 @@ export default function UpgradePage() {
               </div>
             </form>
           </section>
+        </div>
+      )}
+
+      {modalOpen && qrZoomOpen && (
+        <div
+          className="upgrade-qr-zoom-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={isEn ? "Enlarged VietQR code" : "Mã VietQR phóng to"}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setQrZoomOpen(false);
+          }}
+        >
+          <div className="upgrade-qr-zoom-card">
+            <div className="upgrade-qr-zoom-head">
+              <div>
+                <strong>{STP_MOMO_VIETQR_CONFIG.accountName} · 15.000 đ</strong>
+                <span>{STP_MOMO_VIETQR_CONFIG.accountNumber} · MoMo VietQR</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                aria-label={isEn ? "Close enlarged QR" : "Đóng phóng to QR"}
+                onClick={() => setQrZoomOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <Image
+              src={qrDataUrl || "/assets/aistudio/715adf73ccde4c8015cf_9b0531ed.jpg"}
+              alt="VietQR STP Premium phóng to"
+              width={340}
+              height={340}
+              unoptimized
+              className="upgrade-qr-zoom-img"
+            />
+            {sanitizedQrNote && (
+              <p className="upgrade-qr-zoom-note">
+                {isEn ? "Note:" : "Nội dung:"} {sanitizedQrNote}
+              </p>
+            )}
+            <p className="upgrade-qr-zoom-hint">
+              {isEn ? "Raise screen brightness if your camera scans slowly." : "Tăng nhẹ độ sáng màn hình nếu camera quét chậm."}
+            </p>
+          </div>
         </div>
       )}
     </>

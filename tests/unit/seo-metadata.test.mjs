@@ -6,6 +6,7 @@ import {
   SEO_DESCRIPTION,
   SEO_KEYWORDS,
   SEO_TITLE,
+  buildPageMetadata,
   buildStructuredData,
   resolveSiteUrl,
 } from "../../src/lib/seo-metadata.mjs";
@@ -38,3 +39,29 @@ test("buildStructuredData returns WebSite, WebApplication, and Organization grap
   const types = graph.map((node) => node["@type"]);
   assert.deepEqual(types, ["WebSite", "WebApplication", "Organization"]);
 });
+
+test("buildPageMetadata sets per-route canonical, OpenGraph URL, and optional noIndex", () => {
+  const publicMeta = buildPageMetadata({
+    title: "Điểm rèn luyện (DRL)",
+    description: "Theo dõi và tự tính điểm rèn luyện TDTU theo 6 hạng mục.",
+    path: "/drl",
+  });
+  assert.equal(publicMeta.title, "Điểm rèn luyện (DRL)");
+  assert.equal(publicMeta.alternates.canonical, "/drl");
+  assert.equal(publicMeta.openGraph.url, "/drl");
+  assert.equal(publicMeta.openGraph.title, "Điểm rèn luyện (DRL) | STP — Share Training Points");
+  assert.equal(publicMeta.robots, undefined);
+
+  const privateMeta = buildPageMetadata({
+    title: "Quản trị hệ thống",
+    description: "Nội bộ STP.",
+    noIndex: true,
+  });
+  assert.equal(privateMeta.alternates, undefined);
+  assert.deepEqual(privateMeta.robots, {
+    index: false,
+    follow: false,
+    googleBot: { index: false, follow: false },
+  });
+});
+

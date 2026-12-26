@@ -48,3 +48,35 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+  rules:
+    name: Firestore & Storage Rules Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21 (for Firebase Emulators)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Firebase rules test tools
+        run: npm install --no-save --no-audit --no-fund --legacy-peer-deps @firebase/rules-unit-testing firebase-tools
+
+      - name: Run Firestore & Storage Rules tests
+        run: npx firebase emulators:exec --only firestore,storage --project demo-stp "npm run test:rules"
+

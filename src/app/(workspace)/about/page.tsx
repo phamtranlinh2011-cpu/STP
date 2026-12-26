@@ -17,7 +17,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Server,
   ShieldCheck,
   Target,
   UserRound,
@@ -39,8 +38,6 @@ import {
   type DonationLedgerItem,
 } from "@/lib/donate/client";
 import {
-  DEFAULT_DONATE_PURPOSE_EN,
-  DEFAULT_DONATE_PURPOSE_VI,
   DONATION_LEDGER_RETENTION_DAYS,
   formatMonthLabel,
   formatVnd,
@@ -161,16 +158,11 @@ export default function AboutPage() {
     [ledger, currentLedgerPage],
   );
 
-  const displayedPurpose =
-    isEn && summary.purpose === DEFAULT_DONATE_PURPOSE_VI
-      ? DEFAULT_DONATE_PURPOSE_EN
-      : summary.purpose;
-
   return (
     <>
       <PageHeading
         eyebrow="ABOUT STP"
-        title="Share Training Points"
+        title="Share Training Points TDTU"
         description={
           isEn
             ? "An independent student community to learn, share moderated resources, track DRL progress, and maintain transparent operations."
@@ -202,8 +194,8 @@ export default function AboutPage() {
                   <strong>{isEn ? "Project founder" : "Người tạo ra dự án"}</strong>
                   <p>
                     {isEn
-                      ? "Lý Hoàng Gia Bảo — student founder and developer of the STP platform."
-                      : "Lý Hoàng Gia Bảo — Sinh viên sáng lập và phát triển nền tảng STP."}
+                      ? "Lý Hoàng Gia Bảo — IT student. Founder and developer of the STP platform."
+                      : "Lý Hoàng Gia Bảo — Sinh viên CNTT. Nhà sáng lập và phát triển nền tảng STP."}
                   </p>
                 </div>
               </div>
@@ -406,18 +398,6 @@ export default function AboutPage() {
           />
         ) : (
           <div className="grid" style={{ gap: 18 }}>
-            <div className="donate-purpose-box">
-              <div className="list-icon"><Server size={18} /></div>
-              <div className="list-main">
-                <strong>
-                  {isEn
-                    ? "Purpose of donations"
-                    : "Mục đích sử dụng tiền đóng góp"}
-                </strong>
-                <p>{displayedPurpose}</p>
-              </div>
-            </div>
-
             <div className="donate-monthly-panel">
               <div className="donate-monthly-head">
                 <div>

@@ -16,20 +16,20 @@ STP is an independent student-community web application built with Next.js 16, R
 2. Configure the Firebase Web App values in `NEXT_PUBLIC_FIREBASE_*`.
 3. Put the Firebase Admin service account JSON on one line in `FIREBASE_SERVICE_ACCOUNT_JSON`.
 4. Set a stable random `IDENTIFIER_HASH_SECRET` of at least 32 characters.
-5. Set `GEMINI_API_KEY` and `GEMINI_MODEL` in the server environment to enable the server-side AI assistant. Keep the key server-only; never use a `NEXT_PUBLIC_` prefix. Check Google model lifecycle before pinning a model ID.
+5. Set `GROQ_API_KEY` (and optional `GROQ_MODEL`) in the server environment—or configure the key via `/admin/monitoring`—to enable the server-side AI assistant. Keep the key server-only; never use a `NEXT_PUBLIC_` prefix.
 
 ```bash
 bun install --frozen-lockfile
 bun run dev
 ```
 
-Open http://localhost:3000. npm can also be used, but generate and commit a `package-lock.json` from a stable development environment before using npm as the primary package manager.
+Open http://localhost:3000. `bun.lock` is present and synced with `package.json`; GitHub Actions CI uses Node.js 22 with `npm install --no-audit --no-fund` because no `package-lock.json` is committed.
 
 ## Implemented areas
 
 - Home, DRL, Forum, News, Opportunities, Tools, Materials, Community Ranking, Profile, Settings, Notifications, Saved Items and Admin pages.
 - Server-side Firebase registration with unique Gmail/username/student-ID claims, email verification and per-IP registration throttling.
-- Authenticated AI chat with active-member verification, a limit of 3 messages per user per Vietnam-local day and a 750-word message limit.
+- Authenticated AI chat with active-member verification, a Free-tier limit of 2 messages per user per Vietnam-local day (unlimited for Premium) and a 750-word message limit.
 - Forum posts, comments, likes, owner edit/delete and member reports.
 - Global search over up to 40 recent published records in each supported content collection.
 - Saved content, member follows and a transparent contribution ranking.
@@ -51,7 +51,7 @@ firebase deploy --only firestore,storage
 
 4. Add the Vercel production domain to Firebase Authentication's authorized domains.
 5. Add the required environment variables to Vercel and deploy.
-6. GitHub Actions runs Bun install, TypeScript typecheck, ESLint and Next.js build on pushes and pull requests to `main`.
+6. GitHub Actions runs Node.js 22 (`npm install --no-audit --no-fund`), TypeScript typecheck, ESLint (including Firestore rules), source audit, unit tests, production build, and Firestore/Storage Rules emulator tests (`npm run test:rules` with Java 21) on pushes and pull requests to `main`.
 
 ## First Super Admin
 
@@ -87,6 +87,6 @@ Backups may contain private student records. Store them encrypted and outside so
 - Monitoring currently provides process health/configuration and collection counts, not full APM, tracing or external uptime monitoring.
 - Storage Rules cannot currently enforce Firestore account suspension against every already-issued Storage token. Revoke sessions and review Storage access when suspending a user.
 - Student identity cannot be proven by format/duplicate checks alone; real verification requires an approved university source or manual review.
-- Firebase Emulator integration tests and production verification must be run with real project credentials before public launch.
+- Firestore/Storage Rules emulator tests run in GitHub Actions CI (`test:rules`); production verification must still be run with real project credentials before public launch.
 
 See `README-VI.md`, `docs/SECURITY.md`, `docs/DRL-INTEGRATION.md` and `docs/DEPLOYMENT-CHECKLIST.md` for detailed instructions.

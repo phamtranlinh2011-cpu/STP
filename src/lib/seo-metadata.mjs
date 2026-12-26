@@ -441,3 +441,60 @@ export function buildStructuredData(siteUrl = DEFAULT_SITE_URL) {
     ],
   };
 }
+
+export function buildPageMetadata({ title, description, path, noIndex = false }) {
+  const fullTitle = title ? `${title} | STP — Share Training Points` : SEO_TITLE;
+  const pageDescription = description || SEO_DESCRIPTION;
+  const canonicalPath = typeof path === "string" && path.startsWith("/") ? path : undefined;
+
+  return {
+    ...(title ? { title } : {}),
+    description: pageDescription,
+    ...(canonicalPath
+      ? {
+          alternates: {
+            canonical: canonicalPath,
+            ...(canonicalPath === "/"
+              ? { languages: { "vi-VN": "/", "en-US": "/" } }
+              : {}),
+          },
+        }
+      : {}),
+    ...(noIndex
+      ? {
+          robots: {
+            index: false,
+            follow: false,
+            googleBot: {
+              index: false,
+              follow: false,
+            },
+          },
+        }
+      : {}),
+    openGraph: {
+      type: "website",
+      siteName: "STP — Share Training Points",
+      locale: "vi_VN",
+      alternateLocale: ["en_US"],
+      title: fullTitle,
+      description: pageDescription,
+      ...(canonicalPath ? { url: canonicalPath } : {}),
+      images: [
+        {
+          url: "/stp-logo.png",
+          width: 1040,
+          height: 264,
+          alt: fullTitle,
+        },
+      ],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: fullTitle,
+      description: pageDescription,
+      images: ["/stp-logo.png"],
+    },
+  };
+}
+

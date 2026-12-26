@@ -14,7 +14,7 @@ Website cộng đồng sinh viên xây dựng bằng Next.js 16, React, TypeScri
 2. Điền Firebase Web App config vào các biến `NEXT_PUBLIC_FIREBASE_*`.
 3. Điền Firebase Admin service account JSON một dòng vào `FIREBASE_SERVICE_ACCOUNT_JSON`.
 4. Tạo `IDENTIFIER_HASH_SECRET` ngẫu nhiên tối thiểu 32 ký tự; giữ nguyên giá trị này lâu dài.
-5. Cấu hình `GEMINI_API_KEY` và `GEMINI_MODEL` trong môi trường máy chủ để bật Trợ lý AI. Không dùng tiền tố `NEXT_PUBLIC_` cho khóa bí mật; kiểm tra vòng đời model của Google trước khi cố định mã model.
+5. Cấu hình `GROQ_API_KEY` (và tùy chọn `GROQ_MODEL`) trong môi trường máy chủ — hoặc gán khóa qua trang `/admin/monitoring` — để bật Trợ lý AI. Không dùng tiền tố `NEXT_PUBLIC_` cho khóa bí mật.
 6. Cài và chạy:
 
 ```bash
@@ -22,7 +22,7 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-Nếu dùng npm, có thể chạy `npm install` và `npm run dev`; tuy nhiên hãy tạo và commit `package-lock.json` từ môi trường phát triển ổn định trước khi dùng npm làm trình quản lý package chính.
+Repository có sẵn `bun.lock` đồng bộ với `package.json`; còn GitHub Actions CI dùng Node.js 22 với `npm install --no-audit --no-fund` (chưa có `package-lock.json`).
 
 Mở `http://localhost:3000`.
 
@@ -30,7 +30,7 @@ Mở `http://localhost:3000`.
 
 - Trang chủ, DRL, Forum, Tin tức, Cơ hội, Công cụ, Tài liệu, Xếp hạng đóng góp, Hồ sơ, Cài đặt, Thông báo, Mục đã lưu và các trang quản trị.
 - Đăng ký qua backend Firebase Admin, giữ claim duy nhất cho Gmail/username/mã sinh viên; có giới hạn đăng ký theo IP và yêu cầu xác minh email.
-- AI chat xác thực Firebase ID token, kiểm tra trạng thái thành viên, tối đa 3 lượt/ngày/tài khoản và 750 từ/lượt.
+- AI chat xác thực Firebase ID token, kiểm tra trạng thái thành viên, tối đa 2 lượt/ngày/tài khoản với gói Free (không giới hạn với Premium) và 750 từ/lượt.
 - Forum hỗ trợ đăng bài, bình luận, reaction, sửa/xóa bài của chính mình và báo cáo nội dung.
 - Lưu nội dung Tin tức, Cơ hội, Công cụ, Tài liệu và bài Forum; tìm kiếm toàn trang trên các bản ghi đã xuất bản gần đây.
 - Theo dõi hồ sơ thành viên; xếp hạng đóng góp cộng đồng dựa trên bài Forum và tài liệu được duyệt.
@@ -52,7 +52,7 @@ firebase deploy --only firestore,storage
 
 4. Thêm domain Vercel vào Firebase Authentication → Authorized domains.
 5. Đặt các biến môi trường tương ứng trong Vercel Project Settings → Environment Variables rồi deploy lại.
-6. GitHub Actions chạy `bun install --frozen-lockfile`, typecheck, lint và build trên push/PR vào `main`.
+6. GitHub Actions chạy trên Node.js 22 (`npm install --no-audit --no-fund`): typecheck, lint (gồm Firestore rules), source audit, unit tests, production build và job kiểm thử Firestore/Storage Rules bằng emulator (`npm run test:rules` với Java 21) trên push/PR vào `main`.
 
 ## 5. Tạo Super Admin đầu tiên
 
@@ -104,6 +104,6 @@ Trước khi restore production, hãy sao lưu thêm một bản hiện trạng 
 - Monitoring là health/configuration và số lượng collection; chưa phải APM, distributed tracing hay hệ thống theo dõi uptime bên ngoài.
 - Rules Storage chưa thể kiểm tra trạng thái Firestore `suspended` đối với mọi token Storage đã phát hành. Khi khóa tài khoản, cần thu hồi phiên và rà soát quyền truy cập Storage.
 - Việc nhập mã sinh viên chỉ kiểm tra định dạng/trùng lặp; xác minh danh tính thật cần nguồn được TDTU cho phép hoặc quy trình duyệt thủ công.
-- Chưa có kiểm thử tích hợp Firebase Emulator chạy trong môi trường đóng gói này. Phải chạy typecheck/lint/build và Rules tests trên môi trường có đủ dependencies trước khi đưa production.
+- Kiểm thử Firestore/Storage Rules trên Firebase Emulator đã được cấu hình trong GitHub Actions CI (`test:rules`). Trước khi đưa production vẫn cần chạy kiểm tra với cấu hình dự án thật.
 
 Đọc thêm `docs/SECURITY.md`, `docs/DRL-INTEGRATION.md` và `docs/DEPLOYMENT-CHECKLIST.md`.

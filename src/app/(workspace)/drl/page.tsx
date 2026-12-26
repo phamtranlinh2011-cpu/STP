@@ -120,7 +120,8 @@ function classifyScore(score: number, isEn = false): string {
   if (score >= 80) return isEn ? "Good" : "Tốt";
   if (score >= 65) return isEn ? "Fairly good" : "Khá";
   if (score >= 50) return isEn ? "Average" : "Trung bình";
-  return isEn ? "Poor" : "Yếu";
+  if (score >= 35) return isEn ? "Weak" : "Yếu";
+  return isEn ? "Poor" : "Kém";
 }
 
 function clampNumber(raw: string, max: number): number {

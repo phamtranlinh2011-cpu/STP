@@ -44,13 +44,6 @@ export const metadata: Metadata = {
     address: false,
     telephone: false,
   },
-  alternates: {
-    canonical: "/",
-    languages: {
-      "vi-VN": "/",
-      "en-US": "/",
-    },
-  },
   robots: {
     index: true,
     follow: true,
