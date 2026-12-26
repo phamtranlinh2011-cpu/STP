@@ -597,14 +597,15 @@ html[data-theme="dark"] .upgrade-feature-icon.is-premium{background:rgba(59,130,
 .upgrade-copy-row-text{display:grid;gap:2px;min-width:0;text-align:left}
 .upgrade-copy-row-text span{font-size:11px;font-weight:700;color:var(--muted)}
 .upgrade-copy-row-text strong{font-size:13px;font-weight:800;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.upgrade-qr-zoom-backdrop{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(15,23,42,.82)}
-.upgrade-qr-zoom-card{width:min(100%,420px);background:#fff;color:#0f172a;border-radius:20px;padding:20px;text-align:center;box-shadow:0 24px 64px rgba(0,0,0,.4)}
+.upgrade-qr-zoom-backdrop{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(15,23,42,.78);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);will-change:opacity}
+.upgrade-qr-zoom-card{width:min(100%,560px);max-height:calc(100vh - 32px);overflow:auto;background:#fff;color:#0f172a;border-radius:24px;padding:22px;text-align:center;box-shadow:0 32px 80px rgba(0,0,0,.44);transform-origin:center center;will-change:transform,opacity}
 .upgrade-qr-zoom-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;text-align:left}
-.upgrade-qr-zoom-head strong{display:block;font-size:15px;color:#0f172a}
+.upgrade-qr-zoom-head strong{display:block;font-size:16px;color:#0f172a}
 .upgrade-qr-zoom-head span{display:block;font-size:12px;color:#475569}
-.upgrade-qr-zoom-img{width:min(78vw,340px);height:auto;display:block;margin:0 auto;border:1px solid rgba(15,23,42,.1);border-radius:10px;image-rendering:pixelated}
-.upgrade-qr-zoom-note{margin:12px 0 0;font-size:12px;font-weight:700;color:#0f172a;word-break:break-word}
-.upgrade-qr-zoom-hint{margin:4px 0 0;font-size:11px;color:#475569}
+.upgrade-qr-zoom-frame{display:flex;justify-content:center;will-change:transform,opacity}
+.upgrade-qr-zoom-img{width:min(86vw,66vh,480px);height:auto;aspect-ratio:1/1;display:block;margin:0 auto;border:1px solid rgba(15,23,42,.1);border-radius:14px;image-rendering:pixelated;box-shadow:0 8px 28px rgba(15,23,42,.08)}
+.upgrade-qr-zoom-note{margin:14px 0 0;font-size:13px;font-weight:700;color:#0f172a;word-break:break-word}
+.upgrade-qr-zoom-hint{margin:4px 0 0;font-size:12px;color:#475569}
 @media(max-width:860px){
   .upgrade-grid{grid-template-columns:1fr}
   .upgrade-card-subtitle{min-height:0}

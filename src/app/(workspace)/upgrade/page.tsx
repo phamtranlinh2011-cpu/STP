@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import QRCode from "qrcode";
+import { AnimatePresence, motion } from "motion/react";
 import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import {
   BadgeCheck,
@@ -46,9 +47,10 @@ type UpgradeRequestDoc = {
 };
 
 export default function UpgradePage() {
-  const { user, accountReady, userRank, memberId, locale } = useApp();
+  const { user, accountReady, userRank, memberId, locale, preferences } = useApp();
   const isEn = locale === "en";
   const isPremium = userRank === "premium";
+  const reduceMotion = preferences.reducedMotion;
 
   const defaultTransferNote = memberId ? `STP PREMIUM #${memberId}` : "STP PREMIUM";
   const [requestDoc, setRequestDoc] = useState<UpgradeRequestDoc | null>(null);
@@ -115,7 +117,7 @@ export default function UpgradePage() {
     void QRCode.toDataURL(vietQrPayload, {
       errorCorrectionLevel: "M",
       margin: 2,
-      width: 512,
+      width: 640,
       color: {
         dark: "#000000",
         light: "#FFFFFF",
@@ -700,50 +702,92 @@ export default function UpgradePage() {
         </div>
       )}
 
-      {modalOpen && qrZoomOpen && (
-        <div
-          className="upgrade-qr-zoom-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={isEn ? "Enlarged VietQR code" : "Mã VietQR phóng to"}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setQrZoomOpen(false);
-          }}
-        >
-          <div className="upgrade-qr-zoom-card">
-            <div className="upgrade-qr-zoom-head">
-              <div>
-                <strong>{STP_MOMO_VIETQR_CONFIG.accountName} · 15.000 đ</strong>
-                <span>{STP_MOMO_VIETQR_CONFIG.accountNumber} · MoMo VietQR</span>
+      <AnimatePresence>
+        {modalOpen && qrZoomOpen && (
+          <motion.div
+            key="upgrade-qr-zoom"
+            className="upgrade-qr-zoom-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={isEn ? "Enlarged VietQR code" : "Mã VietQR phóng to"}
+            initial={reduceMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0 }}
+            transition={
+              reduceMotion
+                ? { duration: 0 }
+                : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }
+            }
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setQrZoomOpen(false);
+            }}
+          >
+            <motion.div
+              className="upgrade-qr-zoom-card"
+              initial={reduceMotion ? false : { opacity: 0, scale: 0.72, y: 18 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={
+                reduceMotion
+                  ? { opacity: 0 }
+                  : {
+                      opacity: 0,
+                      scale: 0.78,
+                      y: 14,
+                      transition: { duration: 0.2, ease: [0.32, 0.72, 0, 1] },
+                    }
+              }
+              transition={
+                reduceMotion
+                  ? { duration: 0 }
+                  : { type: "spring", stiffness: 320, damping: 28, mass: 0.85 }
+              }
+            >
+              <div className="upgrade-qr-zoom-head">
+                <div>
+                  <strong>{STP_MOMO_VIETQR_CONFIG.accountName} · 15.000 đ</strong>
+                  <span>{STP_MOMO_VIETQR_CONFIG.accountNumber} · MoMo VietQR</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  aria-label={isEn ? "Close enlarged QR" : "Đóng phóng to QR"}
+                  onClick={() => setQrZoomOpen(false)}
+                >
+                  <X size={16} />
+                </button>
               </div>
-              <button
-                type="button"
-                className="btn btn-outline"
-                aria-label={isEn ? "Close enlarged QR" : "Đóng phóng to QR"}
-                onClick={() => setQrZoomOpen(false)}
+              <motion.div
+                className="upgrade-qr-zoom-frame"
+                initial={reduceMotion ? false : { opacity: 0, scale: 0.92 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
+                transition={
+                  reduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.28, delay: 0.04, ease: [0.22, 1, 0.36, 1] }
+                }
               >
-                <X size={16} />
-              </button>
-            </div>
-            <Image
-              src={qrDataUrl || "/assets/aistudio/715adf73ccde4c8015cf_9b0531ed.jpg"}
-              alt="VietQR STP Premium phóng to"
-              width={340}
-              height={340}
-              unoptimized
-              className="upgrade-qr-zoom-img"
-            />
-            {sanitizedQrNote && (
-              <p className="upgrade-qr-zoom-note">
-                {isEn ? "Note:" : "Nội dung:"} {sanitizedQrNote}
+                <Image
+                  src={qrDataUrl || "/assets/aistudio/715adf73ccde4c8015cf_9b0531ed.jpg"}
+                  alt="VietQR STP Premium phóng to"
+                  width={480}
+                  height={480}
+                  unoptimized
+                  className="upgrade-qr-zoom-img"
+                />
+              </motion.div>
+              {sanitizedQrNote && (
+                <p className="upgrade-qr-zoom-note">
+                  {isEn ? "Note:" : "Nội dung:"} {sanitizedQrNote}
+                </p>
+              )}
+              <p className="upgrade-qr-zoom-hint">
+                {isEn ? "Raise screen brightness if your camera scans slowly." : "Tăng nhẹ độ sáng màn hình nếu camera quét chậm."}
               </p>
-            )}
-            <p className="upgrade-qr-zoom-hint">
-              {isEn ? "Raise screen brightness if your camera scans slowly." : "Tăng nhẹ độ sáng màn hình nếu camera quét chậm."}
-            </p>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </>
   );
 }
