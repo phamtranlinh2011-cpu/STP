@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 type ConfirmModalProps = {
@@ -12,6 +12,8 @@ type ConfirmModalProps = {
   cancelLabel: string;
   tone?: "primary" | "danger";
   busy?: boolean;
+  confirmDisabled?: boolean;
+  children?: ReactNode;
   onConfirm: () => void | Promise<void>;
   onClose: () => void;
 };
@@ -25,6 +27,8 @@ export function ConfirmModal({
   cancelLabel,
   tone = "primary",
   busy = false,
+  confirmDisabled = false,
+  children,
   onConfirm,
   onClose,
 }: ConfirmModalProps) {
@@ -33,7 +37,9 @@ export function ConfirmModal({
 
   useEffect(() => {
     if (!open) return;
-    const frame = window.requestAnimationFrame(() => confirmBtnRef.current?.focus());
+    const frame = window.requestAnimationFrame(() => {
+      if (!children) confirmBtnRef.current?.focus();
+    });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !busy) {
         onClose();
@@ -44,7 +50,7 @@ export function ConfirmModal({
       window.cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, busy, onClose]);
+  }, [open, busy, onClose, children]);
 
   if (!open) return null;
 
@@ -82,6 +88,7 @@ export function ConfirmModal({
 
         <div className="confirm-modal-body">
           <p className="confirm-modal-desc">{description}</p>
+          {children}
           <div className="forum-composer-actions">
             <button
               type="button"
@@ -95,7 +102,7 @@ export function ConfirmModal({
               ref={confirmBtnRef}
               type="button"
               className={`btn ${tone === "danger" ? "btn-danger" : "btn-primary"}`}
-              disabled={busy}
+              disabled={busy || confirmDisabled}
               onClick={() => void onConfirm()}
             >
               {confirmLabel}

@@ -100,7 +100,7 @@ test("applyDonationAdjustment handles +, -, month rollover, and boundary checks"
   assert.equal(formatVnd(550000), "550.000 đ");
 });
 
-test("firestore.rules restricts donationTransparency & donationLedger writes to admins, enforces 65d/90d retention deletes, and faq-data has 26 questions", () => {
+test("firestore.rules restricts donationTransparency & donationLedger writes to admins, enforces 65d/90d retention deletes, and faq-data has 100 unique questions", () => {
   const rules = fs.readFileSync(path.join(process.cwd(), "firestore.rules"), "utf8");
   assert.match(rules, /match \/donationTransparency\/\{docId\}/);
   assert.match(rules, /function isValidDonationSummary\(data\)/);
@@ -119,6 +119,8 @@ test("firestore.rules restricts donationTransparency & donationLedger writes to 
   assert.equal(isOlderThanRetentionDays(now - 91 * dayMs, AUDIT_LOG_RETENTION_DAYS, now), true);
 
   const faqSource = fs.readFileSync(path.join(process.cwd(), "src/lib/about/faq-data.ts"), "utf8");
-  const questionMatches = faqSource.match(/questionVi:/g) ?? [];
-  assert.ok(questionMatches.length >= 26, `Expected at least 26 FAQs, found ${questionMatches.length}`);
+  const questionMatches = faqSource.match(/questionVi:\s*"/g) ?? [];
+  const idMatches = [...faqSource.matchAll(/^\s*id:\s*"([^"]+)",/gm)].map((match) => match[1]);
+  assert.equal(questionMatches.length, 100, `Expected exactly 100 FAQs, found ${questionMatches.length}`);
+  assert.equal(new Set(idMatches).size, 100, `Expected 100 unique FAQ ids, found ${new Set(idMatches).size}`);
 });

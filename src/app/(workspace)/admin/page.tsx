@@ -1692,7 +1692,6 @@ function AdminPageInner() {
             <Link className="btn btn-outline" href="/admin/reports">{isEn ? "Reports" : "Báo cáo"}</Link>
             <Link className="btn btn-outline" href="/admin/audit">{isEn ? "Audit log" : "Nhật ký quản trị"}</Link>
             <Link className="btn btn-outline" href="/admin/notifications">{isEn ? "Notifications" : "Thông báo"}</Link>
-            <Link className="btn btn-outline" href="/admin/deletion-requests">{isEn ? "Account deletion requests" : "Yêu cầu xóa tài khoản"}</Link>
             <Link className="btn btn-outline" href="/admin/monitoring">{isEn ? "Monitoring" : "Giám sát"}</Link>
             {effectiveRole === "super_admin" && <Link className="btn btn-outline" href="/admin/users">{isEn ? "Members" : "Thành viên"}</Link>}
           </div>

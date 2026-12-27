@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collection, deleteDoc, deleteField, doc, getDoc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, startAfter, Timestamp, updateDoc, where, writeBatch, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
-import { BadgeCheck, Check, Copy, Crown, ExternalLink, Pause, Play, RefreshCw, Search, ShieldAlert, TicketPlus, Trash2, Users, X, XCircle } from "lucide-react";
+import { BadgeCheck, Check, Copy, Crown, ExternalLink, List, Pause, Pencil, Play, RefreshCw, Search, ShieldAlert, TicketPlus, Trash2, Users, X, XCircle } from "lucide-react";
 import { auth, db } from "@/lib/firebase/client";
 import {
   USER_RANK,
@@ -108,10 +108,16 @@ export default function AdminUsersPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [redeemCodes, setRedeemCodes] = useState<RedeemCodeRow[]>([]);
   const [redeemModalOpen, setRedeemModalOpen] = useState(false);
+  const [codeModalTab, setCodeModalTab] = useState<"create" | "list">("create");
   const [newCode, setNewCode] = useState("");
   const [newDurationKey, setNewDurationKey] = useState<RedeemDurationKey>("1d");
   const [newExpiryKey, setNewExpiryKey] = useState<RedeemExpiryKey>("1w");
   const [newSlots, setNewSlots] = useState("30");
+  const [editingCodeId, setEditingCodeId] = useState<string | null>(null);
+  const [editDurationKey, setEditDurationKey] = useState<RedeemDurationKey>("1d");
+  const [editExpiryMode, setEditExpiryMode] = useState<"keep" | RedeemExpiryKey>("keep");
+  const [editSlots, setEditSlots] = useState("30");
+  const [editActive, setEditActive] = useState(true);
   const [redeemSaving, setRedeemSaving] = useState(false);
   const [redeemError, setRedeemError] = useState("");
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
@@ -743,13 +749,31 @@ export default function AdminUsersPage() {
     return { text: isEn ? "Pending" : "Chờ xác minh", tone: "badge-red" };
   }
 
-  function openRedeemModal() {
+  function openCodeModal(initialTab: "create" | "list" = "create") {
     setRedeemError("");
     setNewCode("");
     setNewDurationKey("1d");
     setNewExpiryKey("1w");
     setNewSlots("30");
+    setEditingCodeId(null);
+    setCodeModalTab(initialTab);
     setRedeemModalOpen(true);
+  }
+
+  function startEditRedeemCode(row: RedeemCodeRow) {
+    setRedeemError("");
+    setEditingCodeId(row.id);
+    const validDuration = getRedeemDurationOption(row.durationKey);
+    setEditDurationKey((validDuration?.key || "1d") as RedeemDurationKey);
+    setEditExpiryMode("keep");
+    setEditSlots(String(row.maxSlots));
+    setEditActive(row.active);
+    setCodeModalTab("list");
+  }
+
+  function cancelEditRedeemCode() {
+    setRedeemError("");
+    setEditingCodeId(null);
   }
 
   async function handleCreateRedeemCode(event: React.FormEvent<HTMLFormElement>) {
@@ -824,7 +848,8 @@ export default function AdminUsersPage() {
         },
         ...current.filter((item) => item.id !== code),
       ]);
-      setRedeemModalOpen(false);
+      setNewCode("");
+      setCodeModalTab("list");
       setNotice(
         isEn
           ? `Created redeem code "${code}" (${durationOpt.labelEn}, ${parsedSlots} slots).`
@@ -835,6 +860,91 @@ export default function AdminUsersPage() {
         isPermissionDeniedError(err)
           ? (isEn ? "You do not have permission to create redeem codes." : "Không đủ quyền tạo mã code.")
           : (isEn ? "Could not create redeem code. Please try again." : "Không thể tạo mã code. Vui lòng thử lại."),
+      );
+    } finally {
+      setRedeemSaving(false);
+    }
+  }
+
+  async function handleUpdateRedeemCode(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!db || !editingCodeId || redeemSaving) return;
+    const currentRow = redeemCodes.find((item) => item.id === editingCodeId);
+    if (!currentRow) return;
+    setRedeemError("");
+
+    const durationOpt = getRedeemDurationOption(editDurationKey);
+    if (!durationOpt) {
+      setRedeemError(isEn ? "Invalid duration option." : "Thời gian duy trì không hợp lệ.");
+      return;
+    }
+    const parsedSlots = parseRedeemSlots(editSlots);
+    if (!parsedSlots) {
+      setRedeemError(isEn ? "Slots must be a whole number between 1 and 100,000." : "Số slot phải là số nguyên từ 1 đến 100.000.");
+      return;
+    }
+    if (parsedSlots < currentRow.usedSlots) {
+      setRedeemError(
+        isEn
+          ? `Slots cannot be lower than already redeemed (${currentRow.usedSlots}).`
+          : `Số slot không được nhỏ hơn số lượt đã dùng (${currentRow.usedSlots}).`,
+      );
+      return;
+    }
+
+    let nextExpiryKey = currentRow.expiryKey;
+    let nextExpiresAtMs = currentRow.expiresAtMs;
+    const updatePayload: Record<string, unknown> = {
+      durationKey: durationOpt.key,
+      durationSeconds: durationOpt.seconds,
+      maxSlots: parsedSlots,
+      active: editActive,
+      updatedAt: serverTimestamp(),
+    };
+    if (editExpiryMode !== "keep") {
+      const expiryOpt = getRedeemExpiryOption(editExpiryMode);
+      if (!expiryOpt) {
+        setRedeemError(isEn ? "Invalid expiry option." : "Thời gian hết hạn không hợp lệ.");
+        return;
+      }
+      nextExpiryKey = expiryOpt.key;
+      nextExpiresAtMs = expiryOpt.seconds === null ? null : Date.now() + expiryOpt.seconds * 1000;
+      updatePayload.expiryKey = expiryOpt.key;
+      updatePayload.expiresAt = nextExpiresAtMs === null ? null : Timestamp.fromMillis(nextExpiresAtMs);
+    }
+
+    setRedeemSaving(true);
+    try {
+      await updateDoc(doc(db, "redeemCodes", currentRow.id), updatePayload);
+      await logAdminAction(
+        "redeem_code.update",
+        "redeemCode",
+        currentRow.id,
+        `Cập nhật redeem code ${currentRow.code} (${durationOpt.labelVi}, ${parsedSlots} slot, ${editActive ? "Hoạt động" : "Tạm ngưng"})`,
+      ).catch(() => undefined);
+
+      setRedeemCodes((current) =>
+        current.map((item) =>
+          item.id === currentRow.id
+            ? {
+                ...item,
+                durationKey: durationOpt.key,
+                durationSeconds: durationOpt.seconds,
+                expiryKey: nextExpiryKey,
+                expiresAtMs: nextExpiresAtMs,
+                maxSlots: parsedSlots,
+                active: editActive,
+              }
+            : item,
+        ),
+      );
+      setEditingCodeId(null);
+      setNotice(isEn ? `Updated redeem code "${currentRow.code}".` : `Đã cập nhật mã code "${currentRow.code}".`);
+    } catch (err) {
+      setRedeemError(
+        isPermissionDeniedError(err)
+          ? (isEn ? "You do not have permission to edit redeem codes." : "Không đủ quyền chỉnh sửa mã code.")
+          : (isEn ? "Could not update redeem code. Please try again." : "Không thể cập nhật mã code. Vui lòng thử lại."),
       );
     } finally {
       setRedeemSaving(false);
@@ -923,9 +1033,9 @@ export default function AdminUsersPage() {
       description={isEn ? "Search by member ID or name, suspend or reactivate accounts, and review official student verification." : "Tìm kiếm thành viên theo mã ID hoặc tên, quản lý trạng thái tài khoản và duyệt xác minh sinh viên."}
       action={
         <div className="toolbar" style={{ gap: 8 }}>
-          <button type="button" className="btn btn-primary" onClick={openRedeemModal}>
+          <button type="button" className="btn btn-primary" onClick={() => openCodeModal("create")}>
             <TicketPlus size={14} aria-hidden="true" />
-            {isEn ? "Create code" : "Tạo code"}
+            Code
           </button>
           <button className="btn btn-outline" onClick={() => void load()}>
             <RefreshCw size={14}/>{isEn ? "Refresh" : "Tải lại"}
@@ -977,82 +1087,6 @@ export default function AdminUsersPage() {
     {notice && !loading && <div className="alert success" role="status">{notice}</div>}
     {error && !loading && <div className="alert" role="status">{error}</div>}
     {loadError && !loading && rows.length > 0 && <div className="alert" role="status">{loadError}</div>}
-    {!loading && redeemCodes.length > 0 && (
-      <section className="card card-pad" style={{ marginBottom: 18 }}>
-        <div className="panel-head" style={{ marginBottom: 12 }}>
-          <div>
-            <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <TicketPlus size={17} aria-hidden="true" />
-              {isEn ? "Created redeem codes" : "Mã Redeem đã tạo"}
-            </h2>
-            <p className="section-subtitle">
-              {isEn
-                ? "Members can redeem these codes in Settings → Redeem code."
-                : "Thành viên nhập các mã này tại Cài đặt → Redeem code để nhận Premium."}
-            </p>
-          </div>
-        </div>
-        <div className="grid">
-          {redeemCodes.map((row) => {
-            const expired = isRedeemCodeExpired(row.expiresAtMs);
-            const full = row.usedSlots >= row.maxSlots;
-            const durationOpt = getRedeemDurationOption(row.durationKey);
-            const statusLabel = !row.active
-              ? { text: isEn ? "Paused" : "Tạm ngưng", tone: "badge-amber" }
-              : expired
-                ? { text: isEn ? "Expired" : "Đã hết hạn", tone: "badge-red" }
-                : full
-                  ? { text: isEn ? "Full" : "Hết slot", tone: "badge-red" }
-                  : { text: isEn ? "Active" : "Đang hoạt động", tone: "badge-green" };
-            return (
-              <article className="card item-card" key={`code-${row.id}`} style={{ boxShadow: "none" }}>
-                <div className="redeem-code-meta">
-                  <span className="redeem-code-mono">{row.code}</span>
-                  <span className={`badge ${statusLabel.tone}`}>{statusLabel.text}</span>
-                  <span className="badge tool-premium-badge">
-                    {isEn ? (durationOpt?.labelEn || row.durationKey) : (durationOpt?.labelVi || row.durationKey)}
-                  </span>
-                  <span className="badge">
-                    {row.usedSlots}/{row.maxSlots} slot
-                  </span>
-                </div>
-                <p className="muted" style={{ margin: "8px 0 0", fontSize: 12 }}>
-                  {isEn ? "Code expires:" : "Hạn sử dụng code:"} <strong>{formatExpiryDisplay(row.expiresAtMs)}</strong>
-                </p>
-                <div className="toolbar" style={{ marginTop: 10 }}>
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    onClick={() => void copyCode(row.code)}
-                  >
-                    {copiedCodeId === row.code ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                    {copiedCodeId === row.code ? (isEn ? "Copied" : "Đã chép") : (isEn ? "Copy" : "Chép mã")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    disabled={busy === `code:${row.id}`}
-                    onClick={() => void toggleRedeemCodeActive(row)}
-                  >
-                    {row.active ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-                    {row.active ? (isEn ? "Pause" : "Tạm ngưng") : (isEn ? "Enable" : "Bật lại")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    disabled={busy === `code:${row.id}`}
-                    onClick={() => setPendingDeleteCode(row)}
-                  >
-                    <Trash2 size={14} aria-hidden="true" />
-                    {isEn ? "Delete" : "Xóa"}
-                  </button>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
-    )}
     {!loading && upgradeRequests.some((req) => req.status === "pending") && (
       <section className="card card-pad" style={{ marginBottom: 18 }}>
         <div className="panel-head" style={{ marginBottom: 12 }}>
@@ -1281,6 +1315,355 @@ export default function AdminUsersPage() {
         }
       }}
     />
+    {redeemModalOpen && (
+      <div
+        className="forum-modal-backdrop"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !redeemSaving && !pendingDeleteCode) {
+            setEditingCodeId(null);
+            setRedeemModalOpen(false);
+          }
+        }}
+      >
+        <section
+          className="forum-composer-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="redeem-modal-title"
+          style={{ width: codeModalTab === "list" && !editingCodeId ? "min(680px, 100%)" : "min(540px, 100%)", maxHeight: "90vh", overflowY: "auto" }}
+        >
+          <div className="forum-composer-head">
+            <div>
+              <span className="eyebrow">STP PREMIUM CODE</span>
+              <h2 id="redeem-modal-title">
+                {editingCodeId
+                  ? (isEn ? `Edit code: ${editingCodeId}` : `Chỉnh sửa mã: ${editingCodeId}`)
+                  : (isEn ? "Redeem codes" : "Quản lý mã Code")}
+              </h2>
+              <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+                {isEn
+                  ? "Create, edit, or delete Premium redeem codes."
+                  : "Chọn tạo mã mới hoặc xem, chỉnh sửa và xóa các mã đã tạo."}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="forum-modal-close"
+              disabled={redeemSaving}
+              onClick={() => {
+                setEditingCodeId(null);
+                setRedeemModalOpen(false);
+              }}
+              aria-label={isEn ? "Close" : "Đóng"}
+            >
+              <X size={19} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="toolbar" role="tablist" aria-label={isEn ? "Code modal tabs" : "Chức năng quản lý code"} style={{ gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={codeModalTab === "create"}
+              className={`btn ${codeModalTab === "create" ? "btn-primary" : "btn-outline"}`}
+              disabled={redeemSaving}
+              onClick={() => {
+                setRedeemError("");
+                setEditingCodeId(null);
+                setCodeModalTab("create");
+              }}
+            >
+              <TicketPlus size={15} aria-hidden="true" />
+              {isEn ? "Create code" : "Tạo code"}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={codeModalTab === "list"}
+              className={`btn ${codeModalTab === "list" ? "btn-primary" : "btn-outline"}`}
+              disabled={redeemSaving}
+              onClick={() => {
+                setRedeemError("");
+                setEditingCodeId(null);
+                setCodeModalTab("list");
+              }}
+            >
+              <List size={15} aria-hidden="true" />
+              {isEn ? `Code list (${redeemCodes.length})` : `Danh sách code (${redeemCodes.length})`}
+            </button>
+          </div>
+
+          {codeModalTab === "create" ? (
+            <form className="forum-composer-form" onSubmit={(event) => void handleCreateRedeemCode(event)}>
+              {redeemError && <div className="alert" role="alert">{redeemError}</div>}
+              <div className="field">
+                <label htmlFor="redeem-code-input">
+                  {isEn ? `Redeem code (max ${REDEEM_CODE_MAX_LENGTH} chars)` : `Mã code tạo (tối đa ${REDEEM_CODE_MAX_LENGTH} ký tự)`}
+                </label>
+                <input
+                  id="redeem-code-input"
+                  type="text"
+                  maxLength={REDEEM_CODE_MAX_LENGTH}
+                  value={newCode}
+                  onChange={(event) => setNewCode(event.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, REDEEM_CODE_MAX_LENGTH))}
+                  placeholder="VD: STP2026"
+                  required
+                  autoFocus
+                  style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontWeight: 700, letterSpacing: "0.06em" }}
+                />
+                <small className="muted">
+                  {isEn
+                    ? `${newCode.length}/${REDEEM_CODE_MAX_LENGTH} · Letters A-Z, digits 0-9, '-' or '_'.`
+                    : `${newCode.length}/${REDEEM_CODE_MAX_LENGTH} ký tự · Chữ cái không dấu A-Z, số 0-9, dấu '-' hoặc '_'.`}
+                </small>
+              </div>
+
+              <div className="redeem-modal-grid">
+                <div className="field">
+                  <label htmlFor="redeem-duration-select">
+                    {isEn ? "Reward duration" : "Thời gian duy trì"}
+                  </label>
+                  <select
+                    id="redeem-duration-select"
+                    value={newDurationKey}
+                    onChange={(event) => setNewDurationKey(event.target.value as RedeemDurationKey)}
+                  >
+                    {REDEEM_DURATION_OPTIONS.map((opt) => (
+                      <option key={opt.key} value={opt.key}>
+                        {isEn ? opt.labelEn : opt.labelVi}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="redeem-expiry-select">
+                    {isEn ? "Code expiration" : "Thời gian hết hạn"}
+                  </label>
+                  <select
+                    id="redeem-expiry-select"
+                    value={newExpiryKey}
+                    onChange={(event) => setNewExpiryKey(event.target.value as RedeemExpiryKey)}
+                  >
+                    {REDEEM_EXPIRY_OPTIONS.map((opt) => (
+                      <option key={opt.key} value={opt.key}>
+                        {isEn ? opt.labelEn : opt.labelVi}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="redeem-slots-input">
+                  {isEn ? "Slots" : "Số slot"}
+                </label>
+                <input
+                  id="redeem-slots-input"
+                  type="number"
+                  min={1}
+                  max={100000}
+                  step={1}
+                  value={newSlots}
+                  onChange={(event) => setNewSlots(event.target.value)}
+                  placeholder="30"
+                  required
+                />
+              </div>
+
+              <div className="toolbar" style={{ justifyContent: "flex-end", marginTop: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={redeemSaving}
+                  onClick={() => setRedeemModalOpen(false)}
+                >
+                  {isEn ? "Cancel" : "Hủy"}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={redeemSaving}>
+                  <TicketPlus size={15} aria-hidden="true" />
+                  {redeemSaving ? (isEn ? "Creating..." : "Đang tạo...") : (isEn ? "Create code" : "Tạo code")}
+                </button>
+              </div>
+            </form>
+          ) : editingCodeId ? (() => {
+            const editingRow = redeemCodes.find((item) => item.id === editingCodeId);
+            if (!editingRow) return null;
+            return (
+              <form className="forum-composer-form" onSubmit={(event) => void handleUpdateRedeemCode(event)}>
+                {redeemError && <div className="alert" role="alert">{redeemError}</div>}
+                <div className="redeem-code-meta" style={{ marginBottom: 4 }}>
+                  <span className="redeem-code-mono">{editingRow.code}</span>
+                  <span className="badge">{editingRow.usedSlots}/{editingRow.maxSlots} slot</span>
+                </div>
+
+                <div className="redeem-modal-grid">
+                  <div className="field">
+                    <label htmlFor="edit-redeem-duration-select">
+                      {isEn ? "Reward duration" : "Thời gian duy trì"}
+                    </label>
+                    <select
+                      id="edit-redeem-duration-select"
+                      value={editDurationKey}
+                      onChange={(event) => setEditDurationKey(event.target.value as RedeemDurationKey)}
+                    >
+                      {REDEEM_DURATION_OPTIONS.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          {isEn ? opt.labelEn : opt.labelVi}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-redeem-expiry-select">
+                      {isEn ? "Code expiration" : "Thời gian hết hạn"}
+                    </label>
+                    <select
+                      id="edit-redeem-expiry-select"
+                      value={editExpiryMode}
+                      onChange={(event) => setEditExpiryMode(event.target.value as "keep" | RedeemExpiryKey)}
+                    >
+                      <option value="keep">
+                        {isEn
+                          ? `Keep current (${formatExpiryDisplay(editingRow.expiresAtMs)})`
+                          : `Giữ nguyên (${formatExpiryDisplay(editingRow.expiresAtMs)})`}
+                      </option>
+                      {REDEEM_EXPIRY_OPTIONS.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          {isEn ? `Reset from now: ${opt.labelEn}` : `Đặt lại từ bây giờ: ${opt.labelVi}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="redeem-modal-grid">
+                  <div className="field">
+                    <label htmlFor="edit-redeem-slots-input">
+                      {isEn ? `Slots (min ${Math.max(1, editingRow.usedSlots)})` : `Số slot (tối thiểu ${Math.max(1, editingRow.usedSlots)})`}
+                    </label>
+                    <input
+                      id="edit-redeem-slots-input"
+                      type="number"
+                      min={Math.max(1, editingRow.usedSlots)}
+                      max={100000}
+                      step={1}
+                      value={editSlots}
+                      onChange={(event) => setEditSlots(event.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-redeem-status-select">
+                      {isEn ? "Status" : "Trạng thái"}
+                    </label>
+                    <select
+                      id="edit-redeem-status-select"
+                      value={editActive ? "active" : "paused"}
+                      onChange={(event) => setEditActive(event.target.value === "active")}
+                    >
+                      <option value="active">{isEn ? "Active" : "Đang hoạt động"}</option>
+                      <option value="paused">{isEn ? "Paused" : "Tạm ngưng"}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="toolbar" style={{ justifyContent: "flex-end", marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={redeemSaving}
+                    onClick={cancelEditRedeemCode}
+                  >
+                    {isEn ? "Back" : "Quay lại"}
+                  </button>
+                  <button type="submit" className="btn btn-primary" disabled={redeemSaving}>
+                    <Check size={15} aria-hidden="true" />
+                    {redeemSaving ? (isEn ? "Saving..." : "Đang lưu...") : (isEn ? "Save changes" : "Lưu thay đổi")}
+                  </button>
+                </div>
+              </form>
+            );
+          })() : redeemCodes.length === 0 ? (
+            <EmptyState
+              icon={TicketPlus}
+              title={isEn ? "No redeem codes yet" : "Chưa có mã code nào"}
+              description={isEn ? "Switch to Create code to add your first code." : "Chuyển sang mục Tạo code để tạo mã đầu tiên."}
+            />
+          ) : (
+            <div className="grid" style={{ gap: 12 }}>
+              {redeemError && <div className="alert" role="alert">{redeemError}</div>}
+              {redeemCodes.map((row) => {
+                const expired = isRedeemCodeExpired(row.expiresAtMs);
+                const full = row.usedSlots >= row.maxSlots;
+                const durationOpt = getRedeemDurationOption(row.durationKey);
+                const statusLabel = !row.active
+                  ? { text: isEn ? "Paused" : "Tạm ngưng", tone: "badge-amber" }
+                  : expired
+                    ? { text: isEn ? "Expired" : "Đã hết hạn", tone: "badge-red" }
+                    : full
+                      ? { text: isEn ? "Full" : "Hết slot", tone: "badge-red" }
+                      : { text: isEn ? "Active" : "Đang hoạt động", tone: "badge-green" };
+                return (
+                  <article className="card item-card" key={`code-${row.id}`} style={{ boxShadow: "none" }}>
+                    <div className="redeem-code-meta">
+                      <span className="redeem-code-mono">{row.code}</span>
+                      <span className={`badge ${statusLabel.tone}`}>{statusLabel.text}</span>
+                      <span className="badge tool-premium-badge">
+                        {isEn ? (durationOpt?.labelEn || row.durationKey) : (durationOpt?.labelVi || row.durationKey)}
+                      </span>
+                      <span className="badge">
+                        {row.usedSlots}/{row.maxSlots} slot
+                      </span>
+                    </div>
+                    <p className="muted" style={{ margin: "8px 0 0", fontSize: 12 }}>
+                      {isEn ? "Code expires:" : "Hạn sử dụng code:"} <strong>{formatExpiryDisplay(row.expiresAtMs)}</strong>
+                    </p>
+                    <div className="toolbar" style={{ marginTop: 10, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => void copyCode(row.code)}
+                      >
+                        {copiedCodeId === row.code ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                        {copiedCodeId === row.code ? (isEn ? "Copied" : "Đã chép") : (isEn ? "Copy" : "Chép mã")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={busy === `code:${row.id}`}
+                        onClick={() => startEditRedeemCode(row)}
+                      >
+                        <Pencil size={14} aria-hidden="true" />
+                        {isEn ? "Edit" : "Chỉnh sửa"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={busy === `code:${row.id}`}
+                        onClick={() => void toggleRedeemCodeActive(row)}
+                      >
+                        {row.active ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+                        {row.active ? (isEn ? "Pause" : "Tạm ngưng") : (isEn ? "Enable" : "Bật lại")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={busy === `code:${row.id}`}
+                        onClick={() => setPendingDeleteCode(row)}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        {isEn ? "Delete" : "Xóa"}
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    )}
     <ConfirmModal
       open={Boolean(pendingDeleteCode)}
       eyebrow="REDEEM CODE"
@@ -1303,135 +1686,6 @@ export default function AdminUsersPage() {
         }
       }}
     />
-    {redeemModalOpen && (
-      <div
-        className="forum-modal-backdrop"
-        role="presentation"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !redeemSaving) setRedeemModalOpen(false);
-        }}
-      >
-        <section
-          className="forum-composer-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="redeem-create-title"
-          style={{ width: "min(520px, 100%)" }}
-        >
-          <div className="forum-composer-head">
-            <div>
-              <span className="eyebrow">STP PREMIUM CODE</span>
-              <h2 id="redeem-create-title">{isEn ? "Create redeem code" : "Tạo mã code Premium"}</h2>
-              <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
-                {isEn
-                  ? "Each member can redeem the same code only once."
-                  : "Mỗi tài khoản chỉ có thể nhập 1 lần cho cùng một mã code."}
-              </p>
-            </div>
-            <button
-              type="button"
-              className="forum-modal-close"
-              disabled={redeemSaving}
-              onClick={() => setRedeemModalOpen(false)}
-              aria-label={isEn ? "Close" : "Đóng"}
-            >
-              <X size={19} aria-hidden="true" />
-            </button>
-          </div>
-          <form className="forum-composer-form" onSubmit={(event) => void handleCreateRedeemCode(event)}>
-            {redeemError && <div className="alert" role="alert">{redeemError}</div>}
-            <div className="field">
-              <label htmlFor="redeem-code-input">
-                {isEn ? `Redeem code (max ${REDEEM_CODE_MAX_LENGTH} chars)` : `Mã code tạo (tối đa ${REDEEM_CODE_MAX_LENGTH} ký tự)`}
-              </label>
-              <input
-                id="redeem-code-input"
-                type="text"
-                maxLength={REDEEM_CODE_MAX_LENGTH}
-                value={newCode}
-                onChange={(event) => setNewCode(event.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, REDEEM_CODE_MAX_LENGTH))}
-                placeholder="VD: STP2026"
-                required
-                autoFocus
-                style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontWeight: 700, letterSpacing: "0.06em" }}
-              />
-              <small className="muted">
-                {isEn
-                  ? `${newCode.length}/${REDEEM_CODE_MAX_LENGTH} · Letters A-Z, digits 0-9, '-' or '_'.`
-                  : `${newCode.length}/${REDEEM_CODE_MAX_LENGTH} ký tự · Chữ cái không dấu A-Z, số 0-9, dấu '-' hoặc '_'.`}
-              </small>
-            </div>
-
-            <div className="redeem-modal-grid">
-              <div className="field">
-                <label htmlFor="redeem-duration-select">
-                  {isEn ? "Reward duration" : "Thời gian duy trì"}
-                </label>
-                <select
-                  id="redeem-duration-select"
-                  value={newDurationKey}
-                  onChange={(event) => setNewDurationKey(event.target.value as RedeemDurationKey)}
-                >
-                  {REDEEM_DURATION_OPTIONS.map((opt) => (
-                    <option key={opt.key} value={opt.key}>
-                      {isEn ? opt.labelEn : opt.labelVi}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="redeem-expiry-select">
-                  {isEn ? "Code expiration" : "Thời gian hết hạn"}
-                </label>
-                <select
-                  id="redeem-expiry-select"
-                  value={newExpiryKey}
-                  onChange={(event) => setNewExpiryKey(event.target.value as RedeemExpiryKey)}
-                >
-                  {REDEEM_EXPIRY_OPTIONS.map((opt) => (
-                    <option key={opt.key} value={opt.key}>
-                      {isEn ? opt.labelEn : opt.labelVi}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="field">
-              <label htmlFor="redeem-slots-input">
-                {isEn ? "Slots" : "Số slot"}
-              </label>
-              <input
-                id="redeem-slots-input"
-                type="number"
-                min={1}
-                max={100000}
-                step={1}
-                value={newSlots}
-                onChange={(event) => setNewSlots(event.target.value)}
-                placeholder="30"
-                required
-              />
-            </div>
-
-            <div className="toolbar" style={{ justifyContent: "flex-end", marginTop: 6 }}>
-              <button
-                type="button"
-                className="btn btn-outline"
-                disabled={redeemSaving}
-                onClick={() => setRedeemModalOpen(false)}
-              >
-                {isEn ? "Cancel" : "Hủy"}
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={redeemSaving}>
-                <TicketPlus size={15} aria-hidden="true" />
-                {redeemSaving ? (isEn ? "Creating..." : "Đang tạo...") : (isEn ? "Create code" : "Tạo code")}
-              </button>
-            </div>
-          </form>
-        </section>
-      </div>
-    )}
   </>;
 }
 

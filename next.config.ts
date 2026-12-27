@@ -19,6 +19,7 @@ const contentSecurityPolicy = [
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  ...(isDev ? { allowedDevOrigins: ["**.run.app", "127.0.0.1"] } : {}),
   images: {
     formats: ["image/avif", "image/webp"],
     remotePatterns: [

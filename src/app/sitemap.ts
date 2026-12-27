@@ -18,6 +18,7 @@ const PUBLIC_ROUTES: Array<{
   { path: "/drl", changeFrequency: "weekly", priority: 0.8 },
   { path: "/ranking", changeFrequency: "daily", priority: 0.75 },
   { path: "/about", changeFrequency: "weekly", priority: 0.75 },
+  { path: "/faq", changeFrequency: "weekly", priority: 0.75 },
   { path: "/upgrade", changeFrequency: "monthly", priority: 0.6 },
   { path: "/terms", changeFrequency: "monthly", priority: 0.4 },
   { path: "/privacy", changeFrequency: "monthly", priority: 0.4 },

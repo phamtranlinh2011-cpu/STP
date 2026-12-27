@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { signOut, updatePassword } from "firebase/auth";
+import { EmailAuthProvider, reauthenticateWithCredential, signOut, updatePassword } from "firebase/auth";
 import { doc, getDoc, runTransaction, serverTimestamp, setDoc, Timestamp, writeBatch } from "firebase/firestore";
 import {
-  Bell, BookOpen, Check, ChevronRight, Crown, Eye, EyeOff, Globe2, KeyRound,
+  Bell, BookOpen, Check, ChevronRight, Eye, EyeOff, Globe2, HelpCircle, KeyRound,
   Languages, LogOut, Monitor, Moon, Palette, ShieldCheck, SlidersHorizontal,
   Sun, Ticket, Trash2, UserRound, Users, Zap,
 } from "lucide-react";
@@ -38,7 +38,7 @@ import {
   toMillisOrNull,
 } from "@/lib/redeem-code.mjs";
 
-const sections = ["account", "appearance", "notifications", "privacy", "experience", "redeem", "support"] as const;
+const sections = ["account", "experience", "redeem", "support"] as const;
 
 function SettingRow({ icon, title, description, control }: { icon: ReactNode; title: string; description: string; control: ReactNode }) {
   return <div className="settings-row"><div className="settings-row-icon" aria-hidden="true">{icon}</div><div className="settings-row-copy"><strong>{title}</strong><p>{description}</p></div><div className="settings-row-control">{control}</div></div>;
@@ -52,7 +52,7 @@ type ProfileVisibility = "members" | "private";
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { user, accountReady, memberId, userRank, premiumExpiresAtMs, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
+  const { user, accountReady, memberId, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -72,6 +72,9 @@ export default function SettingsPage() {
   const [deletionPhrase, setDeletionPhrase] = useState("");
   const [deletionRequestStatus, setDeletionRequestStatus] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<"revoke" | "delete" | null>(null);
+  const [reauthPassword, setReauthPassword] = useState("");
+  const [reauthError, setReauthError] = useState("");
+  const [showReauthPassword, setShowReauthPassword] = useState(false);
   const [redeemInput, setRedeemInput] = useState("");
   const [redeemBusy, setRedeemBusy] = useState(false);
 
@@ -221,15 +224,59 @@ export default function SettingsPage() {
     catch { notify("error", isEn ? "Could not save this preference. Your previous value was restored." : "Không thể lưu tùy chọn. Giá trị trước đó đã được khôi phục."); }
   }
 
+  async function verifyCurrentPasswordIfNeeded(): Promise<boolean> {
+    if (!hasPasswordProvider) return true;
+    const current = auth?.currentUser;
+    if (!current || !current.email) {
+      setReauthError(isEn ? "Session expired. Please sign in again." : "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+      return false;
+    }
+    if (!reauthPassword) {
+      setReauthError(isEn ? "Please enter your current password to confirm." : "Vui lòng nhập mật khẩu hiện tại để xác nhận.");
+      return false;
+    }
+    try {
+      const credential = EmailAuthProvider.credential(current.email, reauthPassword);
+      await reauthenticateWithCredential(current, credential);
+      return true;
+    } catch (err) {
+      const code = typeof err === "object" && err && "code" in err ? String((err as { code?: unknown }).code || "") : "";
+      if (code === "auth/too-many-requests") {
+        setReauthError(isEn ? "Too many failed attempts. Please wait and try again." : "Bạn nhập sai quá nhiều lần. Vui lòng chờ một lát rồi thử lại.");
+      } else {
+        setReauthError(isEn ? "Incorrect password. Please try again." : "Mật khẩu không chính xác. Vui lòng kiểm tra lại.");
+      }
+      return false;
+    }
+  }
+
+  function closeConfirmModal() {
+    if (busy) return;
+    setConfirmAction(null);
+    setReauthPassword("");
+    setReauthError("");
+    setShowReauthPassword(false);
+  }
+
   function revokeSessions() {
     if (!user || !auth) return;
+    setReauthPassword("");
+    setReauthError("");
+    setShowReauthPassword(false);
     setConfirmAction("revoke");
   }
 
   async function executeRevokeSessions() {
     if (!user || !auth) return;
     setBusy(true);
+    setReauthError("");
+    let closeAfter = true;
     try {
+      const verified = await verifyCurrentPasswordIfNeeded();
+      if (!verified) {
+        closeAfter = false;
+        return;
+      }
       if (!(await isFirebaseAdminAvailable())) {
         notify("error", isEn ? "Revoking sessions on other devices requires server Admin credentials. Signing out of this device works immediately below." : "Thu hồi phiên trên thiết bị khác cần cấu hình máy chủ Admin. Bạn có thể đăng xuất trực tiếp khỏi thiết bị này.");
         return;
@@ -244,7 +291,15 @@ export default function SettingsPage() {
       await signOut(auth);
       router.replace("/login");
     } catch { notify("error", isEn ? "Could not revoke active sessions." : "Không thể thu hồi phiên đăng nhập."); }
-    finally { setBusy(false); setConfirmAction(null); }
+    finally {
+      setBusy(false);
+      if (closeAfter) {
+        setConfirmAction(null);
+        setReauthPassword("");
+        setReauthError("");
+        setShowReauthPassword(false);
+      }
+    }
   }
 
   const deletionClassification = classifyDeletionRequestState(
@@ -271,13 +326,23 @@ export default function SettingsPage() {
 
   function requestDeletion() {
     if (!user || deletionPhrase !== "DELETE MY ACCOUNT" || deletionRequestActive) return;
+    setReauthPassword("");
+    setReauthError("");
+    setShowReauthPassword(false);
     setConfirmAction("delete");
   }
 
   async function executeRequestDeletion() {
     if (!user || deletionPhrase !== "DELETE MY ACCOUNT") return;
     setBusy(true);
+    setReauthError("");
+    let closeAfter = true;
     try {
+      const verified = await verifyCurrentPasswordIfNeeded();
+      if (!verified) {
+        closeAfter = false;
+        return;
+      }
       const useServerApi = await isFirebaseAdminAvailable();
       let response: Response | null = null;
       if (useServerApi) {
@@ -333,7 +398,15 @@ export default function SettingsPage() {
           : (isEn ? "Your request was received for administrator review." : "Đã nhận yêu cầu. Quản trị viên sẽ xem xét trước khi xử lý."),
       );
     } catch { notify("error", isEn ? "Could not submit the deletion request." : "Không thể gửi yêu cầu xóa tài khoản."); }
-    finally { setBusy(false); setConfirmAction(null); }
+    finally {
+      setBusy(false);
+      if (closeAfter) {
+        setConfirmAction(null);
+        setReauthPassword("");
+        setReauthError("");
+        setShowReauthPassword(false);
+      }
+    }
   }
 
   async function handleRedeemCode(event: React.FormEvent<HTMLFormElement>) {
@@ -503,14 +576,14 @@ export default function SettingsPage() {
   async function logout() { if (auth) await signOut(auth); router.replace("/login"); }
 
   const labels: Record<Section, string> = isEn ? {
-    account: "Account", appearance: "Appearance", notifications: "Notifications", privacy: "Privacy & security", experience: "Experience", redeem: "Redeem code", support: "Help & about",
+    account: "Account", experience: "Experience", redeem: "Redeem code", support: "Help & about",
   } : {
-    account: "Tài khoản", appearance: "Giao diện", notifications: "Thông báo", privacy: "Quyền riêng tư & bảo mật", experience: "Trải nghiệm", redeem: "Redeem code", support: "Hỗ trợ & thông tin",
+    account: "Tài khoản", experience: "Trải nghiệm", redeem: "Redeem code", support: "Hỗ trợ & thông tin",
   };
   const descriptions: Record<Section, string> = isEn ? {
-    account: "Manage your identity and sign-in methods.", appearance: "Personalize how STP looks.", notifications: "Choose which in-app activities should notify you.", privacy: "Control who can see your profile and protect your account.", experience: "Adjust reading comfort and motion preferences.", redeem: "Enter a redeem code to unlock a Premium reward.", support: "Policies, help and project information.",
+    account: "Manage your identity and sign-in methods.", experience: "Personalize appearance, language, notifications, privacy and reading comfort.", redeem: "Enter a redeem code to claim your reward.", support: "Policies, help and project information.",
   } : {
-    account: "Quản lý thông tin tài khoản và phương thức đăng nhập.", appearance: "Cá nhân hóa giao diện STP.", notifications: "Chọn các hoạt động trong ứng dụng bạn muốn nhận thông báo.", privacy: "Kiểm soát ai có thể xem hồ sơ và bảo vệ tài khoản.", experience: "Điều chỉnh khả năng đọc và hiệu ứng chuyển động.", redeem: "Nhập mã code để nhận thưởng nâng cấp Premium.", support: "Chính sách, trợ giúp và thông tin dự án.",
+    account: "Quản lý thông tin tài khoản và phương thức đăng nhập.", experience: "Tùy chỉnh giao diện, ngôn ngữ, thông báo, quyền riêng tư và khả năng đọc.", redeem: "Nhập mã code để nhận thưởng.", support: "Chính sách, trợ giúp và thông tin dự án.",
   };
 
   return <>
@@ -577,67 +650,22 @@ export default function SettingsPage() {
           <button type="button" className="btn btn-outline" onClick={() => void logout()}><LogOut size={15} aria-hidden="true"/>{isEn ? "Sign out" : "Đăng xuất"}</button>
         </div>}
 
-        {section === "appearance" && <div className="settings-group-stack">
+        {section === "experience" && <div className="settings-group-stack">
           <div className="settings-subsection"><h3><Palette size={17} aria-hidden="true"/>{isEn ? "Theme" : "Chủ đề"}</h3><div className="settings-choice-grid">{([{value:"light",label:isEn?"Light":"Sáng",icon:<Sun size={18} aria-hidden="true"/>},{value:"dark",label:isEn?"Dark":"Tối",icon:<Moon size={18} aria-hidden="true"/>},{value:"system",label:isEn?"System":"Theo hệ thống",icon:<Monitor size={18} aria-hidden="true"/>} ] as const).map(choice => <button type="button" key={choice.value} aria-pressed={theme === choice.value} className={`settings-choice ${theme === choice.value ? "selected" : ""}`} onClick={() => void setTheme(choice.value).catch(() => notify("error", isEn ? "Could not save theme." : "Không thể lưu giao diện."))}>{choice.icon}<span>{choice.label}</span>{theme === choice.value && <Check size={15} aria-hidden="true"/>}</button>)}</div></div>
           <div className="settings-subsection"><h3><Languages size={17} aria-hidden="true"/>{isEn ? "Language" : "Ngôn ngữ"}</h3><div className="settings-choice-grid"><button className={`settings-choice ${locale === "vi" ? "selected" : ""}`} type="button" aria-pressed={locale === "vi"} onClick={() => void setLocale("vi").catch(() => notify("error", isEn ? "Could not save language." : "Không thể lưu ngôn ngữ."))}><Globe2 size={18} aria-hidden="true"/><span>Tiếng Việt</span>{locale === "vi" && <Check size={15} aria-hidden="true"/>}</button><button className={`settings-choice ${locale === "en" ? "selected" : ""}`} type="button" aria-pressed={locale === "en"} onClick={() => void setLocale("en").catch(() => notify("error", "Could not save language."))}><Globe2 size={18} aria-hidden="true"/><span>English</span>{locale === "en" && <Check size={15} aria-hidden="true"/>}</button></div><p className="settings-hint">{isEn ? "Interface labels follow this preference. User-generated posts and documents remain in their original language." : "Nhãn giao diện sẽ đổi theo tùy chọn này. Bài viết và tài liệu do thành viên tạo vẫn giữ ngôn ngữ gốc."}</p></div>
-        </div>}
-
-        {section === "notifications" && <div className="settings-group-stack">
           <SettingRow icon={<Users size={18}/>} title={isEn ? "New followers" : "Người theo dõi mới"} description={isEn ? "When another member starts following you." : "Khi có thành viên mới bắt đầu theo dõi bạn."} control={<Toggle label={isEn ? "New follower notifications" : "Thông báo người theo dõi mới"} checked={preferences.notifyFollows} onChange={value => void togglePref("notifyFollows", value)}/>}/>
           <SettingRow icon={<HeartIcon/>} title={isEn ? "Likes on your posts" : "Lượt thích bài viết"} description={isEn ? "When someone likes one of your Forum posts." : "Khi có người thích bài viết Forum của bạn."} control={<Toggle label={isEn ? "Like notifications" : "Thông báo lượt thích"} checked={preferences.notifyLikes} onChange={value => void togglePref("notifyLikes", value)}/>}/>
           <SettingRow icon={<BookOpen size={18}/>} title={isEn ? "Comments on your posts" : "Bình luận bài viết"} description={isEn ? "When someone comments on your Forum posts." : "Khi có người bình luận bài viết Forum của bạn."} control={<Toggle label={isEn ? "Comment notifications" : "Thông báo bình luận"} checked={preferences.notifyComments} onChange={value => void togglePref("notifyComments", value)}/>}/>
           <SettingRow icon={<Bell size={18}/>} title={isEn ? "STP announcements" : "Thông báo hệ thống STP"} description={isEn ? "Product updates and administrator announcements." : "Cập nhật sản phẩm và thông báo từ quản trị viên."} control={<Toggle label={isEn ? "STP announcements" : "Thông báo hệ thống STP"} checked={preferences.notifyAnnouncements} onChange={value => void togglePref("notifyAnnouncements", value)}/>}/>
-        </div>}
-
-        {section === "privacy" && <div className="settings-group-stack">
           <div className="settings-subsection"><h3><Eye size={17} aria-hidden="true"/>{isEn ? "Profile visibility" : "Hiển thị hồ sơ"}</h3><p>{isEn ? "Profiles are available to active, verified STP members by default. Private profiles hide their details and activity from other members. Profile and Forum images are served through short-lived signed links after server-side access checks." : "Mặc định hồ sơ chỉ hiển thị với thành viên STP đang hoạt động và đã xác minh. Hồ sơ riêng tư ẩn thông tin và hoạt động với thành viên khác. Ảnh hồ sơ và Forum được phân phối bằng liên kết ký số có thời hạn sau khi máy chủ kiểm tra quyền truy cập."}</p><div className="settings-choice-grid"><button type="button" aria-pressed={profileVisibility === "members"} className={`settings-choice ${profileVisibility === "members" ? "selected" : ""}`} disabled={!privacyLoaded || !accountReady || busy} onClick={() => void saveVisibility("members")}><Users size={18} aria-hidden="true"/><span>{isEn ? "STP members" : "Thành viên STP"}</span>{profileVisibility === "members" && <Check size={15} aria-hidden="true"/>}</button><button type="button" aria-pressed={profileVisibility === "private"} className={`settings-choice ${profileVisibility === "private" ? "selected" : ""}`} disabled={!privacyLoaded || !accountReady || busy} onClick={() => void saveVisibility("private")}><EyeOff size={18} aria-hidden="true"/><span>{isEn ? "Only me" : "Chỉ mình tôi"}</span>{profileVisibility === "private" && <Check size={15} aria-hidden="true"/>}</button></div></div>
           <div className="settings-note"><ShieldCheck size={18} aria-hidden="true"/><span>{isEn ? "Your student ID, verification documents and private account records are never displayed on your public profile." : "Mã sinh viên, giấy tờ xác minh và dữ liệu riêng tư không được hiển thị trên hồ sơ công khai."}</span></div>
-        </div>}
-
-        {section === "experience" && <div className="settings-group-stack">
           <SettingRow icon={<Zap size={18}/>} title={isEn ? "Reduce motion" : "Giảm hiệu ứng chuyển động"} description={isEn ? "Limit page and component animations." : "Hạn chế hoạt ảnh chuyển trang và hiệu ứng thành phần."} control={<Toggle label={isEn ? "Reduce motion" : "Giảm hiệu ứng chuyển động"} checked={preferences.reducedMotion} onChange={value => void togglePref("reducedMotion", value)}/>}/>
           <SettingRow icon={<SlidersHorizontal size={18}/>} title={isEn ? "Compact layout" : "Chế độ hiển thị gọn"} description={isEn ? "Use tighter spacing for content lists." : "Thu gọn khoảng cách để xem được nhiều nội dung hơn."} control={<Toggle label={isEn ? "Compact layout" : "Chế độ hiển thị gọn"} checked={preferences.compactMode} onChange={value => void togglePref("compactMode", value)}/>}/>
           <div className="settings-subsection"><h3><BookOpen size={17} aria-hidden="true"/>{isEn ? "Text size" : "Cỡ chữ"}</h3><div className="settings-choice-grid">{([{value:"small",label:isEn?"Small":"Nhỏ"},{value:"normal",label:isEn?"Default":"Mặc định"},{value:"large",label:isEn?"Large":"Lớn"}] as const).map(choice => <button key={choice.value} aria-pressed={preferences.fontScale === choice.value} className={`settings-choice ${preferences.fontScale === choice.value ? "selected" : ""}`} type="button" onClick={() => void updatePreferences({fontScale:choice.value}).then(() => notify("success", isEn ? "Text size saved." : "Đã lưu cỡ chữ.")).catch(() => notify("error", isEn ? "Could not save text size." : "Không thể lưu cỡ chữ."))}>{choice.label}{preferences.fontScale === choice.value && <Check size={15} aria-hidden="true"/>}</button>)}</div></div>
         </div>}
 
         {section === "redeem" && <div className="settings-group-stack">
-          <div className="redeem-status-card">
-            <div className="redeem-status-copy">
-              <span>{isEn ? "Current plan" : "Gói hiện tại"}</span>
-              <strong>
-                {userRank === "premium" ? (
-                  <>
-                    <Crown size={17} aria-hidden="true" />
-                    {isEn ? "STP Premium" : "STP Premium"}
-                  </>
-                ) : (isEn ? "Free" : "Miễn phí (Free)")}
-              </strong>
-              <span>
-                {userRank === "premium"
-                  ? (premiumExpiresAtMs === null
-                    ? (isEn ? "Unlimited duration" : "Hiệu lực: không giới hạn")
-                    : `${isEn ? "Expires:" : "Hết hạn lúc:"} ${new Date(premiumExpiresAtMs).toLocaleString(isEn ? "en-US" : "vi-VN", {
-                        day: "2-digit",
-                        month: "2-digit",
-                        year: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}`)
-                  : (isEn ? "Enter a valid code below to receive Premium." : "Nhập mã code hợp lệ bên dưới để nhận nâng cấp Premium.")}
-              </span>
-            </div>
-            <span className={`badge ${userRank === "premium" ? "tool-premium-badge" : ""}`}>
-              {userRank === "premium" ? "Premium" : "Free"}
-            </span>
-          </div>
-
           <form className="settings-subsection" onSubmit={(event) => void handleRedeemCode(event)}>
-            <h3><Ticket size={17} aria-hidden="true"/>{isEn ? "Enter redeem code" : "Nhập mã Redeem code"}</h3>
-            <p>
-              {isEn
-                ? "Each member can redeem a given code once while it is active, unexpired, and still has slots available. Active timed Premium stacks automatically."
-                : "Mỗi tài khoản chỉ được nhập 1 lần cho mỗi mã code khi mã còn hạn và còn slot. Nếu bạn đang có Premium có thời hạn, thời gian thưởng sẽ được cộng dồn tự động."}
-            </p>
             <div className="redeem-form-row">
               <input
                 id="settings-redeem-input"
@@ -664,9 +692,9 @@ export default function SettingsPage() {
 
         {section === "support" && <div className="settings-group-stack">
           <Link href="/about" className="settings-link-row"><span><BookOpen size={18} aria-hidden="true"/>{isEn ? "About STP" : "Giới thiệu STP"}</span><ChevronRight size={16} aria-hidden="true"/></Link>
+          <Link href="/faq" className="settings-link-row"><span><HelpCircle size={18} aria-hidden="true"/>{isEn ? "FAQ - Frequently asked questions" : "FAQ - Câu hỏi thường gặp"}</span><ChevronRight size={16} aria-hidden="true"/></Link>
           <Link href="/privacy" className="settings-link-row"><span><ShieldCheck size={18} aria-hidden="true"/>{isEn ? "Privacy policy" : "Chính sách quyền riêng tư"}</span><ChevronRight size={16} aria-hidden="true"/></Link>
           <Link href="/terms" className="settings-link-row"><span><KeyRound size={18} aria-hidden="true"/>{isEn ? "Terms of use" : "Điều khoản sử dụng"}</span><ChevronRight size={16} aria-hidden="true"/></Link>
-          <div className="settings-version"><strong>STP — Share Training Points</strong><span>Community platform for students · Not an official TDTU website.</span><span>{isEn ? "Manage your data carefully. Never share your password or verification codes." : "Hãy bảo vệ dữ liệu cá nhân. Không chia sẻ mật khẩu hoặc mã xác minh."}</span></div>
         </div>}
       </section>
     </div>
@@ -687,9 +715,56 @@ export default function SettingsPage() {
       cancelLabel={isEn ? "Cancel" : "Hủy"}
       tone={confirmAction === "delete" ? "danger" : "primary"}
       busy={busy}
+      confirmDisabled={hasPasswordProvider && reauthPassword.length === 0}
       onConfirm={() => void (confirmAction === "delete" ? executeRequestDeletion() : executeRevokeSessions())}
-      onClose={() => { if (!busy) setConfirmAction(null); }}
-    />
+      onClose={closeConfirmModal}
+    >
+      {hasPasswordProvider ? (
+        <div className="field" style={{ marginTop: 4 }}>
+          <label htmlFor="settings-reauth-password">
+            {isEn ? "Enter your password to confirm" : "Nhập mật khẩu để xác nhận"}
+          </label>
+          <div className="settings-password-field">
+            <input
+              id="settings-reauth-password"
+              type={showReauthPassword ? "text" : "password"}
+              value={reauthPassword}
+              disabled={busy}
+              autoFocus
+              autoComplete="current-password"
+              placeholder={isEn ? "Current password" : "Mật khẩu hiện tại"}
+              onChange={(event) => {
+                setReauthPassword(event.target.value);
+                if (reauthError) setReauthError("");
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && reauthPassword.length > 0 && !busy) {
+                  event.preventDefault();
+                  void (confirmAction === "delete" ? executeRequestDeletion() : executeRevokeSessions());
+                }
+              }}
+            />
+            <button
+              type="button"
+              aria-label={showReauthPassword ? (isEn ? "Hide password" : "Ẩn mật khẩu") : (isEn ? "Show password" : "Hiện mật khẩu")}
+              onClick={() => setShowReauthPassword((value) => !value)}
+            >
+              {showReauthPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+            </button>
+          </div>
+          {reauthError && <div className="alert" role="alert" style={{ marginTop: 8 }}>{reauthError}</div>}
+        </div>
+      ) : (
+        <div className="settings-note" style={{ marginTop: 4 }}>
+          <ShieldCheck size={16} aria-hidden="true" />
+          <span>
+            {isEn
+              ? "Your account signs in with Google only and has no password set. Click confirm to continue."
+              : "Tài khoản này chỉ đăng nhập bằng Google (chưa có mật khẩu riêng). Nhấn xác nhận để tiếp tục."}
+          </span>
+        </div>
+      )}
+    </ConfirmModal>
   </>;
 }
 

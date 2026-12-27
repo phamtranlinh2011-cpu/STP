@@ -6,18 +6,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   CalendarDays,
-  ChevronDown,
   Coffee,
   Coins,
   GraduationCap,
   HeartHandshake,
-  HelpCircle,
   Lightbulb,
   Minus,
   Plus,
   RefreshCw,
-  Search,
-  ShieldCheck,
   Target,
   UserRound,
   Users,
@@ -28,11 +24,6 @@ import { ErrorState } from "@/components/ui/error-state";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Pagination, scrollToListAnchor } from "@/components/ui/pagination";
 import { useApp } from "@/components/providers/app-provider";
-import {
-  FAQ_CATEGORIES,
-  FAQ_ENTRIES,
-  type FaqCategoryId,
-} from "@/lib/about/faq-data";
 import {
   fetchDonationTransparency,
   type DonationLedgerItem,
@@ -48,15 +39,6 @@ import { formatDate } from "@/lib/utils";
 
 const PUBLIC_LEDGER_PAGE_SIZE = 5;
 
-function normalizeSearchText(value: string): string {
-  return value
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/đ/g, "d")
-    .trim();
-}
-
 export default function AboutPage() {
   const { locale, userRole } = useApp();
   const isEn = locale === "en";
@@ -70,13 +52,6 @@ export default function AboutPage() {
   const ledgerAnchorRef = useRef<HTMLDivElement | null>(null);
   const [loadingDonate, setLoadingDonate] = useState(true);
   const [donateError, setDonateError] = useState("");
-
-  const [faqCategory, setFaqCategory] = useState<"all" | FaqCategoryId>("all");
-  const [faqSearch, setFaqSearch] = useState("");
-  const [openFaqIds, setOpenFaqIds] = useState<Record<string, boolean>>({
-    "official-tdtu": true,
-    "donate-purpose": true,
-  });
 
   const loadTransparency = useCallback(async () => {
     await Promise.resolve();
@@ -107,45 +82,6 @@ export default function AboutPage() {
       active = false;
     };
   }, [loadTransparency]);
-
-  const filteredFaqs = useMemo(() => {
-    const queryNorm = normalizeSearchText(faqSearch);
-    return FAQ_ENTRIES.filter((item) => {
-      if (faqCategory !== "all" && item.category !== faqCategory) return false;
-      if (!queryNorm) return true;
-      const haystack = normalizeSearchText(
-        `${item.questionVi} ${item.answerVi} ${item.questionEn} ${item.answerEn}`,
-      );
-      return haystack.includes(queryNorm);
-    });
-  }, [faqCategory, faqSearch]);
-
-  const allFilteredOpen = useMemo(
-    () =>
-      filteredFaqs.length > 0 &&
-      filteredFaqs.every((entry) => Boolean(openFaqIds[entry.id])),
-    [filteredFaqs, openFaqIds],
-  );
-
-  function toggleFaq(id: string) {
-    setOpenFaqIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  }
-
-  function toggleAllFiltered() {
-    if (allFilteredOpen) {
-      setOpenFaqIds((prev) => {
-        const next = { ...prev };
-        for (const item of filteredFaqs) next[item.id] = false;
-        return next;
-      });
-      return;
-    }
-    setOpenFaqIds((prev) => {
-      const next = { ...prev };
-      for (const item of filteredFaqs) next[item.id] = true;
-      return next;
-    });
-  }
 
   const ledgerTotalPages = Math.max(1, Math.ceil(ledger.length / PUBLIC_LEDGER_PAGE_SIZE));
   const currentLedgerPage = Math.min(ledgerPage, ledgerTotalPages);
@@ -278,15 +214,20 @@ export default function AboutPage() {
                 ? "STP is an independent student community project. It is not the official website of Ton Duc Thang University and does not represent the university. The TDTU logo is displayed only in a small size to identify the student community context."
                 : "STP là dự án cộng đồng độc lập do sinh viên thực hiện, không phải website chính thức của Trường Đại học Tôn Đức Thắng và không đại diện cho nhà trường. Logo TDTU được hiển thị ở kích thước nhỏ để nhận diện bối cảnh cộng đồng sinh viên."}
             </p>
-            <a
-              className="text-link"
-              href="https://tdtu.edu.vn/"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {isEn ? "Official TDTU website" : "Website chính thức TDTU"}{" "}
-              <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
-            </a>
+            <div className="toolbar" style={{ marginTop: 8 }}>
+              <a
+                className="text-link"
+                href="https://tdtu.edu.vn/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {isEn ? "Official TDTU website" : "Website chính thức TDTU"}{" "}
+                <ArrowUpRight size={13} style={{ verticalAlign: "middle" }} />
+              </a>
+              <Link className="text-link" href="/faq">
+                {isEn ? "FAQ — Frequently asked questions" : "FAQ — Câu hỏi thường gặp"}
+              </Link>
+            </div>
           </section>
         </div>
 
@@ -595,164 +536,6 @@ export default function AboutPage() {
             </div>
           </div>
         )}
-      </section>
-
-      <section id="faq" className="card card-pad" style={{ marginTop: 22 }}>
-        <div className="panel-head" style={{ flexWrap: "wrap", gap: 12 }}>
-          <div>
-            <span className="eyebrow">
-              {isEn ? "FREQUENTLY ASKED QUESTIONS" : "FAQ – CÂU HỎI THƯỜNG GẶP"}
-            </span>
-            <h2 className="section-title" style={{ marginTop: 4 }}>
-              {isEn
-                ? `Answers about STP (${FAQ_ENTRIES.length} questions)`
-                : `Giải đáp thắc mắc về STP (${FAQ_ENTRIES.length} câu hỏi)`}
-            </h2>
-            <p className="section-subtitle">
-              {isEn
-                ? "Search by keyword or filter by topic to understand how STP works, moderation, privacy, and server funding."
-                : "Tìm nhanh theo từ khóa hoặc lọc theo nhóm chủ đề về tài khoản, DRL, kiểm duyệt tài liệu, bảo mật và đóng góp."}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={toggleAllFiltered}
-            disabled={filteredFaqs.length === 0}
-          >
-            {allFilteredOpen
-              ? isEn
-                ? "Collapse all"
-                : "Thu gọn tất cả"
-              : isEn
-                ? "Expand all"
-                : "Mở tất cả"}
-          </button>
-        </div>
-
-        <div className="faq-controls">
-          <div className="search-wrap" style={{ maxWidth: 420 }}>
-            <Search size={16} aria-hidden="true" />
-            <input
-              type="search"
-              className="search-input"
-              value={faqSearch}
-              onChange={(e) => setFaqSearch(e.target.value)}
-              placeholder={
-                isEn
-                  ? "Search questions (e.g., TDTU, materials, privacy, 550k)..."
-                  : "Tìm câu hỏi (vd: TDTU, tài liệu, báo cáo, dữ liệu, 550.000)..."
-              }
-              aria-label={isEn ? "Search FAQ questions" : "Tìm kiếm câu hỏi thường gặp"}
-            />
-          </div>
-
-          <div
-            className="faq-category-tabs"
-            role="tablist"
-            aria-label={isEn ? "FAQ categories" : "Nhóm câu hỏi thường gặp"}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={faqCategory === "all"}
-              className={`faq-cat-btn ${faqCategory === "all" ? "is-active" : ""}`}
-              onClick={() => setFaqCategory("all")}
-            >
-              {isEn ? `All (${FAQ_ENTRIES.length})` : `Tất cả (${FAQ_ENTRIES.length})`}
-            </button>
-            {FAQ_CATEGORIES.map((cat) => {
-              const count = FAQ_ENTRIES.filter((item) => item.category === cat.id).length;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={faqCategory === cat.id}
-                  className={`faq-cat-btn ${faqCategory === cat.id ? "is-active" : ""}`}
-                  onClick={() => setFaqCategory(cat.id)}
-                >
-                  {isEn ? cat.labelEn : cat.labelVi} ({count})
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {filteredFaqs.length === 0 ? (
-          <div style={{ textAlign: "center", paddingBottom: 16 }}>
-            <EmptyState
-              icon={HelpCircle}
-              title={isEn ? "No matching questions" : "Không tìm thấy câu hỏi phù hợp"}
-              description={
-                isEn
-                  ? "Try clearing the search filter or choosing another category."
-                  : "Hãy thử từ khóa khác hoặc chọn lại nhóm Tất cả."
-              }
-            />
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() => {
-                setFaqSearch("");
-                setFaqCategory("all");
-              }}
-            >
-              {isEn ? "Reset filters" : "Xóa bộ lọc"}
-            </button>
-          </div>
-        ) : (
-          <div className="faq-list">
-            {filteredFaqs.map((item, idx) => {
-              const isOpen = Boolean(openFaqIds[item.id]);
-              const catInfo = FAQ_CATEGORIES.find((cat) => cat.id === item.category);
-              const questionText = isEn ? item.questionEn : item.questionVi;
-              const answerText = isEn ? item.answerEn : item.answerVi;
-              const panelId = `faq-panel-${item.id}`;
-              return (
-                <div className={`faq-item ${isOpen ? "is-open" : ""}`} key={item.id}>
-                  <button
-                    type="button"
-                    className="faq-trigger"
-                    aria-expanded={isOpen}
-                    aria-controls={panelId}
-                    onClick={() => toggleFaq(item.id)}
-                  >
-                    <span className="faq-index">
-                      {String(idx + 1).padStart(2, "0")}
-                    </span>
-                    <span className="faq-question-wrap">
-                      <span className="faq-question">{questionText}</span>
-                      <span className="faq-topic">
-                        {catInfo ? (isEn ? catInfo.labelEn : catInfo.labelVi) : ""}
-                      </span>
-                    </span>
-                    <ChevronDown size={18} className="faq-chevron" aria-hidden="true" />
-                  </button>
-                  {isOpen && (
-                    <div id={panelId} className="faq-answer">
-                      <p>{answerText}</p>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="faq-footer-note">
-          <ShieldCheck size={16} aria-hidden="true" />
-          <span>
-            {isEn ? "Want deeper legal details? Review our " : "Cần xem chi tiết quy định pháp lý? Đọc thêm "}
-            <Link className="text-link" href="/terms">
-              {isEn ? "Terms of Service" : "Điều khoản sử dụng"}
-            </Link>
-            {" · "}
-            <Link className="text-link" href="/privacy">
-              {isEn ? "Privacy Policy" : "Chính sách bảo mật"}
-            </Link>
-          </span>
-        </div>
       </section>
     </>
   );

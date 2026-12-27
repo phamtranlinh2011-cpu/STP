@@ -1038,17 +1038,6 @@ export default function AdminMonitoringPage() {
             {tsError && <div className="alert" role="alert" style={{ marginBottom: 12 }}>{tsError}</div>}
             {tsMessage && <div className="alert success" role="status" style={{ marginBottom: 12 }}>{tsMessage}</div>}
 
-            {!metrics.configuration.serverAuthReady && (
-              <div className="settings-note" style={{ marginBottom: 14 }}>
-                <Lock size={16} aria-hidden="true" />
-                <span>
-                  {isEn
-                    ? "To fully enforce anti-bot verification on /api/register, configure FIREBASE_SERVICE_ACCOUNT_JSON and IDENTIFIER_HASH_SECRET in hosting Secrets first. Enabling enforcement without them will pause new sign-ups (HTTP 503)."
-                    : "Để chặn bot thực sự trên máy chủ đăng ký (/api/register), cần cấu hình FIREBASE_SERVICE_ACCOUNT_JSON và IDENTIFIER_HASH_SECRET trong Secrets. Chỉ nên bật chế độ bắt buộc sau khi đã đặt đủ 2 biến này, nếu không biểu mẫu đăng ký sẽ tạm khóa."}
-                </span>
-              </div>
-            )}
-
             {!isSuperAdmin ? (
               <div className="settings-note">
                 <Lock size={16} aria-hidden="true" />

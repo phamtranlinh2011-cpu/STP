@@ -1155,7 +1155,12 @@ service cloud.firestore {
       allow update: if isValidRedeemCodeId(codeId) && (
         (
           isSuperAdmin()
-          && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'maxSlots', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['durationKey', 'durationSeconds', 'expiryKey', 'expiresAt', 'active', 'maxSlots', 'updatedAt'])
+          && isValidRedeemDuration(incoming().durationKey, incoming().durationSeconds)
+          && (
+            (incoming().expiryKey == existing().expiryKey && incoming().expiresAt == existing().expiresAt)
+            || isValidRedeemExpiry(incoming().expiryKey, incoming().expiresAt)
+          )
           && incoming().active is bool
           && incoming().maxSlots is int
           && incoming().maxSlots >= existing().usedSlots
