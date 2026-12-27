@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -91,15 +92,16 @@ function docTimestampMs(value: unknown): number {
   return 0;
 }
 
-const GUEST_OPEN_PATHS = new Set(["/", "/about", "/faq", "/terms", "/privacy", "/news", "/opportunities", "/tools", "/materials", "/forum"]);
+const GUEST_OPEN_PATHS = new Set(["/", "/about", "/faq", "/terms", "/privacy", "/news", "/opportunities", "/tools", "/materials", "/forum", "/tdtu/nghidinh"]);
 const LEGAL_OPEN_PATHS = new Set(["/terms", "/privacy"]);
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, authLoading, accountReady, accountStatus, userRole, userRank, memberId, mustChangePassword, theme, locale, preferences, setTheme, setLocale, t } = useApp();
+  const { user, authLoading, accountReady, accountStatus, userRole, userRank, memberId, avatarUrl, mustChangePassword, theme, locale, preferences, setTheme, setLocale, t } = useApp();
   const isSuspended = Boolean(user && accountStatus === "suspended");
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
   const [newPostCounts, setNewPostCounts] = useState<Record<FeedSectionKey, number>>(EMPTY_FEED_COUNTS);
   const [preferenceError, setPreferenceError] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -261,6 +263,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   const display = user?.displayName || user?.email || (locale === "en" ? "Member" : "Thành viên");
   const avatarLabel = initials(user?.displayName || user?.email?.split("@")[0]);
+  const showAvatarImage = Boolean(user && avatarUrl && brokenAvatarUrl !== avatarUrl);
   const isActive = (href: string) => href === "/" ? pathname === "/" : pathname.startsWith(href);
   const isGuestAllowed = GUEST_OPEN_PATHS.has(pathname);
   const isLegalAllowed = LEGAL_OPEN_PATHS.has(pathname);
@@ -295,7 +298,9 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       </nav>
       <div className="sidebar-bottom">
         <div style={{display:"flex",alignItems:"center",gap:10,padding:"17px 8px 0"}}>
-          <div className="avatar" aria-hidden="true">{avatarLabel}</div>
+          <div className="avatar" aria-hidden="true">
+            {showAvatarImage ? <Image src={avatarUrl!} alt="" width={36} height={36} unoptimized className="avatar-image" onError={() => setBrokenAvatarUrl(avatarUrl)} /> : avatarLabel}
+          </div>
           <div style={{minWidth:0,flex:1}}>
             <div className="sidebar-user-name">
               <strong>{display}</strong>
@@ -325,7 +330,9 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           {!isSuspended && <GlobalSearch />}
           <button type="button" className="lang-button" onClick={() => { setPreferenceError(""); void setLocale(locale === "vi" ? "en" : "vi").catch(() => setPreferenceError(locale === "vi" ? "Could not save language preference." : "Không thể lưu tùy chọn ngôn ngữ.")); }} aria-label={locale === "en" ? "Change language to Vietnamese" : "Đổi ngôn ngữ sang tiếng Anh"}><Languages size={14} aria-hidden="true" style={{verticalAlign:"middle",marginRight:5}}/>{locale.toUpperCase()}</button>
           <button type="button" className="icon-button" onClick={() => { setPreferenceError(""); void setTheme(theme === "light" ? "dark" : "light").catch(() => setPreferenceError(locale === "en" ? "Could not save theme preference." : "Không thể lưu tùy chọn giao diện.")); }} aria-label={locale === "en" ? "Toggle light and dark theme" : "Đổi giao diện sáng và tối"}>{theme === "light" ? <Moon size={17} aria-hidden="true"/> : <Sun size={17} aria-hidden="true"/>}</button>
-          <Link href={user ? profileHref : "/login"} className="avatar" title={user ? display : (locale === "en" ? "Sign in" : "Đăng nhập")} aria-label={user ? (locale === "en" ? `Open profile for ${display}` : `Mở hồ sơ của ${display}`) : (locale === "en" ? "Sign in" : "Đăng nhập")}>{avatarLabel}</Link>
+          <Link href={user ? profileHref : "/login"} className="avatar" title={user ? display : (locale === "en" ? "Sign in" : "Đăng nhập")} aria-label={user ? (locale === "en" ? `Open profile for ${display}` : `Mở hồ sơ của ${display}`) : (locale === "en" ? "Sign in" : "Đăng nhập")}>
+            {showAvatarImage ? <Image src={avatarUrl!} alt="" width={36} height={36} unoptimized className="avatar-image" onError={() => setBrokenAvatarUrl(avatarUrl)} /> : avatarLabel}
+          </Link>
           {preferenceError && <span role="alert" className="topbar-preference-error">{preferenceError}</span>}
         </div>
       </header>

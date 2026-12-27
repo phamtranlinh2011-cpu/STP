@@ -21,11 +21,11 @@ import {
   isPermissionDeniedError,
   maskStudentId,
   normalizeDisplayName,
-  normalizeUserRank,
   resolveAdminRole,
   resolveSyncedVerificationStatus,
   type UserRank,
 } from "./onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "../redeem-code.mjs";
 import { isFirebaseAdminAvailable } from "../server-capabilities";
 
 export {
@@ -152,7 +152,7 @@ export async function ensureClientMemberOnboarding(
         return {
           memberId,
           role,
-          rank: normalizeUserRank(userData.rank),
+          rank: resolveEffectiveUserRank(userData.rank, userData.premiumExpiresAt),
           status: userData.status === "suspended" ? "suspended" : "active",
           fullName: normalizeDisplayName(
             typeof userData.fullName === "string" ? userData.fullName : currentUser.displayName,
@@ -265,7 +265,7 @@ async function runOnboardingRepairTransaction(
       return {
         memberId: existingMemberId,
         role: existingRole,
-        rank: normalizeUserRank(existingUser.rank),
+        rank: resolveEffectiveUserRank(existingUser.rank, existingUser.premiumExpiresAt),
         status: "active" as const,
         fullName: existingRawFullName,
         preferences: existingUser.preferences as Record<string, unknown>,
@@ -383,7 +383,7 @@ async function runOnboardingRepairTransaction(
       });
     }
 
-    const resolvedRank = normalizeUserRank(existingUser?.rank);
+    const resolvedRank = resolveEffectiveUserRank(existingUser?.rank, existingUser?.premiumExpiresAt);
 
     if (!resolvedPublicSnap?.exists()) {
       if (assignedCounterNum !== null) {

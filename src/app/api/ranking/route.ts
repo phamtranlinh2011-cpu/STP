@@ -66,6 +66,7 @@ async function loadRanking(): Promise<RankingPayload> {
         fullName: typeof data.fullName === "string" ? data.fullName : undefined,
         memberId: typeof data.memberId === "string" ? data.memberId : undefined,
         rank: data.rank,
+        premiumExpiresAt: data.premiumExpiresAt,
         status: typeof data.status === "string" ? data.status : undefined,
       };
     }

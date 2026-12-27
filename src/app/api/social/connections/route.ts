@@ -4,8 +4,8 @@ import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 import {
   isActivePrivateUserData,
   isBootstrappedSuperAdminIdentity,
-  normalizeUserRank,
 } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "@/lib/redeem-code.mjs";
 import { isSafeInlineImageDataUrl } from "@/lib/image-optimizer";
 import { signStoragePath, storagePathFromValue } from "@/lib/media-server";
 import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
@@ -208,7 +208,7 @@ export async function GET(request: Request) {
           memberId: mid,
           fullName: String(pub.get("fullName") || userSnap.get("fullName") || "STP Member"),
           username: String(pub.get("username") || userSnap.get("username") || "member"),
-          rank: normalizeUserRank(userSnap.get("rank") ?? pub.get("rank")),
+          rank: resolveEffectiveUserRank(userSnap.get("rank") ?? pub.get("rank"), userSnap.get("premiumExpiresAt")),
           studentVerified: pub.get("studentVerified") === true,
           avatarUrl,
         };

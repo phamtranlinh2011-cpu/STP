@@ -6,6 +6,7 @@ import {
   isBootstrappedSuperAdminIdentity,
   normalizeUserRank,
 } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "@/lib/redeem-code.mjs";
 
 export const runtime = "nodejs";
 
@@ -81,7 +82,7 @@ export async function POST(request: Request) {
           reviewerUid: decoded.uid,
         });
         return {
-          rank: normalizeUserRank(targetUserSnap.get("rank")),
+          rank: resolveEffectiveUserRank(targetUserSnap.get("rank"), targetUserSnap.get("premiumExpiresAt")),
           requestStatus: "rejected" as const,
         };
       }

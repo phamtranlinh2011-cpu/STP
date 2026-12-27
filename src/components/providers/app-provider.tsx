@@ -10,6 +10,7 @@ import { ensureClientMemberOnboarding, isCompletePrivateUserRecord, resolveAdmin
 import { type UserRank } from "@/lib/firebase/onboarding-helpers.mjs";
 import { resolveEffectiveUserRank, toMillisOrNull } from "@/lib/redeem-code.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
+import { isSafeInlineImageDataUrl } from "@/lib/image-optimizer";
 import { dictionaries, type Locale } from "@/lib/i18n";
 
 type Theme = "light" | "dark" | "system";
@@ -138,6 +139,7 @@ type AppContextValue = {
   userRank: UserRank;
   premiumExpiresAtMs: number | null;
   memberId: string | null;
+  avatarUrl: string | null;
   mustChangePassword: boolean;
   theme: Theme;
   locale: Locale;
@@ -145,6 +147,7 @@ type AppContextValue = {
   t: (key: keyof typeof dictionaries.vi) => string;
   setTheme: (theme: Theme) => Promise<void>;
   setLocale: (locale: Locale) => Promise<void>;
+  setAvatarUrl: (url: string | null, storagePath?: string | null) => void;
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
 };
 
@@ -188,6 +191,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [userRank, setUserRank] = useState<UserRank>("free");
   const [premiumExpiresAtMs, setPremiumExpiresAtMs] = useState<number | null>(null);
   const [memberId, setMemberId] = useState<string | null>(null);
+  const [avatarUrl, setAvatarUrlState] = useState<string | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const preferencesRef = useRef<UserPreferences>(preferences);
@@ -198,7 +202,80 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const lastSyncedUid = useRef<string | null>(null);
   const lastEnsuredUid = useRef<string | null>(null);
   const lastDowngradedProfileKey = useRef<string | null>(null);
+  const lastAvatarSourceRef = useRef<string>("");
+  const avatarResolveGenRef = useRef(0);
   const authEventGeneration = useRef(0);
+
+  const setAvatarUrl = useCallback((nextUrl: string | null, storagePath?: string | null) => {
+    avatarResolveGenRef.current += 1;
+    if (typeof storagePath === "string" && storagePath.trim()) {
+      lastAvatarSourceRef.current = storagePath.trim();
+    } else if (nextUrl && (isSafeInlineImageDataUrl(nextUrl) || (nextUrl.startsWith("https://") && !nextUrl.includes("storage.googleapis.com")))) {
+      lastAvatarSourceRef.current = nextUrl;
+    } else if (!nextUrl) {
+      lastAvatarSourceRef.current = "";
+    }
+    setAvatarUrlState(nextUrl);
+  }, []);
+
+  const syncAvatarFromUserDoc = useCallback((targetUser: User, rawAvatar: unknown) => {
+    const raw = typeof rawAvatar === "string" ? rawAvatar.trim() : "";
+    if (!raw) {
+      avatarResolveGenRef.current += 1;
+      lastAvatarSourceRef.current = "";
+      setAvatarUrlState(null);
+      return;
+    }
+    if (isSafeInlineImageDataUrl(raw) || (raw.startsWith("https://") && !raw.includes("storage.googleapis.com"))) {
+      avatarResolveGenRef.current += 1;
+      lastAvatarSourceRef.current = raw;
+      setAvatarUrlState(raw);
+      return;
+    }
+    if (!raw.startsWith(`avatars/${targetUser.uid}/`)) {
+      avatarResolveGenRef.current += 1;
+      lastAvatarSourceRef.current = "";
+      setAvatarUrlState(null);
+      return;
+    }
+    if (lastAvatarSourceRef.current === raw) return;
+    lastAvatarSourceRef.current = raw;
+    const gen = ++avatarResolveGenRef.current;
+    void (async () => {
+      try {
+        const canSign = await isFirebaseAdminAvailable();
+        if (!canSign || gen !== avatarResolveGenRef.current) {
+          if (gen === avatarResolveGenRef.current && lastAvatarSourceRef.current === raw) {
+            lastAvatarSourceRef.current = "";
+          }
+          return;
+        }
+        const token = await targetUser.getIdToken();
+        if (gen !== avatarResolveGenRef.current) return;
+        const response = await fetch("/api/media/sign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ includeSelfAvatar: true }),
+          cache: "no-store",
+        });
+        if (gen !== avatarResolveGenRef.current) return;
+        if (!response.ok) {
+          if (lastAvatarSourceRef.current === raw) lastAvatarSourceRef.current = "";
+          return;
+        }
+        const data = (await response.json().catch(() => null)) as { selfAvatarUrl?: unknown } | null;
+        const signed = typeof data?.selfAvatarUrl === "string" && data.selfAvatarUrl.trim() ? data.selfAvatarUrl.trim() : null;
+        setAvatarUrlState(signed);
+        if (!signed && lastAvatarSourceRef.current === raw) {
+          lastAvatarSourceRef.current = "";
+        }
+      } catch {
+        if (gen === avatarResolveGenRef.current && lastAvatarSourceRef.current === raw) {
+          lastAvatarSourceRef.current = "";
+        }
+      }
+    })();
+  }, []);
 
   const syncExpiredPublicRank = useCallback(async (uid: string, targetMemberId: string | null, rawRank: unknown, expiresAtMs: number | null) => {
     if (!db || !targetMemberId || !/^[0-9]{6}$/.test(targetMemberId) || targetMemberId === "000000") return;
@@ -250,6 +327,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUserRank("free");
         setPremiumExpiresAtMs(null);
         setMemberId(null);
+        avatarResolveGenRef.current += 1;
+        lastAvatarSourceRef.current = "";
+        setAvatarUrlState(null);
         setMustChangePassword(false);
         setAccountReady(true);
         const guestPreferences = normalizePreferences({ ...DEFAULT_PREFERENCES, ...readGuestPreferences() });
@@ -268,6 +348,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUserRank("free");
         setPremiumExpiresAtMs(null);
         setMemberId(null);
+        avatarResolveGenRef.current += 1;
+        lastAvatarSourceRef.current = "";
+        setAvatarUrlState(null);
         setMustChangePassword(false);
         setAccountReady(!current.emailVerified || !db);
         const cachedUserPrefs = readUserLocalPreferences(current.uid).prefs;
@@ -376,6 +459,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ...localEntry.prefs,
           });
           setMemberId(existingMemberId);
+          syncAvatarFromUserDoc(current, existingData?.avatarUrl);
           const resolvedStatus = normalizeAccountStatus(existingData?.status);
           setAccountStatus(resolvedStatus);
           const resolvedExpiryMs = toMillisOrNull(existingData?.premiumExpiresAt);
@@ -437,7 +521,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => { authEventGeneration.current += 1; unsubscribe(); };
-  }, [applyPreferencesState, syncExpiredPublicRank]);
+  }, [applyPreferencesState, syncAvatarFromUserDoc, syncExpiredPublicRank]);
 
   useEffect(() => {
     if (!db || !user || !user.emailVerified || !accountReady) return;
@@ -451,6 +535,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (nextStatus === "suspended") {
           setUserRole(null);
         }
+        syncAvatarFromUserDoc(user, data?.avatarUrl);
         const nextExpiryMs = toMillisOrNull(data?.premiumExpiresAt);
         setPremiumExpiresAtMs(nextExpiryMs);
         setUserRank(resolveEffectiveUserRank(data?.rank, data?.premiumExpiresAt));
@@ -466,7 +551,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
       () => undefined,
     );
-  }, [user, accountReady, memberId, syncExpiredPublicRank]);
+  }, [user, accountReady, memberId, syncAvatarFromUserDoc, syncExpiredPublicRank]);
 
   useEffect(() => {
     if (userRank !== "premium" || premiumExpiresAtMs === null) return;
@@ -600,11 +685,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setLocale = useCallback(async (value: Locale) => updatePreferences({ locale: value }), [updatePreferences]);
 
   const value = useMemo<AppContextValue>(() => ({
-    user, authLoading, accountReady, accountStatus, userRole, userRank, premiumExpiresAtMs, memberId, mustChangePassword,
+    user, authLoading, accountReady, accountStatus, userRole, userRank, premiumExpiresAtMs, memberId, avatarUrl, mustChangePassword,
     theme: preferences.theme, locale: preferences.locale, preferences,
     t: key => dictionaries[preferences.locale][key] ?? dictionaries.vi[key],
-    setTheme, setLocale, updatePreferences,
-  }), [user, authLoading, accountReady, accountStatus, userRole, userRank, premiumExpiresAtMs, memberId, mustChangePassword, preferences, setTheme, setLocale, updatePreferences]);
+    setTheme, setLocale, setAvatarUrl, updatePreferences,
+  }), [user, authLoading, accountReady, accountStatus, userRole, userRank, premiumExpiresAtMs, memberId, avatarUrl, mustChangePassword, preferences, setTheme, setLocale, setAvatarUrl, updatePreferences]);
 
   return <AppContext.Provider value={value}>
     <MotionConfig reducedMotion={preferences.reducedMotion ? "always" : "user"}>

@@ -9,6 +9,7 @@ export type RankingProfileInput = {
   fullName?: string;
   memberId?: string;
   rank?: unknown;
+  premiumExpiresAt?: unknown;
   status?: string;
 };
 

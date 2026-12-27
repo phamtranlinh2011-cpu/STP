@@ -12,8 +12,8 @@ import {
   AI_DAILY_LIMIT_FREE,
   isActivePrivateUserData,
   isBootstrappedSuperAdminIdentity,
-  normalizeUserRank,
 } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "@/lib/redeem-code.mjs";
 import {
   buildAiUsageSummary,
   computeNextUsageCount,
@@ -109,7 +109,7 @@ function pruneStarterDailyUsage(dateKey: string): void {
 async function readOwnProfileViaRest(
   uid: string,
   idToken: string,
-): Promise<{ found: boolean; status: string; rank: string } | null> {
+): Promise<{ found: boolean; status: string; rank: string; premiumExpiresAt: string | null } | null> {
   const projectId = (process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || appletConfig.projectId || "").trim();
   const databaseId = (process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID || appletConfig.firestoreDatabaseId || "(default)").trim();
   if (!projectId) return null;
@@ -122,20 +122,28 @@ async function readOwnProfileViaRest(
       signal: AbortSignal.timeout(8_000),
     });
     if (res.status === 404) {
-      return { found: false, status: "", rank: "free" };
+      return { found: false, status: "", rank: "free", premiumExpiresAt: null };
     }
     if (!res.ok) return null;
     const payload = (await res.json().catch(() => null)) as {
       fields?: {
         status?: { stringValue?: unknown };
         rank?: { stringValue?: unknown };
+        premiumExpiresAt?: { timestampValue?: unknown; stringValue?: unknown; nullValue?: unknown };
       };
     } | null;
     if (!payload) return null;
+    const expField = payload.fields?.premiumExpiresAt;
+    const premiumExpiresAt = typeof expField?.timestampValue === "string"
+      ? expField.timestampValue
+      : typeof expField?.stringValue === "string"
+        ? expField.stringValue
+        : null;
     return {
       found: true,
       status: typeof payload.fields?.status?.stringValue === "string" ? payload.fields.status.stringValue : "",
       rank: typeof payload.fields?.rank?.stringValue === "string" ? payload.fields.rank.stringValue : "free",
+      premiumExpiresAt,
     };
   } catch {
     return null;
@@ -258,7 +266,7 @@ export async function POST(request: Request) {
         );
       }
 
-      const starterRank = isSuper ? "premium" : normalizeUserRank(profileRest?.rank);
+      const starterRank = isSuper ? "premium" : resolveEffectiveUserRank(profileRest?.rank, profileRest?.premiumExpiresAt);
       const starterIsPremium = starterRank === "premium";
       const burst = getEdgeBurstLimiter().consume(`ai-chat:${decoded.uid}`, {
         bucket: "ai-chat-uid",
@@ -410,7 +418,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const userRank = normalizeUserRank(profile.get("rank"));
+    const userRank = resolveEffectiveUserRank(profile.get("rank"), profile.get("premiumExpiresAt"));
     const isPremium = userRank === "premium";
     isPremiumUser = isPremium;
     activeDb = db;

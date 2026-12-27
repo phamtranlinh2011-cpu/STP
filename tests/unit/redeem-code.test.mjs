@@ -85,3 +85,46 @@ test("isRedeemCodeExpired handles unlimited and timestamp boundaries", () => {
   assert.equal(isRedeemCodeExpired(now, now), true);
   assert.equal(isRedeemCodeExpired(now - 1000, now), true);
 });
+
+test("server routes resolve expired Premium rank and redeem endpoint is strictly protected", async () => {
+  const fs = await import("node:fs");
+  const { classifyApiPolicy } = await import("../../src/lib/security/rate-limit-core.mjs");
+
+  const rankCheckedFiles = [
+    "../../src/app/api/chat/route.ts",
+    "../../src/app/api/bookmarks/route.ts",
+    "../../src/app/api/tools/[id]/access/route.ts",
+    "../../src/app/api/account/sync/route.ts",
+    "../../src/app/api/profile/[id]/route.ts",
+    "../../src/app/api/social/connections/route.ts",
+    "../../src/app/api/admin/users/rank/route.ts",
+    "../../src/lib/ranking-core.mjs",
+  ];
+  for (const relPath of rankCheckedFiles) {
+    const content = fs.readFileSync(new URL(relPath, import.meta.url), "utf8");
+    assert.match(content, /resolveEffectiveUserRank\(/, `${relPath} must use resolveEffectiveUserRank`);
+  }
+
+  const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
+  assert.match(chatRoute, /premiumExpiresAt/);
+
+  const redeemPolicy = classifyApiPolicy("/api/account/redeem", "POST");
+  assert.equal(redeemPolicy.bucket, "redeem");
+  assert.ok(redeemPolicy.limit <= 10);
+
+  const redeemRoute = fs.readFileSync(new URL("../../src/app/api/account/redeem/route.ts", import.meta.url), "utf8");
+  assert.match(redeemRoute, /enforceSharedUserRateLimit/);
+  assert.match(redeemRoute, /enforceSharedIpRateLimit/);
+  assert.match(redeemRoute, /CODE_UNAVAILABLE/);
+
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  const redeemBlock = rules.match(/match \/redeemCodes\/\{codeId\}\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(redeemBlock, "redeemCodes rule block must exist");
+  assert.match(redeemBlock[1], /allow get: if isValidRedeemCodeId\(codeId\) && isSuperAdmin\(\);/);
+  assert.match(redeemBlock[1], /allow create: if false;/);
+  assert.doesNotMatch(rules, /affectedKeys\(\)\.hasOnly\(\['rank', 'premiumExpiresAt', 'lastRedeemedCode', 'updatedAt'\]\)/);
+
+  const ciWorkflow = fs.readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(ciWorkflow, /java-version:\s*"25"/);
+});
+

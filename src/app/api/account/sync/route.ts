@@ -11,9 +11,9 @@ import {
   isBootstrappedSuperAdminIdentity,
   maskStudentId,
   normalizeDisplayName,
-  normalizeUserRank,
   resolveSyncedVerificationStatus,
 } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "@/lib/redeem-code.mjs";
 import {
   reserveNextMemberIdInTransaction,
   writeMemberCounterInTransaction,
@@ -233,7 +233,7 @@ export async function POST(request: Request) {
         studentId,
         currentStatus: privateData?.verificationStatus,
       });
-      const resolvedRank = normalizeUserRank(existingUser?.rank);
+      const resolvedRank = resolveEffectiveUserRank(existingUser?.rank, existingUser?.premiumExpiresAt);
       const isOfficialStudentVerified =
         resolvedVerificationStatus === VERIFICATION_STATUS.STUDENT_VERIFIED;
       const verifiedAt = FieldValue.serverTimestamp();
@@ -315,6 +315,9 @@ export async function POST(request: Request) {
         }
         if (existingUser.rank !== resolvedRank) {
           userPatch.rank = resolvedRank;
+          if (resolvedRank === "free" && existingUser.premiumExpiresAt !== undefined) {
+            userPatch.premiumExpiresAt = FieldValue.delete();
+          }
         }
         if (Boolean(existingUser.studentVerified) !== isOfficialStudentVerified) {
           userPatch.studentVerified = isOfficialStudentVerified;

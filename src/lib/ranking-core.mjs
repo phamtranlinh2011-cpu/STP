@@ -1,4 +1,4 @@
-import { normalizeUserRank } from "./firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "./redeem-code.mjs";
 
 export function computeContributionRanking(posts, materials, profilesByUid = {}, maxRows = 50) {
   const scores = new Map();
@@ -15,7 +15,7 @@ export function computeContributionRanking(posts, materials, profilesByUid = {},
       uid,
       name: (typeof profile?.fullName === "string" && profile.fullName.trim()) || fallbackName,
       memberId: typeof profile?.memberId === "string" && /^\d{6}$/.test(profile.memberId) ? profile.memberId : null,
-      rank: normalizeUserRank(profile?.rank),
+      rank: resolveEffectiveUserRank(profile?.rank, profile?.premiumExpiresAt),
       posts: 0,
       materials: 0,
       score: 0,

@@ -1,10 +1,11 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { EmailAuthProvider, reauthenticateWithCredential, signOut, updatePassword } from "firebase/auth";
-import { doc, getDoc, runTransaction, serverTimestamp, setDoc, Timestamp, writeBatch } from "firebase/firestore";
+import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
 import {
   Bell, BookOpen, Check, ChevronRight, Eye, EyeOff, Globe2, HelpCircle, KeyRound,
   Languages, LogOut, Monitor, Moon, Palette, ShieldCheck, SlidersHorizontal,
@@ -30,12 +31,9 @@ import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { isPermissionDeniedError } from "@/lib/firebase/onboarding-helpers.mjs";
 import {
   REDEEM_CODE_MAX_LENGTH,
-  computeGrantedPremiumExpiresAtMs,
   getRedeemDurationOption,
-  isRedeemCodeExpired,
   isValidRedeemCode,
   normalizeRedeemCodeInput,
-  toMillisOrNull,
 } from "@/lib/redeem-code.mjs";
 
 const sections = ["account", "experience", "redeem", "support"] as const;
@@ -52,7 +50,9 @@ type ProfileVisibility = "members" | "private";
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { user, accountReady, memberId, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
+  const { user, accountReady, memberId, avatarUrl, theme, locale, preferences, setTheme, setLocale, updatePreferences } = useApp();
+  const [brokenAvatarUrl, setBrokenAvatarUrl] = useState<string | null>(null);
+  const showAvatarImage = Boolean(user && avatarUrl && brokenAvatarUrl !== avatarUrl);
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -411,7 +411,7 @@ export default function SettingsPage() {
 
   async function handleRedeemCode(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!user || !db || redeemBusy) return;
+    if (!user || redeemBusy) return;
     setFeedback(null);
     const code = normalizeRedeemCodeInput(redeemInput);
     if (!isValidRedeemCode(code)) {
@@ -426,88 +426,76 @@ export default function SettingsPage() {
 
     setRedeemBusy(true);
     try {
-      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
-      const database = db;
-      const result = await runTransaction(database, async (tx) => {
-        const codeRef = doc(database, "redeemCodes", code);
-        const redemptionRef = doc(database, "redeemCodes", code, "redemptions", user.uid);
-        const userRef = doc(database, "users", user.uid);
-
-        const [codeSnap, redemptionSnap, userSnap] = await Promise.all([
-          tx.get(codeRef),
-          tx.get(redemptionRef),
-          tx.get(userRef),
-        ]);
-
-        if (!codeSnap.exists()) throw new Error("CODE_NOT_FOUND");
-        const codeData = codeSnap.data();
-        if (codeData.active !== true) throw new Error("CODE_INACTIVE");
-        if (isRedeemCodeExpired(codeData.expiresAt)) throw new Error("CODE_EXPIRED");
-        if (redemptionSnap.exists()) throw new Error("ALREADY_REDEEMED");
-
-        const usedSlots = Number(codeData.usedSlots || 0);
-        const maxSlots = Number(codeData.maxSlots || 0);
-        if (usedSlots >= maxSlots) throw new Error("CODE_FULL");
-
-        if (!userSnap.exists()) throw new Error("USER_MISSING");
-        const userData = userSnap.data();
-        if (userData.status === "suspended") throw new Error("USER_SUSPENDED");
-
-        const currentExpMs = toMillisOrNull(userData.premiumExpiresAt);
-        const hasUnlimitedPremium = userData.rank === "premium" && currentExpMs === null;
-        if (hasUnlimitedPremium) throw new Error("ALREADY_UNLIMITED");
-
-        const durationSeconds = typeof codeData.durationSeconds === "number" ? codeData.durationSeconds : null;
-        const durationKey = typeof codeData.durationKey === "string" ? codeData.durationKey : "unlimited";
-        const grantedExpiresAtMs = computeGrantedPremiumExpiresAtMs({
-          currentRank: userData.rank,
-          currentExpiresAt: userData.premiumExpiresAt,
-          durationSeconds,
-        });
-        const grantedExpiresAtVal = grantedExpiresAtMs === null ? null : Timestamp.fromMillis(grantedExpiresAtMs);
-
-        const effectiveMemberId =
-          typeof userData.memberId === "string" && /^\d{6}$/.test(userData.memberId) && userData.memberId !== "000000"
-            ? userData.memberId
-            : (memberId || "");
-        const publicRef = /^\d{6}$/.test(effectiveMemberId) && effectiveMemberId !== "000000"
-          ? doc(database, "publicProfiles", effectiveMemberId)
-          : null;
-        const publicSnap = publicRef ? await tx.get(publicRef) : null;
-
-        tx.set(redemptionRef, {
-          uid: user.uid,
-          code,
-          durationKey,
-          durationSeconds,
-          grantedExpiresAt: grantedExpiresAtVal,
-          redeemedAt: serverTimestamp(),
-        });
-        tx.update(codeRef, {
-          usedSlots: usedSlots + 1,
-          updatedAt: serverTimestamp(),
-        });
-        tx.update(userRef, {
-          rank: "premium",
-          premiumExpiresAt: grantedExpiresAtVal,
-          lastRedeemedCode: code,
-          updatedAt: serverTimestamp(),
-        });
-        if (publicRef && publicSnap?.exists() && publicSnap.data()?.uid === user.uid) {
-          tx.update(publicRef, {
-            rank: "premium",
-            updatedAt: serverTimestamp(),
-          });
-        }
-        return { durationKey, grantedExpiresAtMs };
+      const idToken = await user.getIdToken();
+      const response = await fetch("/api/account/redeem", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ code }),
+        cache: "no-store",
       });
+      const data = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        code?: string;
+        message?: string;
+        durationKey?: string;
+        grantedExpiresAtMs?: number | null;
+      };
+
+      if (!response.ok || !data.ok) {
+        if (response.status === 429) {
+          notify(
+            "error",
+            isEn
+              ? "Too many attempts. Please wait a few minutes and try again."
+              : (data.message || "Bạn đã thử nhập mã quá nhiều lần. Vui lòng chờ ít phút rồi thử lại."),
+          );
+          return;
+        }
+        if (response.status === 503) {
+          notify(
+            "error",
+            isEn
+              ? "Server code redemption service is temporarily unavailable."
+              : (data.message || "Dịch vụ đổi mã trên máy chủ chưa được cấu hình. Vui lòng thử lại sau."),
+          );
+          return;
+        }
+        switch (data.code) {
+          case "CODE_UNAVAILABLE":
+            notify("error", isEn ? "Invalid, expired, or fully used redeem code." : "Mã code không hợp lệ, đã hết hạn hoặc đã hết lượt sử dụng.");
+            break;
+          case "ALREADY_REDEEMED":
+            notify("error", isEn ? "You have already redeemed this code." : "Bạn đã nhập mã code này rồi và không thể nhập lại.");
+            break;
+          case "ALREADY_UNLIMITED":
+            notify("error", isEn ? "Your account already has unlimited Premium." : "Tài khoản của bạn đã có Premium không giới hạn.");
+            break;
+          case "USER_SUSPENDED":
+            notify("error", isEn ? "Suspended accounts cannot redeem codes." : "Tài khoản đang bị tạm khóa nên không thể nhập mã.");
+            break;
+          case "USER_MISSING":
+            notify("error", isEn ? "Account profile not found. Please sign in again." : "Không tìm thấy hồ sơ tài khoản. Vui lòng đăng nhập lại.");
+            break;
+          default:
+            notify(
+              "error",
+              data.message || (isEn ? "Could not redeem this code. Please try again." : "Không thể xử lý mã code lúc này. Vui lòng thử lại."),
+            );
+        }
+        return;
+      }
 
       setRedeemInput("");
-      const durationOpt = getRedeemDurationOption(result.durationKey);
+      const durationKey = typeof data.durationKey === "string" ? data.durationKey : "unlimited";
+      const grantedExpiresAtMs = typeof data.grantedExpiresAtMs === "number" ? data.grantedExpiresAtMs : null;
+      const durationOpt = getRedeemDurationOption(durationKey);
       const durationLabel = isEn
-        ? (durationOpt?.labelEn || result.durationKey)
-        : (durationOpt?.labelVi || result.durationKey);
-      if (result.grantedExpiresAtMs === null) {
+        ? (durationOpt?.labelEn || durationKey)
+        : (durationOpt?.labelVi || durationKey);
+      if (grantedExpiresAtMs === null) {
         notify(
           "success",
           isEn
@@ -515,7 +503,7 @@ export default function SettingsPage() {
             : `Nhận thưởng thành công! Tài khoản của bạn đã được nâng cấp Premium không giới hạn.`,
         );
       } else {
-        const expText = new Date(result.grantedExpiresAtMs).toLocaleString(isEn ? "en-US" : "vi-VN", {
+        const expText = new Date(grantedExpiresAtMs).toLocaleString(isEn ? "en-US" : "vi-VN", {
           day: "2-digit",
           month: "2-digit",
           year: "numeric",
@@ -533,40 +521,12 @@ export default function SettingsPage() {
       if (err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError) {
         notify("error", err.message);
       } else {
-        const codeMsg = err instanceof Error ? err.message : "";
-        switch (codeMsg) {
-          case "CODE_NOT_FOUND":
-            notify("error", isEn ? "Redeem code not found." : "Mã code không tồn tại.");
-            break;
-          case "CODE_INACTIVE":
-            notify("error", isEn ? "This redeem code is currently paused." : "Mã code này đang tạm ngưng hoạt động.");
-            break;
-          case "CODE_EXPIRED":
-            notify("error", isEn ? "This redeem code has expired." : "Mã code này đã hết hạn sử dụng.");
-            break;
-          case "ALREADY_REDEEMED":
-            notify("error", isEn ? "You have already redeemed this code." : "Bạn đã nhập mã code này rồi và không thể nhập lại.");
-            break;
-          case "CODE_FULL":
-            notify("error", isEn ? "This redeem code has reached its slot limit." : "Mã code này đã hết slot.");
-            break;
-          case "ALREADY_UNLIMITED":
-            notify("error", isEn ? "Your account already has unlimited Premium." : "Tài khoản của bạn đã có Premium không giới hạn.");
-            break;
-          case "USER_SUSPENDED":
-            notify("error", isEn ? "Suspended accounts cannot redeem codes." : "Tài khoản đang bị tạm khóa nên không thể nhập mã.");
-            break;
-          case "USER_MISSING":
-            notify("error", isEn ? "Account profile not found. Please sign in again." : "Không tìm thấy hồ sơ tài khoản. Vui lòng đăng nhập lại.");
-            break;
-          default:
-            notify(
-              "error",
-              isPermissionDeniedError(err)
-                ? (isEn ? "Cannot redeem this code right now. Verify your email and try again." : "Không thể nhận thưởng mã này. Hãy đảm bảo email đã xác minh, mã còn hạn và bạn chưa nhập mã này.")
-                : (isEn ? "Could not redeem this code. Please try again." : "Không thể xử lý mã code lúc này. Vui lòng thử lại."),
-            );
-        }
+        notify(
+          "error",
+          isPermissionDeniedError(err)
+            ? (isEn ? "Cannot redeem this code right now. Verify your email and try again." : "Không thể nhận thưởng mã này. Hãy đảm bảo email đã xác minh và thử lại.")
+            : (isEn ? "Could not redeem this code. Please try again." : "Không thể xử lý mã code lúc này. Vui lòng thử lại."),
+        );
       }
     } finally {
       setRedeemBusy(false);
@@ -598,7 +558,7 @@ export default function SettingsPage() {
 
         {section === "account" && <div className="settings-group-stack">
           {forcePasswordChange && <div className="notice"><strong>{isEn ? "Security required:" : "Yêu cầu bảo mật:"}</strong> {isEn ? "Change your initial password before continuing." : "Bạn cần đổi mật khẩu khởi tạo trước khi tiếp tục."}</div>}
-          <div className="settings-account-card"><div className="settings-account-avatar" aria-hidden="true"><UserRound size={23}/></div><div className="settings-row-copy"><strong>{user?.displayName || (isEn ? "STP member" : "Thành viên STP")}</strong><p>{user?.email || (isEn ? "Not signed in" : "Chưa đăng nhập")}</p><div className="settings-inline-meta"><span className={`badge ${user?.emailVerified ? "badge-green" : "badge-red"}`}>{user?.emailVerified ? (isEn ? "Email verified" : "Email đã xác minh") : (isEn ? "Email not verified" : "Email chưa xác minh")}</span><span className={`badge ${studentVerified ? "badge-green" : ""}`}>{studentVerified ? (isEn ? "Verified student" : "Đã xác minh sinh viên") : verificationStatus === VERIFICATION_STATUS.PENDING_REVIEW ? (isEn ? "Student ID pending review" : "MSSV chờ xác minh") : (isEn ? "Community member" : "Thành viên cộng đồng")}</span><span className="badge">{providerNames}</span></div></div></div>
+          <div className="settings-account-card"><div className="settings-account-avatar" aria-hidden="true">{showAvatarImage ? <Image src={avatarUrl!} alt="" width={48} height={48} unoptimized className="avatar-image" onError={() => setBrokenAvatarUrl(avatarUrl)} /> : <UserRound size={23}/>}</div><div className="settings-row-copy"><strong>{user?.displayName || (isEn ? "STP member" : "Thành viên STP")}</strong><p>{user?.email || (isEn ? "Not signed in" : "Chưa đăng nhập")}</p><div className="settings-inline-meta"><span className={`badge ${user?.emailVerified ? "badge-green" : "badge-red"}`}>{user?.emailVerified ? (isEn ? "Email verified" : "Email đã xác minh") : (isEn ? "Email not verified" : "Email chưa xác minh")}</span><span className={`badge ${studentVerified ? "badge-green" : ""}`}>{studentVerified ? (isEn ? "Verified student" : "Đã xác minh sinh viên") : verificationStatus === VERIFICATION_STATUS.PENDING_REVIEW ? (isEn ? "Student ID pending review" : "MSSV chờ xác minh") : (isEn ? "Community member" : "Thành viên cộng đồng")}</span><span className="badge">{providerNames}</span></div></div></div>
           <div className="settings-info-grid"><div><span>{isEn ? "Member ID" : "Mã thành viên"}</span><strong>{memberId ? `#${memberId}` : "—"}</strong></div><div><span>UID</span><strong className="settings-mono">{user?.uid || "—"}</strong></div><div><span>{isEn ? "Student ID" : "Mã sinh viên"}</span><strong>{studentIdSummary || (isEn ? "Not declared" : "Chưa khai báo")}</strong></div></div>
           {studentVerified && <div className="settings-note"><ShieldCheck size={17} aria-hidden="true"/><span>{isEn ? "Your student ID has been officially confirmed by an STP administrator." : "Mã sinh viên của bạn đã được quản trị viên STP đối chiếu và xác minh."}</span></div>}
           {hasPasswordProvider && <div className="settings-subsection"><h3><KeyRound size={17} aria-hidden="true"/>{isEn ? "Password" : "Mật khẩu"}</h3><div className="field"><label htmlFor="settings-new-password">{isEn ? "New password" : "Mật khẩu mới"}</label><div className="settings-password-field"><input id="settings-new-password" type={showPassword ? "text" : "password"} minLength={10} maxLength={64} value={password} onChange={event => setPassword(event.target.value)} placeholder={isEn ? "At least 10 characters" : "Tối thiểu 10 ký tự"} autoComplete="new-password"/><button type="button" aria-label={showPassword ? (isEn ? "Hide password" : "Ẩn mật khẩu") : (isEn ? "Show password" : "Hiện mật khẩu")} onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff size={16} aria-hidden="true"/> : <Eye size={16} aria-hidden="true"/>}</button></div></div><div className="field"><label htmlFor="settings-confirm-password">{isEn ? "Confirm new password" : "Xác nhận mật khẩu mới"}</label><input id="settings-confirm-password" type={showPassword ? "text" : "password"} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} autoComplete="new-password"/></div><button type="button" className="btn btn-primary" disabled={busy || password.length < 10 || password !== confirmPassword} onClick={() => void changePassword()}>{isEn ? "Update password" : "Cập nhật mật khẩu"}</button>{completionPending && <button className="btn btn-outline" type="button" onClick={() => void finishForcedChange()}>{isEn ? "Retry security confirmation" : "Thử hoàn tất bước bảo mật"}</button>}</div>}

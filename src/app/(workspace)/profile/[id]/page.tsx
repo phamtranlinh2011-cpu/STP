@@ -65,7 +65,7 @@ const EMPTY_ACTIVITY: Activity = { posts: [], comments: [], materials: [] };
 export default function MemberProfilePage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const { user, accountReady, memberId: ownMemberId, locale } = useApp();
+  const { user, accountReady, memberId: ownMemberId, locale, setAvatarUrl } = useApp();
   const isEn = locale === "en";
   const isEnRef = useRef(isEn);
   useEffect(() => { isEnRef.current = isEn; }, [isEn]);
@@ -148,6 +148,9 @@ export default function MemberProfilePage() {
       if (response?.ok) {
         const data = await response.json() as { profile: Profile; stats: Stats; activity: Activity };
         setProfile(data.profile); setStats(data.stats); setActivity(data.activity);
+        if (data.profile.uid === user.uid) {
+          setAvatarUrl(data.profile.avatarUrl, data.profile.avatarPath || data.profile.avatarUrl);
+        }
         setEditFullName(data.profile.fullName); setEditBio(data.profile.bio || ""); setEditUsername(data.profile.username || "");
       } else if (response?.status === 404) {
         setProfile(null); setNotFound(true);
@@ -251,6 +254,9 @@ export default function MemberProfilePage() {
           createdAt: toIso(data.createdAt),
         };
         setProfile(fallback);
+        if (fallback.uid === user.uid) {
+          setAvatarUrl(fallback.avatarUrl, fallback.avatarPath || fallback.avatarUrl);
+        }
         setStats({
           followers: followersCount,
           following: followingCount,
@@ -280,7 +286,7 @@ export default function MemberProfilePage() {
       setNotFound(false);
       setLoadError(isEnRef.current ? "Unable to load this profile. Check your connection and try again." : "Không thể tải hồ sơ thành viên. Hãy kiểm tra kết nối và thử lại.");
     } finally { setLoading(false); }
-  }, [accountReady, isValidFormat, ownMemberId, rawId, user, resolveFallbackMediaUrl]);
+  }, [accountReady, isValidFormat, ownMemberId, rawId, user, resolveFallbackMediaUrl, setAvatarUrl]);
 
   useEffect(() => { Promise.resolve().then(() => { void loadProfile(); }); }, [loadProfile]);
 
@@ -530,6 +536,9 @@ export default function MemberProfilePage() {
         await batch.commit();
 
         setProfile(current => current ? { ...current, [field]: finalUrl, [pathField]: null } : current);
+        if (kind === "avatar") {
+          setAvatarUrl(finalUrl, finalUrl);
+        }
         setFeedback({
           type: "success",
           text: kind === "avatar"
@@ -558,6 +567,9 @@ export default function MemberProfilePage() {
         } catch { /* old media cleanup is best effort */ }
       }
       setProfile(current => current ? { ...current, [field]: uploadResult.signedUrl!, [pathField]: uploadResult.path! } : current);
+      if (kind === "avatar") {
+        setAvatarUrl(uploadResult.signedUrl!, uploadResult.path!);
+      }
       setFeedback({
         type: "success",
         text: kind === "avatar"

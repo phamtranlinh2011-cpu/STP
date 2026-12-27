@@ -29,12 +29,13 @@ export async function POST(request: Request) {
     }
     const raw = await request.text();
     if (Buffer.byteLength(raw, "utf8") > 12_288) return NextResponse.json({ message: "Payload too large." }, { status: 413 });
-    const body = JSON.parse(raw) as { postIds?: unknown; opportunityIds?: unknown };
+    const body = JSON.parse(raw) as { postIds?: unknown; opportunityIds?: unknown; includeSelfAvatar?: unknown };
     const postIds = Array.isArray(body.postIds) ? body.postIds.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id)).slice(0, 30) : [];
     const opportunityIds = Array.isArray(body.opportunityIds) ? body.opportunityIds.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id)).slice(0, 30) : [];
+    const includeSelfAvatar = body.includeSelfAvatar === true;
     const usageRef = db.collection("mediaSignUsage").doc(decoded.uid);
     const now = Date.now();
-    const requestCost = Math.max(1, postIds.length + opportunityIds.length);
+    const requestCost = Math.max(1, postIds.length + opportunityIds.length + (includeSelfAvatar ? 1 : 0));
     const allowed = await db.runTransaction(async transaction => {
       const current = await transaction.get(usageRef);
       const started = Number(current.get("windowStartedAt") || 0);
@@ -44,7 +45,9 @@ export async function POST(request: Request) {
       return true;
     });
     if (!allowed) return NextResponse.json({ message: "Too many media requests. Try again shortly." }, { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
-    const [results, oppResults] = await Promise.all([
+    const rawSelfAvatar = includeSelfAvatar ? String(viewer.get("avatarUrl") || "").trim() : "";
+    const selfAvatarPath = includeSelfAvatar ? storagePathFromValue(rawSelfAvatar) : null;
+    const [results, oppResults, selfAvatarUrl] = await Promise.all([
       Promise.all(postIds.map(async postId => {
         const snap = await db.collection("forumPosts").doc(postId).get();
         if (!snap.exists || snap.get("status") !== "published") return null;
@@ -62,9 +65,16 @@ export async function POST(request: Request) {
         const signedUrl = await signStoragePath(path);
         return signedUrl ? { opportunityId, signedUrl } : null;
       })),
+      includeSelfAvatar && selfAvatarPath && selfAvatarPath.startsWith(`avatars/${decoded.uid}/`)
+        ? signStoragePath(selfAvatarPath)
+        : Promise.resolve(null),
     ]);
     return NextResponse.json(
-      { signed: results.filter(Boolean), signedOpportunities: oppResults.filter(Boolean) },
+      {
+        signed: results.filter(Boolean),
+        signedOpportunities: oppResults.filter(Boolean),
+        ...(includeSelfAvatar ? { selfAvatarUrl: selfAvatarUrl || null } : {}),
+      },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch {

@@ -4,8 +4,8 @@ import {
   isActivePrivateUserData,
   isBootstrappedSuperAdminIdentity,
   isPremiumToolPricing,
-  normalizeUserRank,
 } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "@/lib/redeem-code.mjs";
 import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 import { safeExternalUrl } from "@/lib/utils";
 
@@ -102,7 +102,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     const pricing = typeof toolSnap.get("pricing") === "string" ? String(toolSnap.get("pricing")) : "";
     const isPremium = isPremiumToolPricing(pricing);
-    const rank = normalizeUserRank(viewerSnap.get("rank"));
+    const rank = resolveEffectiveUserRank(viewerSnap.get("rank"), viewerSnap.get("premiumExpiresAt"));
 
     if (isPremium && rank !== "premium" && !isAdmin) {
       return NextResponse.json(

@@ -5,8 +5,8 @@ import {
   getBookmarkLimitForRank,
   isActivePrivateUserData,
   isBootstrappedSuperAdminIdentity,
-  normalizeUserRank,
 } from "@/lib/firebase/onboarding-helpers.mjs";
+import { resolveEffectiveUserRank } from "@/lib/redeem-code.mjs";
 import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
@@ -131,7 +131,7 @@ export async function POST(request: Request) {
         alreadySaved = true;
         return;
       }
-      const rank = normalizeUserRank(userSnap.get("rank"));
+      const rank = resolveEffectiveUserRank(userSnap.get("rank"), userSnap.get("premiumExpiresAt"));
       const maxBookmarks = getBookmarkLimitForRank(rank);
       if (existingBookmarks.size >= maxBookmarks) {
         throw new BookmarkLimitError(maxBookmarks, rank);

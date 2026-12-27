@@ -50,6 +50,16 @@ test("settings fallback, API route, and firestore.rules handle deletion resubmis
   const deletionRoute = fs.readFileSync(new URL("../../src/app/api/account/deletion-request/route.ts", import.meta.url), "utf8");
   assert.match(deletionRoute, /classifyDeletionRequestState/);
   assert.match(deletionRoute, /status:\s*409/);
+
+  const adminDeletionApi = fs.readFileSync(new URL("../../src/app/api/admin/deletion-requests/route.ts", import.meta.url), "utf8");
+  assert.match(adminDeletionApi, /accountDeletionRequests/);
+  assert.match(adminDeletionApi, /super_admin/);
+
+  const adminDeletionPage = fs.readFileSync(new URL("../../src/app/(workspace)/admin/deletion-requests/page.tsx", import.meta.url), "utf8");
+  assert.match(adminDeletionPage, /accountDeletionRequests/);
+
+  const adminPage = fs.readFileSync(new URL("../../src/app/(workspace)/admin/page.tsx", import.meta.url), "utf8");
+  assert.match(adminPage, /href="\/admin\/deletion-requests"/);
 });
 
 test("health liveness and readiness evaluation separates liveness from database connectivity", () => {

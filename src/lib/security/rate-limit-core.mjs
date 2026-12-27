@@ -156,6 +156,17 @@ export function classifyApiPolicy(pathname, method = "GET") {
     };
   }
 
+  if (normalizedPath === "/api/account/redeem") {
+    return {
+      bucket: "redeem",
+      limit: 6,
+      windowMs: 60_000,
+      penaltyThreshold: 3,
+      penaltyMs: 900_000,
+      maxBodyBytes: 2_048,
+    };
+  }
+
   if (normalizedPath === "/api/chat") {
     return {
       bucket: "ai",

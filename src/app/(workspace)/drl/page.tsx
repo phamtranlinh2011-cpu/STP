@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addDoc,
@@ -24,6 +25,7 @@ import {
   LockKeyhole,
   Plus,
   Save,
+  Scale,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
@@ -370,14 +372,20 @@ export default function DrlPage() {
         title={isEn ? "Training points" : "Điểm rèn luyện"}
         description={isEn ? "Track, calculate and store your TDTU training-point score by semester across 6 categories (max 20 each, total capped at 100)." : "Theo dõi, tự tính và lưu trữ bảng điểm rèn luyện TDTU theo học kỳ với 6 hạng mục (mỗi mục tối đa 20 điểm, tổng ghi nhận tối đa 100)."}
         action={
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => (openForm ? setOpenForm(false) : startNew())}
-          >
-            <Plus size={15} />
-            {openForm ? (isEn ? "Close form" : "Đóng biểu mẫu") : (isEn ? "Update training points" : "Cập nhật điểm DRL")}
-          </button>
+          <div className="toolbar" style={{ flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => (openForm ? setOpenForm(false) : startNew())}
+            >
+              <Plus size={15} />
+              {openForm ? (isEn ? "Close form" : "Đóng biểu mẫu") : (isEn ? "Update training points" : "Cập nhật điểm DRL")}
+            </button>
+            <Link href="/tdtu/nghidinh" className="btn btn-outline">
+              <Scale size={15} aria-hidden="true" />
+              {isEn ? "TDTU Regulations" : "Luật TDTU"}
+            </Link>
+          </div>
         }
       />
 
