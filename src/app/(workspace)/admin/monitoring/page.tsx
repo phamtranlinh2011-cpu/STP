@@ -10,6 +10,8 @@ import {
   Briefcase,
   ClipboardList,
   Database,
+  Eye,
+  EyeOff,
   Flag,
   KeyRound,
   Lock,
@@ -142,6 +144,7 @@ export default function AdminMonitoringPage() {
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [groqConfig, setGroqConfig] = useState<GroqConfigView | null>(null);
   const [groqApiKeyInput, setGroqApiKeyInput] = useState("");
+  const [showGroqApiKey, setShowGroqApiKey] = useState(false);
   const [groqModelInput, setGroqModelInput] = useState(DEFAULT_GROQ_MODEL_FALLBACK);
   const [groqSaving, setGroqSaving] = useState(false);
   const [groqDeleting, setGroqDeleting] = useState(false);
@@ -150,7 +153,9 @@ export default function AdminMonitoringPage() {
   const [groqMessage, setGroqMessage] = useState("");
   const [turnstileConfig, setTurnstileConfig] = useState<TurnstileConfigView | null>(null);
   const [tsSiteKeyInput, setTsSiteKeyInput] = useState("");
+  const [showTsSiteKey, setShowTsSiteKey] = useState(false);
   const [tsSecretKeyInput, setTsSecretKeyInput] = useState("");
+  const [showTsSecretKey, setShowTsSecretKey] = useState(false);
   const [tsHostnamesInput, setTsHostnamesInput] = useState("");
   const [tsEnabledInput, setTsEnabledInput] = useState(false);
   const [tsSaving, setTsSaving] = useState(false);
@@ -964,20 +969,31 @@ export default function AdminMonitoringPage() {
                   <label htmlFor="admin-groq-key">
                     {isEn ? "Groq API key" : "Groq API key mới"}
                   </label>
-                  <input
-                    id="admin-groq-key"
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="input"
-                    value={groqApiKeyInput}
-                    onChange={(event) => setGroqApiKeyInput(event.target.value)}
-                    placeholder={
-                      groqConfig?.adminConfigured || groqConfig?.memoryConfigured
-                        ? isEn ? "Leave blank to keep current saved key" : "Để trống nếu chỉ đổi mô hình"
-                        : "gsk_..."
-                    }
-                  />
+                  <div className="password-wrap">
+                    <input
+                      id="admin-groq-key"
+                      type={showGroqApiKey ? "text" : "password"}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="input"
+                      value={groqApiKeyInput}
+                      onChange={(event) => setGroqApiKeyInput(event.target.value)}
+                      placeholder={
+                        groqConfig?.adminConfigured || groqConfig?.memoryConfigured
+                          ? isEn ? "Leave blank to keep current saved key" : "Để trống nếu chỉ đổi mô hình"
+                          : "gsk_..."
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      aria-label={showGroqApiKey ? (isEn ? "Hide Groq API key" : "Ẩn Groq API key") : (isEn ? "Show Groq API key" : "Hiện Groq API key")}
+                      aria-pressed={showGroqApiKey}
+                      onClick={() => setShowGroqApiKey((current) => !current)}
+                    >
+                      {showGroqApiKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                    </button>
+                  </div>
                 </div>
                 <div className="field">
                   <label htmlFor="admin-groq-model">
@@ -1051,35 +1067,57 @@ export default function AdminMonitoringPage() {
               <form className="stack-form" onSubmit={(event) => void saveTurnstileConfig(event)} style={{ maxWidth: 640 }}>
                 <div className="field">
                   <label htmlFor="admin-ts-site-key">Site Key</label>
-                  <input
-                    id="admin-ts-site-key"
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="input"
-                    value={tsSiteKeyInput}
-                    onChange={(event) => setTsSiteKeyInput(event.target.value)}
-                    placeholder="0x4AAAAAAA..."
-                  />
+                  <div className="password-wrap">
+                    <input
+                      id="admin-ts-site-key"
+                      type={showTsSiteKey ? "text" : "password"}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="input"
+                      value={tsSiteKeyInput}
+                      onChange={(event) => setTsSiteKeyInput(event.target.value)}
+                      placeholder="0x4AAAAAAA..."
+                    />
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      aria-label={showTsSiteKey ? (isEn ? "Hide Site Key" : "Ẩn Site Key") : (isEn ? "Show Site Key" : "Hiện Site Key")}
+                      aria-pressed={showTsSiteKey}
+                      onClick={() => setShowTsSiteKey((current) => !current)}
+                    >
+                      {showTsSiteKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                    </button>
+                  </div>
                 </div>
                 <div className="field">
                   <label htmlFor="admin-ts-secret-key">
                     {isEn ? "Secret Key" : "Secret Key (bảo mật phía máy chủ)"}
                   </label>
-                  <input
-                    id="admin-ts-secret-key"
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="input"
-                    value={tsSecretKeyInput}
-                    onChange={(event) => setTsSecretKeyInput(event.target.value)}
-                    placeholder={
-                      turnstileConfig?.adminConfigured || turnstileConfig?.memoryConfigured
-                        ? isEn ? "Leave blank to keep current secret" : "Để trống nếu giữ nguyên Secret Key cũ"
-                        : "0x4AAAAAAA..."
-                    }
-                  />
+                  <div className="password-wrap">
+                    <input
+                      id="admin-ts-secret-key"
+                      type={showTsSecretKey ? "text" : "password"}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="input"
+                      value={tsSecretKeyInput}
+                      onChange={(event) => setTsSecretKeyInput(event.target.value)}
+                      placeholder={
+                        turnstileConfig?.adminConfigured || turnstileConfig?.memoryConfigured
+                          ? isEn ? "Leave blank to keep current secret" : "Để trống nếu giữ nguyên Secret Key cũ"
+                          : "0x4AAAAAAA..."
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      aria-label={showTsSecretKey ? (isEn ? "Hide Secret Key" : "Ẩn Secret Key") : (isEn ? "Show Secret Key" : "Hiện Secret Key")}
+                      aria-pressed={showTsSecretKey}
+                      onClick={() => setShowTsSecretKey((current) => !current)}
+                    >
+                      {showTsSecretKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                    </button>
+                  </div>
                 </div>
                 <div className="field">
                   <label htmlFor="admin-ts-hostnames">
