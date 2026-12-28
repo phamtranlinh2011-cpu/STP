@@ -31,6 +31,10 @@ export interface SlidingRateLimiter {
 }
 
 export declare const GLOBAL_API_BURST_POLICY: RateLimitPolicy;
+export declare const USER_API_BURST_POLICY: RateLimitPolicy;
+export declare function extractBearerSubjectKey(
+  headers: Headers | Record<string, string | undefined>,
+): string;
 export declare function normalizeIpCandidate(raw: unknown): string;
 export declare function isExtractedRealIp(value: unknown): boolean;
 export declare function extractClientIpFromHeaders(

@@ -250,7 +250,7 @@ test("firestore.rules blocks self-reporting, binds social get IDs to auth UID, l
   assert.match(reportsRoute, /String\(targetSnap\.get\("authorId"\) \|\| ""\) === decoded\.uid/);
   assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?isOwnedBySuffix\(reactionId, request\.auth\.uid\)/);
   assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?isOwnedByPrefix\(blockId, request\.auth\.uid\)/);
-  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow get:\s*if isVerifiedUser\(\) && isValidId\(followId\);[\s\S]*?allow list:\s*if isVerifiedUser\(\);[\s\S]*?allow create:\s*if isVerifiedUser\(\)[\s\S]*?followId == request\.auth\.uid \+ '_' \+ incoming\(\)\.followingUid[\s\S]*?allow delete:\s*if isVerifiedUser\(\)[\s\S]*?isOwnedByPrefix\(followId, request\.auth\.uid\)/);
+  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow get:\s*if isVerifiedUser\(\) && isValidId\(followId\);[\s\S]*?allow list:\s*if isVerifiedUser\(\);[\s\S]*?allow create, update, delete:\s*if false;/);
   assert.match(rules, /match \/notifications\/\{notificationId\}[\s\S]*?allow create:\s*if isValidId\(notificationId\)\s*&& isAdmin\(\)\s*&& isValidNotificationCreate\(incoming\(\)\);/);
 
   const srcRoot = new URL("../../src", import.meta.url).pathname;
@@ -301,26 +301,69 @@ test("server media re-encoding decodes, resizes, strips EXIF, and rejects malfor
   );
 });
 
-test("counters/memberId enforces sequential atomic allocation in firestore.rules and sequential IDs in onboarding", async () => {
+test("counters/memberId and member profiles lock direct browser creation in firestore.rules and onboarding uses /api/account/sync", async () => {
   const fs = await import("node:fs");
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
   const counterBlockMatch = rules.match(/match \/counters\/\{counterId\}\s*\{([\s\S]*?)\n    \}/);
   assert.ok(counterBlockMatch, "match /counters/{counterId} block must exist in firestore.rules");
   const counterBlock = counterBlockMatch[1];
   assert.match(counterBlock, /allow\s+get:\s*if\s+isValidId\(counterId\)\s*&&\s*counterId\s*==\s*'memberId';/);
-  assert.match(counterBlock, /allow\s+list,\s*delete:\s*if\s+false;/);
-  assert.match(counterBlock, /isValidMemberCounterWrite\(incoming\(\)\)/);
-  assert.match(counterBlock, /canAllocateSequentialMemberId\(incoming\(\)\.lastMemberId\)/);
-  assert.match(counterBlock, /incoming\(\)\.current\s*==\s*existing\(\)\.current\s*\+\s*1/);
+  assert.match(counterBlock, /allow\s+create,\s*update,\s*list,\s*delete:\s*if\s+false;/);
+
+  for (const col of ["users", "publicProfiles", "privateUsers"]) {
+    const match = rules.match(new RegExp(`match \\/${col}\\/\\{[A-Za-z]+\\}\\s*\\{([\\s\\S]*?)\\n    \\}`));
+    assert.ok(match, `match /${col}/ block must exist in firestore.rules`);
+    assert.match(match[1], /allow create: if false;/);
+  }
 
   const clientOnboarding = fs.readFileSync(new URL("../../src/lib/firebase/onboarding.ts", import.meta.url), "utf8");
-  assert.match(clientOnboarding, /doc\(db,\s*["']counters["'],\s*["']memberId["']\)/);
-  assert.match(clientOnboarding, /formatMemberId\(/);
-  assert.doesNotMatch(clientOnboarding, /deriveCandidateMemberIds/);
+  assert.match(clientOnboarding, /fetch\("\/api\/account\/sync"/);
+  assert.doesNotMatch(clientOnboarding, /runOnboardingRepairTransaction/);
+  assert.doesNotMatch(clientOnboarding, /runTransaction\(/);
+  assert.doesNotMatch(clientOnboarding, /doc\(db,\s*["']counters["'],\s*["']memberId["']\)/);
 
   const serverCounterHelper = fs.readFileSync(new URL("../../src/lib/firebase/server-member-counter.ts", import.meta.url), "utf8");
   assert.match(serverCounterHelper, /MAX_MEMBER_ID_NUMBER\s*=\s*999_999/);
   assert.match(serverCounterHelper, /db\.collection\("counters"\)\.doc\("memberId"\)/);
+});
+
+test("deletion script verifies claim ownership (A2) and monthly Premium approvals grant +30 days instead of permanent (A3)", async () => {
+  const fs = await import("node:fs");
+  const deletionWorker = fs.readFileSync(new URL("../../scripts/process-account-deletions.mjs", import.meta.url), "utf8");
+  assert.match(deletionWorker, /claimCandidates/);
+  assert.match(deletionWorker, /ownerUid === uid/);
+  assert.match(deletionWorker, /claimsSkippedMismatch/);
+
+  const rankRoute = fs.readFileSync(new URL("../../src/app/api/admin/users/rank/route.ts", import.meta.url), "utf8");
+  assert.match(rankRoute, /MONTHLY_PREMIUM_SECONDS\s*=\s*30\s*\*\s*86400/);
+  assert.match(rankRoute, /computeGrantedPremiumExpiresAtMs/);
+  assert.match(rankRoute, /Monthly upgrade request approval cannot grant permanent Premium/);
+  assert.match(rankRoute, /effectiveDurationMode === "permanent"/);
+
+  const adminUsersPage = fs.readFileSync(new URL("../../src/app/(workspace)/admin/users/page.tsx", import.meta.url), "utf8");
+  assert.match(adminUsersPage, /setPendingPermanentPremium/);
+  assert.match(adminUsersPage, /computeGrantedPremiumExpiresAtMs/);
+  assert.match(adminUsersPage, /"approve",\s*"monthly"/);
+  assert.match(adminUsersPage, /Duyệt \+30 ngày \(Tháng\)/);
+  assert.match(adminUsersPage, /Cấp vĩnh viễn/);
+
+  const { computeGrantedPremiumExpiresAtMs } = await import("../../src/lib/redeem-code.mjs");
+  const now = 1_700_000_000_000;
+  const thirtyDaysMs = 30 * 86400 * 1000;
+  assert.equal(
+    computeGrantedPremiumExpiresAtMs({ currentRank: "free", currentExpiresAt: null, durationSeconds: 30 * 86400, nowMs: now }),
+    now + thirtyDaysMs,
+  );
+  const existingFuture = now + 10 * 86400 * 1000;
+  assert.equal(
+    computeGrantedPremiumExpiresAtMs({ currentRank: "premium", currentExpiresAt: existingFuture, durationSeconds: 30 * 86400, nowMs: now }),
+    existingFuture + thirtyDaysMs,
+  );
+  const existingExpired = now - 2 * 86400 * 1000;
+  assert.equal(
+    computeGrantedPremiumExpiresAtMs({ currentRank: "premium", currentExpiresAt: existingExpired, durationSeconds: 30 * 86400, nowMs: now }),
+    now + thirtyDaysMs,
+  );
 });
 
 test("Cloudflare Turnstile validator enforces hostname, environment, and action binding", async () => {
@@ -396,7 +439,7 @@ test("server routes fail closed on missing Firebase Admin and rules lock direct 
   assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?getAfter\(\/databases\/\$\(database\)\/documents\/forumPosts\/\$\(incoming\(\)\.postId\)\)\.data\.reactionCount/);
   assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?getAfter\(\/databases\/\$\(database\)\/documents\/forumPosts\/\$\(existing\(\)\.postId\)\)\.data\.reactionCount/);
   assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?allow update: if false;/);
-  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow update: if false;/);
+  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow create, update, delete: if false;/);
   assert.match(rules, /match \/forumPosts\/\{postId\}[\s\S]*?allow create: if false;/);
   assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if false;/);
   assert.match(rules, /match \/reports\/\{reportId\}[\s\S]*?allow create: if false;/);
@@ -587,4 +630,140 @@ test("opportunities enforce admin-only image uploads, signed reads, validated ru
     assert.doesNotMatch(src, /\.innerHTML\s*=/);
   }
 });
+
+test("medium security hardening pass (B1, B2, B4, B8, B9, B10, B11, B12, B13, B14)", async () => {
+  const fs = await import("node:fs");
+  const {
+    GLOBAL_API_BURST_POLICY,
+    USER_API_BURST_POLICY,
+    extractBearerSubjectKey,
+  } = await import("../../src/lib/security/rate-limit-core.mjs");
+
+  // B1: Turnstile fails closed when Firestore config read fails
+  const turnstileSrc = fs.readFileSync(new URL("../../src/lib/security/turnstile.ts", import.meta.url), "utf8");
+  assert.match(turnstileSrc, /export class TurnstileConfigReadError/);
+  assert.match(turnstileSrc, /throw new TurnstileConfigReadError/);
+  const registerSrc = fs.readFileSync(new URL("../../src/app/api/register/route.ts", import.meta.url), "utf8");
+  assert.match(registerSrc, /TurnstileConfigReadError/);
+
+  // B2: Username login limits by IP + username pair and checks Turnstile
+  const loginRouteSrc = fs.readFileSync(new URL("../../src/app/api/auth/username-login/route.ts", import.meta.url), "utf8");
+  assert.match(loginRouteSrc, /pair:\$\{ip\}:\$\{username\}/);
+  assert.match(loginRouteSrc, /verifyTurnstileToken/);
+  assert.match(loginRouteSrc, /TurnstileConfigReadError/);
+
+  // B4: CSP removes wildcards, enforces 'self' under strict mode, and uses per-request script nonce
+  const nextConfigSrc = fs.readFileSync(new URL("../../next.config.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(nextConfigSrc, /\*\.google\.com/);
+  assert.doesNotMatch(nextConfigSrc, /\*\.googleusercontent\.com/);
+  assert.match(nextConfigSrc, /frame-ancestors 'self'/);
+  const proxySrc = fs.readFileSync(new URL("../../src/proxy.ts", import.meta.url), "utf8");
+  assert.match(proxySrc, /x-nonce/);
+  assert.match(proxySrc, /'nonce-\$\{nonce\}' 'strict-dynamic'/);
+  const layoutSrc = fs.readFileSync(new URL("../../src/app/layout.tsx", import.meta.url), "utf8");
+  assert.match(layoutSrc, /nonce=\{nonce\}/);
+
+  // B8: Editing Premium tool preserves toolSecrets unless clearProtectedUrl is explicit
+  const adminToolsSrc = fs.readFileSync(new URL("../../src/app/api/admin/tools/route.ts", import.meta.url), "utf8");
+  assert.match(adminToolsSrc, /clearProtectedUrl/);
+  assert.match(adminToolsSrc, /shouldPreserveProtectedUrl/);
+  const adminPageSrc = fs.readFileSync(new URL("../../src/app/(workspace)/admin/page.tsx", import.meta.url), "utf8");
+  assert.match(adminPageSrc, /clearEditToolProtectedUrl/);
+
+  // B9: Incremental contributionStats counter and paginated ranking fallback
+  const rankingApiSrc = fs.readFileSync(new URL("../../src/app/api/ranking/route.ts", import.meta.url), "utf8");
+  assert.match(rankingApiSrc, /CONTRIBUTION_STATS_COLLECTION/);
+  assert.match(rankingApiSrc, /startAfter\(cursor\)/);
+  const rankingPageSrc = fs.readFileSync(new URL("../../src/app/(workspace)/ranking/page.tsx", import.meta.url), "utf8");
+  assert.match(rankingPageSrc, /contributionStats/);
+  assert.match(rankingPageSrc, /startAfter\(cursor\)/);
+  const rulesSrc = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  assert.match(rulesSrc, /match \/contributionStats\/\{uid\}/);
+  const materialStatusRoute = fs.readFileSync(new URL("../../src/app/api/admin/materials/status/route.ts", import.meta.url), "utf8");
+  assert.match(materialStatusRoute, /applyContributionDeltaInTransaction/);
+
+  // B10: Soft-delete before batched cleanup and retryable delete
+  const forumPostSrc = fs.readFileSync(new URL("../../src/app/api/forum/post/route.ts", import.meta.url), "utf8");
+  assert.match(forumPostSrc, /status:\s*"deleting"/);
+  assert.match(forumPostSrc, /cleanupLikesDone/);
+  assert.match(forumPostSrc, /cleanupStatsDone/);
+  assert.match(forumPostSrc, /withRetry/);
+  const forumPageSrc = fs.readFileSync(new URL("../../src/app/(workspace)/forum/page.tsx", import.meta.url), "utf8");
+  assert.match(forumPageSrc, /startAfter\(cursor\)/);
+
+  // B11: Campus-friendly IP burst limit, per-account bucket, and optional shared KV REST limiter
+  assert.ok(GLOBAL_API_BURST_POLICY.limit >= 250);
+  assert.equal(USER_API_BURST_POLICY.limit, 120);
+  const fakePayload = Buffer.from(JSON.stringify({ sub: "user_12345" })).toString("base64url");
+  assert.match(extractBearerSubjectKey({ authorization: `Bearer a.${fakePayload}.c` }), /^sub:[0-9a-f]{8}$/);
+  assert.equal(extractBearerSubjectKey({ authorization: "Bearer invalid" }), "");
+  const rateLimitSrc = fs.readFileSync(new URL("../../src/lib/security/rate-limit.ts", import.meta.url), "utf8");
+  assert.match(rateLimitSrc, /UPSTASH_REDIS_REST_URL/);
+  assert.match(rateLimitSrc, /KV_REST_API_URL/);
+
+  // B12: Comment and reaction notifications honor userBlocks in both directions
+  const commentSrc = fs.readFileSync(new URL("../../src/app/api/forum/comment/route.ts", import.meta.url), "utf8");
+  assert.match(commentSrc, /userBlocks/);
+  assert.match(commentSrc, /isReplyBlocked/);
+  assert.match(commentSrc, /isOwnerBlocked/);
+  const reactionSrc = fs.readFileSync(new URL("../../src/app/api/forum/reaction/route.ts", import.meta.url), "utf8");
+  assert.match(reactionSrc, /userBlocks/);
+  assert.match(reactionSrc, /isBlocked/);
+
+  // B13: Fallback global search loads 60 ordered items per collection and sorts by relevance + recency
+  const searchSrc = fs.readFileSync(new URL("../../src/components/layout/global-search.tsx", import.meta.url), "utf8");
+  assert.match(searchSrc, /FALLBACK_LIMIT_PER_COLLECTION = 60/);
+  assert.match(searchSrc, /orderBy\("createdAt", "desc"\)/);
+  assert.match(searchSrc, /relevanceScore/);
+
+  // B14: CI uses Bun with frozen lockfile matching bun.lock
+  const ciSrc = fs.readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(ciSrc, /oven-sh\/setup-bun@v2/);
+  assert.match(ciSrc, /bun install --frozen-lockfile/);
+  assert.doesNotMatch(ciSrc, /npm install --no-audit --no-fund/);
+});
+
+test("account deletion schedule, privacy policy, follows API lock, and username cooldown/name sync (B15, B16, B17, C2)", async () => {
+  const fs = await import("node:fs");
+
+  // B15: Scheduled GitHub Actions workflow with failure alert and non-zero exit code on errors
+  const deletionWorkflow = fs.readFileSync(new URL("../../.github/workflows/account-deletions.yml", import.meta.url), "utf8");
+  assert.match(deletionWorkflow, /cron:\s*"15 2 \* \* \*"/);
+  assert.match(deletionWorkflow, /if:\s*failure\(\)/);
+  assert.match(deletionWorkflow, /ALERT_WEBHOOK_URL/);
+  const deletionWorker = fs.readFileSync(new URL("../../scripts/process-account-deletions.mjs", import.meta.url), "utf8");
+  assert.match(deletionWorker, /process\.exitCode = 1/);
+  assert.match(deletionWorker, /contributionStats/);
+
+  // B16: Privacy policy and /privacy page are finalized with retention, workflow, and contact info
+  const privacyMd = fs.readFileSync(new URL("../../PRIVACY.md", import.meta.url), "utf8");
+  assert.doesNotMatch(privacyMd, /cần bổ sung thông tin liên hệ/i);
+  assert.match(privacyMd, /Thời hạn lưu trữ/i);
+  assert.match(privacyMd, /13\/2023\/NĐ-CP/);
+  const privacyPage = fs.readFileSync(new URL("../../src/app/(workspace)/privacy/page.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(privacyPage, /must publish contact details/i);
+  assert.doesNotMatch(privacyPage, /cần bổ sung thông tin liên hệ/i);
+  assert.match(privacyPage, /retentionRows/);
+
+  // B17: follows locked to server APIs only
+  const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+  assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow create, update, delete: if false;/);
+  const profilePage = fs.readFileSync(new URL("../../src/app/(workspace)/profile/[id]/page.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(profilePage, /setDoc\(followRef/);
+  assert.doesNotMatch(profilePage, /deleteDoc\(followRef/);
+
+  // C2: Old username held on 30-day cooldown and display name synced across posts/comments/materials
+  const profileUpdateRoute = fs.readFileSync(new URL("../../src/app/api/profile/update/route.ts", import.meta.url), "utf8");
+  assert.match(profileUpdateRoute, /USERNAME_COOLDOWN_MS/);
+  assert.match(profileUpdateRoute, /status:\s*"cooldown"/);
+  assert.match(profileUpdateRoute, /syncFieldByMatch\(db, "forumPosts", "authorId"/);
+  assert.match(profileUpdateRoute, /syncFieldByMatch\(db, "forumComments", "authorId"/);
+  assert.match(profileUpdateRoute, /syncFieldByMatch\(db, "materials", "authorId"/);
+  const usernameLoginRoute = fs.readFileSync(new URL("../../src/app/api/auth/username-login/route.ts", import.meta.url), "utf8");
+  assert.match(usernameLoginRoute, /claim\.get\("status"\) === "cooldown"/);
+  const registerRoute = fs.readFileSync(new URL("../../src/app/api/register/route.ts", import.meta.url), "utf8");
+  assert.match(registerRoute, /snap\.get\("status"\) === "cooldown"/);
+});
+
+
 

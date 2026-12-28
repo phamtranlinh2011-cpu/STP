@@ -1,0 +1,63 @@
+name: Scheduled Account Deletions
+
+on:
+  schedule:
+    - cron: "15 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: account-deletions
+  cancel-in-progress: false
+
+jobs:
+  process-deletions:
+    name: Process Approved Account Deletions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Validate required secrets
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          IDENTIFIER_HASH_SECRET: ${{ secrets.IDENTIFIER_HASH_SECRET }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ] || [ -z "$IDENTIFIER_HASH_SECRET" ]; then
+            echo "::error::Missing required secrets (FIREBASE_SERVICE_ACCOUNT_JSON or IDENTIFIER_HASH_SECRET)."
+            exit 1
+          fi
+
+      - name: Run account deletion worker
+        env:
+          CONFIRM_ACCOUNT_DELETIONS: "YES"
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          IDENTIFIER_HASH_SECRET: ${{ secrets.IDENTIFIER_HASH_SECRET }}
+        run: node scripts/process-account-deletions.mjs
+
+      - name: Send failure alert
+        if: failure()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          echo "::error::Scheduled account deletion job failed. Inspect workflow logs immediately."
+          if [ -n "$ALERT_WEBHOOK_URL" ]; then
+            PAYLOAD="{\"text\":\"STP account deletion workflow failed: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+            curl -fsS -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$ALERT_WEBHOOK_URL" || true
+          fi

@@ -4,10 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Search, X, LoaderCircle, ArrowUpRight } from "lucide-react";
-import { collection, getDocs, limit, query, where } from "firebase/firestore";
+import { collection, getDocs, limit, orderBy, query, where } from "firebase/firestore";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { normalizeSearchText } from "@/lib/search-index.mjs";
+import { toTimestampMs } from "@/lib/sort-items.mjs";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 
 type SearchHit = { id: string; title: string; summary: string; category: string; type: string; path: string };
@@ -39,15 +40,18 @@ function localizedSearchError(status: number, isEn: boolean) {
 type CachedFallbackItem = {
   id: string;
   title: string;
+  normalizedTitle: string;
   summary: string;
   category: string;
   authorName: string;
   type: string;
   path: string;
+  createdAtMs: number;
   haystack: string;
 };
 let fallbackCache: { uid: string; fetchedAt: number; rows: CachedFallbackItem[] } | null = null;
 const FALLBACK_CACHE_TTL_MS = 60_000;
+const FALLBACK_LIMIT_PER_COLLECTION = 60;
 
 async function clientFallbackSearch(uid: string, term: string): Promise<SearchHit[]> {
   if (!db) return [];
@@ -69,10 +73,28 @@ async function clientFallbackSearch(uid: string, term: string): Promise<SearchHi
     const snaps = await Promise.all(
       sources.map(async (source) => {
         try {
-          const snap = await getDocs(query(collection(db!, source.collectionName), where("status", "==", "published"), limit(20)));
+          const snap = await getDocs(
+            query(
+              collection(db!, source.collectionName),
+              where("status", "==", "published"),
+              orderBy("createdAt", "desc"),
+              limit(FALLBACK_LIMIT_PER_COLLECTION),
+            ),
+          );
           return { source, docs: snap.docs };
         } catch {
-          return { source, docs: [] };
+          try {
+            const snap = await getDocs(
+              query(
+                collection(db!, source.collectionName),
+                where("status", "==", "published"),
+                limit(FALLBACK_LIMIT_PER_COLLECTION),
+              ),
+            );
+            return { source, docs: snap.docs };
+          } catch {
+            return { source, docs: [] };
+          }
         }
       }),
     );
@@ -85,14 +107,17 @@ async function clientFallbackSearch(uid: string, term: string): Promise<SearchHi
         const summary = String(data[source.summaryField] || "");
         const category = String(data.category || "");
         const authorName = String(data.authorName || "");
+        const createdAtMs = toTimestampMs(data.updatedAt || data.createdAt);
         dataset.push({
           id: item.id,
           title,
+          normalizedTitle: normalizeSearchText(title),
           summary: summary.slice(0, 180),
           category,
           authorName,
           type: source.type,
           path: source.path,
+          createdAtMs,
           haystack: normalizeSearchText(`${title} ${summary} ${category} ${authorName}`),
         });
       }
@@ -100,8 +125,16 @@ async function clientFallbackSearch(uid: string, term: string): Promise<SearchHi
     fallbackCache = { uid, fetchedAt: Date.now(), rows: dataset };
   }
 
+  const relevanceScore = (entry: CachedFallbackItem): number => {
+    if (entry.normalizedTitle === normalizedQuery) return 4;
+    if (entry.normalizedTitle.startsWith(normalizedQuery)) return 3;
+    if (entry.normalizedTitle.includes(normalizedQuery)) return 2;
+    return 1;
+  };
+
   return dataset
     .filter((entry) => entry.haystack.includes(normalizedQuery))
+    .sort((a, b) => relevanceScore(b) - relevanceScore(a) || b.createdAtMs - a.createdAtMs)
     .slice(0, 24)
     .map(({ id, title, summary, category, type, path }) => ({ id, title, summary, category, type, path }));
 }

@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { AppProvider } from "@/components/providers/app-provider";
 import {
   SEO_DESCRIPTION,
@@ -112,11 +113,14 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const headerStore = await headers();
+  const nonce = headerStore.get("x-nonce") || undefined;
   return (
     <html lang="vi" data-scroll-behavior="smooth" suppressHydrationWarning>
       <body>
         <script
+          nonce={nonce}
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: structuredDataJson }}
         />

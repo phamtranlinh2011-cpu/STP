@@ -249,6 +249,16 @@ async function getStoredTurnstileConfig(db: Firestore): Promise<{
   };
 }
 
+export class TurnstileConfigReadError extends Error {
+  constructor(cause?: unknown) {
+    super("TURNSTILE_CONFIG_READ_FAILED");
+    this.name = "TurnstileConfigReadError";
+    if (cause !== undefined) {
+      (this as Error & { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
 export async function resolveTurnstileConfig(db?: Firestore | null): Promise<ResolvedTurnstileRuntime> {
   const envSiteKey = getTurnstileSiteKey();
   const envSecretKey = getTurnstileSecretKey();
@@ -256,7 +266,17 @@ export async function resolveTurnstileConfig(db?: Firestore | null): Promise<Res
   const envRequired = isTurnstileRequiredOnRegisterCore(process.env);
   const envAllowedHostnames = parseAllowedHostnamesInput(process.env.TURNSTILE_ALLOWED_HOSTNAMES || "");
 
-  const stored = db ? await getStoredTurnstileConfig(db).catch(() => null) : null;
+  let stored: Awaited<ReturnType<typeof getStoredTurnstileConfig>> = null;
+  if (db) {
+    try {
+      stored = await getStoredTurnstileConfig(db);
+    } catch (error) {
+      if (!envConfigured && !envRequired) {
+        throw new TurnstileConfigReadError(error);
+      }
+      stored = null;
+    }
+  }
   const mem = turnstileRuntimeHost.__stpRuntimeTurnstileConfig ?? null;
   const adminConfigured = Boolean(stored?.siteKey && stored?.secretKey);
   const memoryConfigured = Boolean(mem?.siteKey && mem?.secretKey);

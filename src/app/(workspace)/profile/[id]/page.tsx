@@ -5,8 +5,8 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
-  collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs,
-  limit, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
+  collection, doc, getCountFromServer, getDoc, getDocs,
+  limit, orderBy, query, serverTimestamp, where, writeBatch,
   type DocumentData, type Query,
 } from "firebase/firestore";
 import {
@@ -321,38 +321,21 @@ export default function MemberProfilePage() {
     setFeedback(null);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      let response: Response | null = null;
-      if (useServerApi) {
-        const token = await user.getIdToken();
-        response = await fetch("/api/social/follow", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ targetUid: profile.uid }),
-          cache: "no-store",
-        });
+      if (!useServerApi) {
+        throw new Error(isEn ? "Follow service is temporarily unavailable." : "Dịch vụ theo dõi đang tạm thời không khả dụng.");
       }
-      let nextFollowing: boolean;
-      if ((!response || response.status === 503) && db) {
-        const followRef = doc(db, "follows", `${user.uid}_${profile.uid}`);
-        const existingSnap = await getDoc(followRef);
-        if (existingSnap.exists()) {
-          await deleteDoc(followRef);
-          nextFollowing = false;
-        } else {
-          await setDoc(followRef, {
-            followerUid: user.uid,
-            followingUid: profile.uid,
-            createdAt: serverTimestamp(),
-          });
-          nextFollowing = true;
-        }
-      } else if (response) {
-        const result = await response.json() as { following?: boolean; message?: string };
-        if (!response.ok || typeof result.following !== "boolean") throw new Error(result.message || "Follow failed");
-        nextFollowing = result.following;
-      } else {
-        throw new Error(isEn ? "Unable to update follow status." : "Không thể cập nhật trạng thái theo dõi.");
+      const token = await user.getIdToken();
+      const response = await fetch("/api/social/follow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ targetUid: profile.uid }),
+        cache: "no-store",
+      });
+      const result = await response.json().catch(() => ({})) as { following?: boolean; message?: string };
+      if (!response.ok || typeof result.following !== "boolean") {
+        throw new Error(result.message || "Follow failed");
       }
+      const nextFollowing = result.following;
       setIsFollowing(nextFollowing);
       setStats(current => ({ ...current, followers: Math.max(0, current.followers + (nextFollowing ? 1 : -1)) }));
     } catch (error) {
@@ -375,41 +358,21 @@ export default function MemberProfilePage() {
     setBlockBusy(true);
     try {
       const useServerApi = await isFirebaseAdminAvailable();
-      let response: Response | null = null;
-      if (useServerApi) {
-        const token = await user.getIdToken();
-        response = await fetch("/api/social/block", {
-          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }), cache: "no-store",
-        });
+      if (!useServerApi) {
+        throw new Error(isEn ? "Block service is temporarily unavailable." : "Dịch vụ chặn thành viên đang tạm thời không khả dụng.");
       }
-      let resolvedBlocked: boolean;
-      if ((!response || response.status === 503) && db) {
-        const blockRef = doc(db, "userBlocks", `${user.uid}_${profile.uid}`);
-        const followRef = doc(db, "follows", `${user.uid}_${profile.uid}`);
-        if (nextBlocked) {
-          const followSnap = await getDoc(followRef).catch(() => null);
-          const batch = writeBatch(db);
-          batch.set(blockRef, {
-            blockerUid: user.uid,
-            blockedUid: profile.uid,
-            createdAt: serverTimestamp(),
-          });
-          if (followSnap?.exists()) {
-            batch.delete(followRef);
-          }
-          await batch.commit();
-        } else {
-          await deleteDoc(blockRef);
-        }
-        resolvedBlocked = nextBlocked;
-      } else if (response) {
-        const result = await response.json() as { blocked?: boolean; message?: string };
-        if (!response.ok || typeof result.blocked !== "boolean") throw new Error(result.message || "Block update failed");
-        resolvedBlocked = result.blocked;
-      } else {
-        throw new Error(isEn ? "Unable to update block status." : "Không thể cập nhật trạng thái chặn.");
+      const token = await user.getIdToken();
+      const response = await fetch("/api/social/block", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ targetUid: profile.uid, blocked: nextBlocked }),
+        cache: "no-store",
+      });
+      const result = await response.json().catch(() => ({})) as { blocked?: boolean; message?: string };
+      if (!response.ok || typeof result.blocked !== "boolean") {
+        throw new Error(result.message || "Block update failed");
       }
+      const resolvedBlocked = result.blocked;
       setBlockedByMe(resolvedBlocked);
       if (resolvedBlocked) setIsFollowing(false);
       setBlockConfirmOpen(false);

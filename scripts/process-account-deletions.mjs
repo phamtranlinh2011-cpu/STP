@@ -246,21 +246,68 @@ async function deleteAccount(requestDocument) {
     counts.upgradeRequests = removedUpgradeRequest;
     counts.redemptions = removedRedemptions;
 
-    const references = [];
+    const claimCandidates = [];
     const email = canonicalGmail(privateData.email || accountResult?.email || "");
     const username = String(userData.username || "").toLowerCase();
     const studentId = String(privateData.studentId || "").toUpperCase();
-    if (email) references.push(db.collection("emailClaims").doc(hash(email)));
+    if (email) {
+      claimCandidates.push({ kind: "emailClaims", ref: db.collection("emailClaims").doc(hash(email)) });
+    }
     if (username) {
-      references.push(db.collection("usernameClaims").doc(hash(username)));
-      references.push(db.collection("clientUsernameClaims").doc(createHash("sha256").update(`stp-client-username:${username}`).digest("hex")));
+      claimCandidates.push({ kind: "usernameClaims", ref: db.collection("usernameClaims").doc(hash(username)) });
+      claimCandidates.push({
+        kind: "clientUsernameClaims",
+        ref: db.collection("clientUsernameClaims").doc(createHash("sha256").update(`stp-client-username:${username}`).digest("hex")),
+      });
     }
     if (studentId) {
-      references.push(db.collection("studentIdClaims").doc(hash(studentId)));
-      references.push(db.collection("clientStudentIdClaims").doc(createHash("sha256").update(`stp-client-student-id:${studentId}`).digest("hex")));
+      claimCandidates.push({ kind: "studentIdClaims", ref: db.collection("studentIdClaims").doc(hash(studentId)) });
+      claimCandidates.push({
+        kind: "clientStudentIdClaims",
+        ref: db.collection("clientStudentIdClaims").doc(createHash("sha256").update(`stp-client-student-id:${studentId}`).digest("hex")),
+      });
     }
-    if (userData.memberId) references.push(db.collection("publicProfiles").doc(String(userData.memberId)));
-    references.push(db.collection("users").doc(uid), db.collection("privateUsers").doc(uid), db.collection("admins").doc(uid), db.collection("pendingRegistrations").doc(uid));
+    const candidateMemberId = String(userData.memberId || "").trim();
+    if (/^\d{6}$/.test(candidateMemberId) && candidateMemberId !== "000000") {
+      claimCandidates.push({ kind: "publicProfiles", ref: db.collection("publicProfiles").doc(candidateMemberId) });
+    }
+
+    let claimsDeleted = 0;
+    let claimsSkippedMismatch = 0;
+    if (claimCandidates.length > 0) {
+      const claimSnaps = await db.getAll(...claimCandidates.map((item) => item.ref));
+      for (let i = 0; i < claimSnaps.length; i += 1) {
+        const snap = claimSnaps[i];
+        const candidate = claimCandidates[i];
+        if (!snap.exists) continue;
+        const ownerUid = String(snap.get("uid") || "");
+        if (ownerUid === uid) {
+          await db.recursiveDelete(snap.ref);
+          claimsDeleted += 1;
+        } else {
+          claimsSkippedMismatch += 1;
+          console.warn(`Skipped deleting ${candidate.kind} doc ${hash(snap.id).slice(0, 10)}… because owner uid does not match ${hash(uid).slice(0, 10)}….`);
+        }
+      }
+    }
+    // Also remove any cooldown-reserved username claims still owned by this uid.
+    const extraUsernameClaims = await db.collection("usernameClaims").where("uid", "==", uid).limit(50).get();
+    for (const snap of extraUsernameClaims.docs) {
+      if (String(snap.get("uid") || "") === uid) {
+        await db.recursiveDelete(snap.ref);
+        claimsDeleted += 1;
+      }
+    }
+    counts.claimsDeleted = claimsDeleted;
+    counts.claimsSkippedMismatch = claimsSkippedMismatch;
+
+    const references = [
+      db.collection("users").doc(uid),
+      db.collection("privateUsers").doc(uid),
+      db.collection("admins").doc(uid),
+      db.collection("pendingRegistrations").doc(uid),
+      db.collection("contributionStats").doc(uid),
+    ];
     for (const reference of references) await db.recursiveDelete(reference);
 
     for (const folder of ["avatars", "profile-covers", "forum-images", "attachments"]) {
@@ -312,8 +359,17 @@ const recovered = await recoverStaleRequests();
 if (recovered) console.warn(`Recovered ${recovered} stale account deletion request(s).`);
 const requests = await db.collection("accountDeletionRequests").where("status", "in", ["approved", "failed"]).limit(25).get();
 let processed = 0;
+let failed = 0;
 for (const document of requests.docs) {
-  try { if (await deleteAccount(document)) processed += 1; }
-  catch (error) { console.error(`Deletion failed for request ${hash(document.id).slice(0, 10)}…:`, String(error?.message || error)); }
+  try {
+    if (await deleteAccount(document)) processed += 1;
+  } catch (error) {
+    failed += 1;
+    const message = String(error?.message || error).replace(/\r?\n/g, " ").slice(0, 200);
+    console.error(`::error::Deletion failed for request ${hash(document.id).slice(0, 10)}…: ${message}`);
+  }
 }
-console.log(`Account deletion worker finished: ${processed}/${requests.size} approved request(s) processed.`);
+console.log(`Account deletion worker finished: ${processed}/${requests.size} processed, ${failed} failed.`);
+if (failed > 0) {
+  process.exitCode = 1;
+}

@@ -26,28 +26,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
 
       - name: Typecheck
-        run: npm run typecheck
+        run: bun run typecheck
 
       - name: Lint (including Firestore rules)
-        run: npm run lint
+        run: bun run lint
 
       - name: Source audit
-        run: npm run audit:source
+        run: bun run audit:source
 
       - name: Unit tests
-        run: npm run test:unit
+        run: bun run test:unit
 
       - name: Production build
-        run: npm run build
+        run: bun run build
 
   rules:
     name: Firestore & Storage Rules Tests
@@ -66,17 +69,19 @@ jobs:
           distribution: temurin
           java-version: "25"
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install project dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
 
       - name: Install Firebase rules test tools
         run: npm install --no-save --no-audit --no-fund --legacy-peer-deps @firebase/rules-unit-testing firebase-tools
 
       - name: Run Firestore & Storage Rules tests
-        run: npx firebase emulators:exec --only firestore,storage --project demo-stp "npm run test:rules"
-
+        run: npx firebase emulators:exec --only firestore,storage --project demo-stp "bun run test:rules"

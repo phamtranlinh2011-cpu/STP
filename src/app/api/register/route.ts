@@ -9,6 +9,7 @@ import {
 } from "@/lib/firebase/server-member-counter";
 import { extractClientIpFromHeaders, isExtractedRealIp } from "@/lib/security/rate-limit";
 import {
+  TurnstileConfigReadError,
   resolveTurnstileConfig,
   verifyTurnstileToken,
 } from "@/lib/security/turnstile";
@@ -66,7 +67,18 @@ export async function POST(request: Request) {
     const db = adminDb();
     firestore = db;
 
-    const turnstileConfig = await resolveTurnstileConfig(db);
+    let turnstileConfig: Awaited<ReturnType<typeof resolveTurnstileConfig>>;
+    try {
+      turnstileConfig = await resolveTurnstileConfig(db);
+    } catch (configError) {
+      if (configError instanceof TurnstileConfigReadError) {
+        return NextResponse.json(
+          { message: "Không thể xác minh cấu hình chống bot lúc này. Vui lòng thử lại sau." },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      throw configError;
+    }
     const requireTurnstile = turnstileConfig.enabled;
     if (requireTurnstile && !turnstileConfig.secretKey) {
       return NextResponse.json(
@@ -115,13 +127,30 @@ export async function POST(request: Request) {
     await db.runTransaction(async tx => {
       const claimSnaps = await Promise.all(claims.map(ref => tx.get(ref)));
       const labels = ["Gmail", "Username", "Mã sinh viên"];
-      const duplicate = claimSnaps.findIndex(snap => snap.exists);
+      const nowMs = Date.now();
+      const duplicate = claimSnaps.findIndex((snap, index) => {
+        if (!snap.exists) return false;
+        if (index === 1 && snap.get("status") === "cooldown") {
+          const reservedUntil = Number(snap.get("reservedUntil") || 0);
+          if (Number.isFinite(reservedUntil) && reservedUntil > 0 && reservedUntil <= nowMs) {
+            return false;
+          }
+        }
+        return true;
+      });
       if (duplicate >= 0) throw new Error(`${labels[duplicate]} đã được sử dụng.`);
       const allocated = await reserveNextMemberIdInTransaction(db, tx, user.uid);
       const memberId = allocated.memberId;
       createdMemberId = memberId;
       const uid = user.uid;
-      claims.forEach(ref => tx.create(ref, { uid, createdAt: FieldValue.serverTimestamp() }));
+      claims.forEach((ref, index) => {
+        const snap = claimSnaps[index];
+        if (index === 1 && snap.exists) {
+          tx.set(ref, { uid, status: "active", reservedUntil: FieldValue.delete(), releasedAt: FieldValue.delete(), createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+        } else {
+          tx.create(ref, { uid, ...(index === 1 ? { status: "active" } : {}), createdAt: FieldValue.serverTimestamp() });
+        }
+      });
       writeMemberCounterInTransaction(db, tx, allocated.counterNumber, memberId);
       tx.set(db.collection("publicProfiles").doc(memberId), {
         memberId,

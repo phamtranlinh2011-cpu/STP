@@ -48,8 +48,17 @@ export async function POST(request: Request) {
       const count = Math.max(0, previousCount + (liked ? 1 : -1));
       const ownerUid = String(post.get("authorId") || "");
       let owner = null;
+      let isBlocked = false;
       const ownerRef = ownerUid && ownerUid !== decoded.uid ? db.collection("users").doc(ownerUid) : null;
-      if (ownerRef) owner = await transaction.get(ownerRef);
+      if (ownerRef) {
+        const [ownerSnap, blockOut, blockIn] = await Promise.all([
+          transaction.get(ownerRef),
+          transaction.get(db.collection("userBlocks").doc(`${decoded.uid}_${ownerUid}`)),
+          transaction.get(db.collection("userBlocks").doc(`${ownerUid}_${decoded.uid}`)),
+        ]);
+        owner = ownerSnap;
+        isBlocked = blockOut.exists || blockIn.exists;
+      }
       if (liked) transaction.create(reactionRef, { postId, uid: decoded.uid, createdAt: FieldValue.serverTimestamp() });
       else transaction.delete(reactionRef);
       transaction.update(postRef, { reactionCount: count });
@@ -57,7 +66,7 @@ export async function POST(request: Request) {
         const previousLikes = Math.max(0, Number(owner.get("receivedLikesCount") || 0));
         transaction.update(ownerRef, { receivedLikesCount: Math.max(0, previousLikes + (liked ? 1 : -1)), updatedAt: FieldValue.serverTimestamp() });
       }
-      if (liked && owner?.exists && owner.get("status") === "active") {
+      if (liked && !isBlocked && owner?.exists && owner.get("status") === "active") {
         const prefs = owner.get("preferences") as Record<string, unknown> | undefined;
         if (prefs?.notifyLikes !== false) {
           transaction.set(notificationRef, {

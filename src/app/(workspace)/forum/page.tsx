@@ -5,7 +5,7 @@ import Image from "next/image";
 import {
   collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy,
   query, runTransaction, serverTimestamp, startAfter, updateDoc, where,
-  type DocumentData, type QueryDocumentSnapshot,
+  type DocumentData, type QueryDocumentSnapshot, type QuerySnapshot,
 } from "firebase/firestore";
 import {
   Flag, ImagePlus, MessageCircle, MessagesSquare, PencilLine, Plus, Reply, Search,
@@ -1047,15 +1047,28 @@ export default function ForumPage() {
       }
 
       if (!deletedByServer) {
-        await deleteDoc(doc(database, "forumPosts", target.id));
         if (user) {
-          const commentsQuery = isAdmin
-            ? query(collection(database, "forumComments"), where("postId", "==", target.id), limit(50))
-            : query(collection(database, "forumComments"), where("postId", "==", target.id), where("authorId", "==", user.uid), limit(50));
-          void getDocs(commentsQuery)
-            .then((snap) => Promise.allSettled(snap.docs.map((entry) => deleteDoc(entry.ref))))
-            .catch(() => undefined);
+          let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+          while (true) {
+            const baseConstraints = isAdmin
+              ? [where("postId", "==", target.id)]
+              : [where("postId", "==", target.id), where("authorId", "==", user.uid)];
+            let snap: QuerySnapshot<DocumentData>;
+            try {
+              const pagedQuery = cursor
+                ? query(collection(database, "forumComments"), ...baseConstraints, orderBy("createdAt", "asc"), startAfter(cursor), limit(100))
+                : query(collection(database, "forumComments"), ...baseConstraints, orderBy("createdAt", "asc"), limit(100));
+              snap = await getDocs(pagedQuery);
+            } catch {
+              snap = await getDocs(query(collection(database, "forumComments"), ...baseConstraints, limit(100)));
+            }
+            if (snap.empty) break;
+            await Promise.allSettled(snap.docs.map((entry) => deleteDoc(entry.ref)));
+            cursor = snap.docs[snap.docs.length - 1];
+            if (snap.size < 100) break;
+          }
         }
+        await deleteDoc(doc(database, "forumPosts", target.id));
         if (target.imagePath && user) {
           void isFirebaseAdminAvailable().then(async (available) => {
             if (!available) return;

@@ -127,7 +127,7 @@ test("verified member without mustChangePassword claim and bootstrapped super ad
   await assertSucceeds(getDocs(collection(superDb, "materials")));
 });
 
-test("counters/memberId allows guest read, rejects arbitrary writes, and permits atomic sequential onboarding", async () => {
+test("counters/memberId allows guest read and denies all direct client profile/counter creation", async () => {
   await env.withSecurityRulesDisabled(async context => {
     const adminDb = context.firestore();
     await setDoc(doc(adminDb, "counters/memberId"), {
@@ -157,15 +157,14 @@ test("counters/memberId allows guest read, rejects arbitrary writes, and permits
     email: "member-seq@gmail.com",
     email_verified: true,
   }).firestore();
-  const batch = writeBatch(newDb);
-  batch.set(doc(newDb, "privateUsers/member-seq"), {
+  await assertFails(setDoc(doc(newDb, "privateUsers/member-seq"), {
     email: "member-seq@gmail.com",
     studentId: "EXT-MEMBERSEQ",
     verificationStatus: "email_verified",
     termsVersion: "2026-12-08",
     termsAcceptedAt: serverTimestamp(),
-  });
-  batch.set(doc(newDb, "users/member-seq"), {
+  }));
+  await assertFails(setDoc(doc(newDb, "users/member-seq"), {
     memberId: "000011",
     fullName: "Member Seq",
     username: "member_seq",
@@ -178,8 +177,8 @@ test("counters/memberId allows guest read, rejects arbitrary writes, and permits
     emailVerifiedAt: serverTimestamp(),
     preferences: { theme: "light", locale: "vi" },
     profileVisibility: "members",
-  });
-  batch.set(doc(newDb, "publicProfiles/000011"), {
+  }));
+  await assertFails(setDoc(doc(newDb, "publicProfiles/000011"), {
     uid: "member-seq",
     memberId: "000011",
     fullName: "Member Seq",
@@ -191,16 +190,17 @@ test("counters/memberId allows guest read, rejects arbitrary writes, and permits
     profileVisibility: "members",
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  }));
+  const batch = writeBatch(newDb);
   batch.set(doc(newDb, "counters/memberId"), {
     current: 11,
     lastMemberId: "000011",
     updatedAt: serverTimestamp(),
   });
-  await assertSucceeds(batch.commit());
+  await assertFails(batch.commit());
 });
 
-test("only super admins can grant student_verified; members cannot self-grant student verification or use EXT IDs for pending_review", async () => {
+test("only super admins can grant student_verified; members cannot create privateUsers directly or self-grant student verification", async () => {
   const memberDb = env.authenticatedContext("member-a", { email_verified: true }).firestore();
   await assertFails(setDoc(doc(memberDb, "privateUsers/member-a"), {
     email: "member-a@gmail.com",
@@ -219,13 +219,6 @@ test("only super admins can grant student_verified; members cannot self-grant st
 
   const dDb = env.authenticatedContext("member-d", { email_verified: true }).firestore();
   await assertFails(setDoc(doc(dDb, "privateUsers/member-d"), {
-    email: "member-d@gmail.com",
-    studentId: "EXT-MEMBERD",
-    verificationStatus: "pending_review",
-    termsVersion: "2026-12-08",
-    termsAcceptedAt: serverTimestamp(),
-  }));
-  await assertSucceeds(setDoc(doc(dDb, "privateUsers/member-d"), {
     email: "member-d@gmail.com",
     studentId: "EXT-MEMBERD",
     verificationStatus: "email_verified",
@@ -318,7 +311,7 @@ test("members can only perform validated self-scoped social writes and never mut
   await assertFails(setDoc(doc(db, "bookmarks/member-a_tool_tool-99"), {
     uid: "member-a", itemId: "tool-99", itemType: "tool", title: "Direct Bookmark", path: "/tools", createdAt: serverTimestamp(),
   }));
-  await assertSucceeds(setDoc(doc(db, "follows/member-a_member-b"), { followerUid: "member-a", followingUid: "member-b", createdAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(db, "follows/member-a_member-b"), { followerUid: "member-a", followingUid: "member-b", createdAt: serverTimestamp() }));
   await assertFails(setDoc(doc(db, "follows/member-a_member-a"), { followerUid: "member-a", followingUid: "member-a", createdAt: serverTimestamp() }));
   await assertSucceeds(setDoc(doc(db, "userBlocks/member-a_member-b"), { blockerUid: "member-a", blockedUid: "member-b", createdAt: serverTimestamp() }));
   await assertSucceeds(setDoc(doc(db, "users/member-a"), { fullName: "Updated Name", updatedAt: serverTimestamp() }, { merge: true }));

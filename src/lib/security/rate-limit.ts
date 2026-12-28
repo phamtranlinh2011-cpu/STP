@@ -2,9 +2,11 @@ import { createHash, createHmac } from "node:crypto";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import {
   GLOBAL_API_BURST_POLICY,
+  USER_API_BURST_POLICY,
   classifyApiPolicy,
   createSlidingRateLimiter,
   evaluateSlidingWindowState,
+  extractBearerSubjectKey,
   extractClientIpFromHeaders as extractClientIpCore,
   isExtractedRealIp,
   type RateLimitDecision,
@@ -18,6 +20,66 @@ const globalRateLimitHost = globalThis as typeof globalThis & {
 
 function getTrustCloudflareProxy(): boolean {
   return process.env.TRUST_CLOUDFLARE_PROXY === "true";
+}
+
+function getSharedKvConfig(): { url: string; token: string } | null {
+  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "").trim().replace(/\/+$/, "");
+  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "").trim();
+  if (!url || !token || !url.startsWith("https://")) return null;
+  return { url, token };
+}
+
+async function consumeUpstashFixedWindow(
+  kv: { url: string; token: string },
+  key: string,
+  policy: RateLimitPolicy,
+  now = Date.now(),
+): Promise<RateLimitDecision | null> {
+  const windowSec = Math.max(1, Math.ceil(policy.windowMs / 1000));
+  const windowBucket = Math.floor(now / policy.windowMs);
+  const redisKey = `stp:rl:${policy.bucket}:${key}:${windowBucket}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 800);
+  try {
+    const res = await fetch(`${kv.url}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify([
+        ["INCR", redisKey],
+        ["EXPIRE", redisKey, windowSec + 5],
+      ]),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Array<{ result?: number }>;
+    const count = Number(data?.[0]?.result);
+    if (!Number.isFinite(count) || count <= 0) return null;
+    if (count > policy.limit) {
+      const remainingMs = policy.windowMs - (now % policy.windowMs);
+      return {
+        allowed: false,
+        limit: policy.limit,
+        remaining: 0,
+        retryAfterSeconds: Math.max(1, Math.ceil(remainingMs / 1000)),
+        penalized: count > policy.limit + policy.penaltyThreshold,
+      };
+    }
+    return {
+      allowed: true,
+      limit: policy.limit,
+      remaining: Math.max(0, policy.limit - count),
+      retryAfterSeconds: 0,
+      penalized: false,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function extractClientIpFromHeaders(
@@ -44,6 +106,7 @@ export function checkEdgeApiRateLimit(
 ): { decision: RateLimitDecision; policy: RateLimitPolicy } {
   const limiter = getEdgeBurstLimiter();
   const clientIp = extractClientIpFromHeaders(headers);
+  const subjectKey = extractBearerSubjectKey(headers);
   const policy = classifyApiPolicy(pathname, method);
 
   const globalDecision = limiter.consume(`global:${clientIp}`, GLOBAL_API_BURST_POLICY);
@@ -51,8 +114,61 @@ export function checkEdgeApiRateLimit(
     return { decision: globalDecision, policy: GLOBAL_API_BURST_POLICY };
   }
 
-  const routeDecision = limiter.consume(`${policy.bucket}:${clientIp}`, policy);
+  if (subjectKey) {
+    const userGlobal = limiter.consume(`user-global:${subjectKey}`, USER_API_BURST_POLICY);
+    if (!userGlobal.allowed) {
+      return { decision: userGlobal, policy: USER_API_BURST_POLICY };
+    }
+  }
+
+  const routeScope = subjectKey || clientIp;
+  const routeDecision = limiter.consume(`${policy.bucket}:${routeScope}`, policy);
   return { decision: routeDecision, policy };
+}
+
+export async function checkEdgeApiRateLimitAsync(
+  headers: Headers,
+  pathname: string,
+  method: string,
+): Promise<{ decision: RateLimitDecision; policy: RateLimitPolicy }> {
+  const kv = getSharedKvConfig();
+  if (!kv) {
+    return checkEdgeApiRateLimit(headers, pathname, method);
+  }
+
+  const clientIp = extractClientIpFromHeaders(headers);
+  const subjectKey = extractBearerSubjectKey(headers);
+  const policy = classifyApiPolicy(pathname, method);
+  const routeScope = subjectKey || clientIp;
+  const checks: Array<Promise<{ decision: RateLimitDecision | null; policy: RateLimitPolicy }>> = [
+    consumeUpstashFixedWindow(kv, `ip:${clientIp}`, GLOBAL_API_BURST_POLICY).then((decision) => ({
+      decision,
+      policy: GLOBAL_API_BURST_POLICY,
+    })),
+    consumeUpstashFixedWindow(kv, routeScope, policy).then((decision) => ({
+      decision,
+      policy,
+    })),
+  ];
+  if (subjectKey) {
+    checks.push(
+      consumeUpstashFixedWindow(kv, subjectKey, USER_API_BURST_POLICY).then((decision) => ({
+        decision,
+        policy: USER_API_BURST_POLICY,
+      })),
+    );
+  }
+
+  const results = await Promise.all(checks);
+  if (results.some((entry) => entry.decision === null)) {
+    return checkEdgeApiRateLimit(headers, pathname, method);
+  }
+  const blocked = results.find((entry) => entry.decision && !entry.decision.allowed);
+  if (blocked && blocked.decision) {
+    return { decision: blocked.decision, policy: blocked.policy };
+  }
+  const routeResult = results[1];
+  return { decision: routeResult.decision!, policy: routeResult.policy };
 }
 
 function hashRateLimitKey(rawKey: string): string {

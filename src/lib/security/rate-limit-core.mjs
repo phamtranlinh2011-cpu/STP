@@ -275,12 +275,44 @@ export function classifyApiPolicy(pathname, method = "GET") {
 
 export const GLOBAL_API_BURST_POLICY = {
   bucket: "global-api",
-  limit: 120,
+  limit: 300,
   windowMs: 60_000,
-  penaltyThreshold: 25,
+  penaltyThreshold: 40,
   penaltyMs: 300_000,
   maxBodyBytes: 4_718_592,
 };
+
+export const USER_API_BURST_POLICY = {
+  bucket: "user-api",
+  limit: 120,
+  windowMs: 60_000,
+  penaltyThreshold: 25,
+  penaltyMs: 180_000,
+  maxBodyBytes: 4_718_592,
+};
+
+// Best-effort unverified JWT `sub` extraction strictly for rate-limit bucketing.
+// Never use this value for authentication or authorization.
+export function extractBearerSubjectKey(headers) {
+  const authHeader = readHeader(headers, "authorization");
+  if (!authHeader.startsWith("Bearer ")) return "";
+  const token = authHeader.slice(7).trim();
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1] || parts[1].length > 4096) return "";
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const decoded = typeof atob === "function"
+      ? atob(padded)
+      : Buffer.from(padded, "base64").toString("utf8");
+    const payload = JSON.parse(decoded);
+    const sub = typeof payload?.sub === "string" ? payload.sub.trim() : "";
+    if (!sub || sub.length > 128) return "";
+    return `sub:${fnv1aHash(sub)}`;
+  } catch {
+    return "";
+  }
+}
 
 export function evaluateSlidingWindowState(existing, policy, now = Date.now()) {
   const limit = Math.max(1, Number(policy.limit) || 1);

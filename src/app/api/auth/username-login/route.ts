@@ -2,7 +2,12 @@ import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
-import { extractClientIpFromHeaders } from "@/lib/security/rate-limit";
+import { extractClientIpFromHeaders, isExtractedRealIp } from "@/lib/security/rate-limit";
+import {
+  TurnstileConfigReadError,
+  resolveTurnstileConfig,
+  verifyTurnstileToken,
+} from "@/lib/security/turnstile";
 import appletConfig from "../../../../../firebase-applet-config.json";
 
 export const runtime = "nodejs";
@@ -15,15 +20,17 @@ function hashIdentifier(value: string) {
 
 async function registerAttempt(db: ReturnType<typeof adminDb>, ip: string, username: string) {
   const pairRef = db.collection("authLoginAttempts").doc(hashIdentifier(`pair:${ip}:${username}`));
-  const usernameRef = db.collection("authLoginAttempts").doc(hashIdentifier(`username:${username}`));
+  const ipRef = db.collection("authLoginAttempts").doc(hashIdentifier(`ip:${ip}`));
   const now = Date.now();
   const windowMs = 15 * 60 * 1000;
   const expiry = Timestamp.fromMillis(now + 24 * 60 * 60 * 1000);
 
   return db.runTransaction(async transaction => {
-    const snapshots = await Promise.all([transaction.get(pairRef), transaction.get(usernameRef)]);
-    const limits = [8, 30];
-    const refs = [pairRef, usernameRef];
+    const snapshots = await Promise.all([transaction.get(pairRef), transaction.get(ipRef)]);
+    // Limit by (IP + username) pair so an attacker on another network cannot lock out a victim's username,
+    // paired with a per-IP cap to curb credential stuffing across multiple usernames.
+    const limits = [8, 25];
+    const refs = [pairRef, ipRef];
     let retryAfterSeconds = 0;
 
     snapshots.forEach((snapshot, index) => {
@@ -50,7 +57,7 @@ async function registerAttempt(db: ReturnType<typeof adminDb>, ip: string, usern
         windowStartedAt,
         attempts,
         blockedUntil: attempts >= limits[index] ? windowStartedAt + windowMs : 0,
-        expiresAt: expiry
+        expiresAt: expiry,
       });
     });
     return { allowed: true, retryAfterSeconds: 0 };
@@ -60,21 +67,22 @@ async function registerAttempt(db: ReturnType<typeof adminDb>, ip: string, usern
 export async function POST(request: Request) {
   try {
     const rawBody = await request.text();
-    if (Buffer.byteLength(rawBody, "utf8") > 4096) {
+    if (Buffer.byteLength(rawBody, "utf8") > 8192) {
       return NextResponse.json({ message: "Thông tin đăng nhập không hợp lệ." }, { status: 413 });
     }
 
-    let body: { username?: unknown; password?: unknown };
+    let body: { username?: unknown; password?: unknown; turnstileToken?: unknown };
     try {
       const parsed: unknown = JSON.parse(rawBody);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid JSON");
-      body = parsed as { username?: unknown; password?: unknown };
+      body = parsed as { username?: unknown; password?: unknown; turnstileToken?: unknown };
     } catch {
       return NextResponse.json({ message: "Thông tin đăng nhập không hợp lệ." }, { status: 400 });
     }
 
     const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";
+    const turnstileToken = typeof body.turnstileToken === "string" ? body.turnstileToken.trim() : "";
     if (!/^[a-z0-9_.]{3,20}$/.test(username) || password.length < 1 || password.length > 128) {
       return NextResponse.json({ message: "Username hoặc mật khẩu không chính xác." }, { status: 401 });
     }
@@ -92,6 +100,20 @@ export async function POST(request: Request) {
 
     const ip = extractClientIpFromHeaders(request.headers);
     const db = adminDb();
+
+    let turnstileConfig: Awaited<ReturnType<typeof resolveTurnstileConfig>>;
+    try {
+      turnstileConfig = await resolveTurnstileConfig(db);
+    } catch (configError) {
+      if (configError instanceof TurnstileConfigReadError) {
+        return NextResponse.json(
+          { message: "Không thể xác minh cấu hình chống bot lúc này. Vui lòng thử lại sau." },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      throw configError;
+    }
+
     const rate = await registerAttempt(db, ip, username);
     if (!rate.allowed) {
       return NextResponse.json(
@@ -100,8 +122,30 @@ export async function POST(request: Request) {
       );
     }
 
+    if (turnstileConfig.enabled) {
+      if (!turnstileConfig.secretKey) {
+        return NextResponse.json(
+          { message: "Máy chủ chưa cấu hình xác minh Cloudflare Turnstile." },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      const turnstileCheck = await verifyTurnstileToken({
+        token: turnstileToken,
+        remoteIp: isExtractedRealIp(ip) ? ip : undefined,
+        expectedAction: "login",
+        secretKey: turnstileConfig.secretKey,
+        allowedHostnames: turnstileConfig.allowedHostnames,
+      });
+      if (!turnstileCheck.ok) {
+        return NextResponse.json(
+          { message: turnstileCheck.message, code: `TURNSTILE_${turnstileCheck.reason.toUpperCase()}` },
+          { status: turnstileCheck.status, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+    }
+
     const claim = await db.collection("usernameClaims").doc(hashIdentifier(username)).get();
-    if (!claim.exists || typeof claim.get("uid") !== "string") {
+    if (!claim.exists || claim.get("status") === "cooldown" || typeof claim.get("uid") !== "string") {
       return NextResponse.json({ message: "Username hoặc mật khẩu không chính xác." }, { status: 401 });
     }
 
@@ -133,10 +177,7 @@ export async function POST(request: Request) {
     }
 
     const customToken = await adminAuth().createCustomToken(uid);
-    await db.runTransaction(async transaction => {
-      transaction.delete(db.collection("authLoginAttempts").doc(hashIdentifier(`pair:${ip}:${username}`)));
-      transaction.delete(db.collection("authLoginAttempts").doc(hashIdentifier(`username:${username}`)));
-    });
+    await db.collection("authLoginAttempts").doc(hashIdentifier(`pair:${ip}:${username}`)).delete().catch(() => undefined);
     return NextResponse.json({ customToken }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ message: "Dịch vụ đăng nhập tạm thời không khả dụng." }, { status: 503 });

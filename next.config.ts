@@ -1,16 +1,22 @@
 import type { NextConfig } from "next";
 
 const isDev = process.env.NODE_ENV !== "production";
+const isStrictSelfFraming = process.env.VERCEL === "1" || process.env.STP_STRICT_CSP === "true";
+
+// Static baseline CSP; per-request script nonces are set dynamically in src/proxy.ts for HTML pages.
+const frameAncestors = isStrictSelfFraming
+  ? "frame-ancestors 'self'"
+  : "frame-ancestors 'self' https://aistudio.google.com";
 
 const contentSecurityPolicy = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""} https://challenges.cloudflare.com https://apis.google.com https://www.gstatic.com https://va.vercel-scripts.com`,
+  `script-src 'self'${isDev ? " 'unsafe-inline' 'unsafe-eval'" : ""} https://challenges.cloudflare.com https://apis.google.com https://www.gstatic.com https://va.vercel-scripts.com`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "img-src 'self' data: blob: https:",
   "font-src 'self' data: https://fonts.gstatic.com",
   `connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://storage.googleapis.com https://challenges.cloudflare.com https://vitals.vercel-insights.com https://va.vercel-scripts.com wss://*.firebaseio.com${isDev ? " ws://localhost:* ws://127.0.0.1:*" : ""}`,
   "frame-src 'self' https://challenges.cloudflare.com https://*.firebaseapp.com https://accounts.google.com",
-  "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com",
+  frameAncestors,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

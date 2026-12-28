@@ -1,16 +1,61 @@
 import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
-import { FieldValue, type DocumentReference, type DocumentSnapshot } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, type DocumentReference, type DocumentSnapshot, type Firestore } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
 import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 
+const USERNAME_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+const NAME_SYNC_MAX_DOCS_PER_COLLECTION = 400;
+
 function hashUsername(value: string): string {
   const secret = process.env.IDENTIFIER_HASH_SECRET;
   if (!secret || secret.length < 32) throw new Error("USERNAME_CLAIM_CONFIG_MISSING");
   return createHmac("sha256", secret).update(value).digest("hex");
+}
+
+function isExpiredCooldownClaim(snap: DocumentSnapshot | null, nowMs: number): boolean {
+  if (!snap?.exists) return false;
+  if (snap.get("status") !== "cooldown") return false;
+  const reservedUntil = Number(snap.get("reservedUntil") || 0);
+  return Number.isFinite(reservedUntil) && reservedUntil > 0 && reservedUntil <= nowMs;
+}
+
+async function syncFieldByMatch(
+  db: Firestore,
+  collectionName: string,
+  matchField: string,
+  uid: string,
+  updateField: string,
+  value: string,
+): Promise<{ updated: number; truncated: boolean }> {
+  let updated = 0;
+  let cursor: string | null = null;
+  let truncated = false;
+  while (updated < NAME_SYNC_MAX_DOCS_PER_COLLECTION) {
+    const remaining = NAME_SYNC_MAX_DOCS_PER_COLLECTION - updated;
+    const pageSize = Math.min(200, remaining);
+    let q = db
+      .collection(collectionName)
+      .where(matchField, "==", uid)
+      .orderBy(FieldPath.documentId())
+      .limit(pageSize);
+    if (cursor) q = q.startAfter(cursor);
+    const snap = await q.get();
+    if (snap.empty) break;
+    const batch = db.batch();
+    for (const docSnap of snap.docs) {
+      batch.update(docSnap.ref, { [updateField]: value });
+    }
+    await batch.commit();
+    updated += snap.size;
+    cursor = snap.docs[snap.docs.length - 1].id;
+    if (snap.size < pageSize) break;
+    if (updated >= NAME_SYNC_MAX_DOCS_PER_COLLECTION) truncated = true;
+  }
+  return { updated, truncated };
 }
 
 export async function POST(request: Request) {
@@ -51,6 +96,7 @@ export async function POST(request: Request) {
     if (!/^[a-z0-9_.]{3,20}$/.test(username)) return NextResponse.json({ message: "Username cần 3–20 ký tự chữ thường, số, dấu chấm hoặc gạch dưới." }, { status: 400 });
     if (bio.length > 500) return NextResponse.json({ message: "Phần giới thiệu tối đa 500 ký tự." }, { status: 400 });
 
+    const nowMs = Date.now();
     const userRef = db.collection("users").doc(decoded.uid);
     const privateRef = db.collection("privateUsers").doc(decoded.uid);
     const adminRef = db.collection("admins").doc(decoded.uid);
@@ -68,12 +114,14 @@ export async function POST(request: Request) {
       const profileSnap = await transaction.get(profileRef);
       if (!profileSnap.exists || profileSnap.get("uid") !== decoded.uid) throw new Error("PROFILE_NOT_READY");
 
+      const previousFullName = String(userSnap.get("fullName") || "");
       const previousUsername = String(userSnap.get("username") || "").toLowerCase();
       let oldClaimRef: DocumentReference | null = null;
       let newClaimRef: DocumentReference | null = null;
       let oldClaimSnap: DocumentSnapshot | null = null;
       let newClaimSnap: DocumentSnapshot | null = null;
-      if (username !== previousUsername) {
+      const usernameChanged = username !== previousUsername;
+      if (usernameChanged) {
         const oldHash = previousUsername ? hashUsername(previousUsername) : null;
         const newHash = hashUsername(username);
         oldClaimRef = oldHash ? db.collection("usernameClaims").doc(oldHash) : null;
@@ -84,7 +132,11 @@ export async function POST(request: Request) {
         ]);
         oldClaimSnap = claimReads[0];
         newClaimSnap = claimReads[1];
-        if (newClaimSnap?.exists && newClaimSnap.get("uid") !== decoded.uid) {
+        if (
+          newClaimSnap?.exists
+          && newClaimSnap.get("uid") !== decoded.uid
+          && !isExpiredCooldownClaim(newClaimSnap, nowMs)
+        ) {
           throw new Error("USERNAME_TAKEN");
         }
         if (oldClaimSnap?.exists && oldClaimSnap.get("uid") !== decoded.uid) {
@@ -95,16 +147,68 @@ export async function POST(request: Request) {
       const updatedAt = FieldValue.serverTimestamp();
       transaction.update(userRef, { fullName, username, bio, updatedAt });
       transaction.update(profileRef, { fullName, username, bio, updatedAt });
-      if (newClaimRef && !newClaimSnap?.exists) transaction.create(newClaimRef, { uid: decoded.uid, createdAt: updatedAt });
-      if (oldClaimRef && oldClaimSnap?.exists && oldClaimRef.path !== newClaimRef?.path) transaction.delete(oldClaimRef);
-      return { memberId, fullName, username, bio };
+      if (newClaimRef) {
+        if (!newClaimSnap?.exists) {
+          transaction.create(newClaimRef, { uid: decoded.uid, status: "active", createdAt: updatedAt, updatedAt });
+        } else {
+          transaction.set(newClaimRef, { uid: decoded.uid, status: "active", reservedUntil: FieldValue.delete(), releasedAt: FieldValue.delete(), updatedAt }, { merge: true });
+        }
+      }
+      if (oldClaimRef && oldClaimSnap?.exists && oldClaimRef.path !== newClaimRef?.path) {
+        // Hold old username for 30 days to prevent immediate hijacking or impersonation.
+        transaction.set(oldClaimRef, {
+          uid: decoded.uid,
+          status: "cooldown",
+          reservedUntil: nowMs + USERNAME_COOLDOWN_MS,
+          releasedAt: updatedAt,
+          updatedAt,
+        }, { merge: true });
+      }
+      return {
+        memberId,
+        fullName,
+        username,
+        bio,
+        nameChanged: fullName !== previousFullName,
+        usernameChanged,
+        usernameCooldownDays: usernameChanged ? 30 : 0,
+      };
     });
 
+    let nameSyncedCount = 0;
+    let nameSyncTruncated = false;
+    if (transactionResult.nameChanged) {
+      const [postsSync, commentsSync, replySync, materialsSync] = await Promise.allSettled([
+        syncFieldByMatch(db, "forumPosts", "authorId", decoded.uid, "authorName", fullName),
+        syncFieldByMatch(db, "forumComments", "authorId", decoded.uid, "authorName", fullName),
+        syncFieldByMatch(db, "forumComments", "replyToAuthorId", decoded.uid, "replyToAuthorName", fullName),
+        syncFieldByMatch(db, "materials", "authorId", decoded.uid, "authorName", fullName),
+        db.collection("contributionStats").doc(decoded.uid).set({ name: fullName, updatedAt: FieldValue.serverTimestamp() }, { merge: true }),
+      ]);
+      for (const result of [postsSync, commentsSync, replySync, materialsSync]) {
+        if (result.status === "fulfilled") {
+          nameSyncedCount += result.value.updated;
+          if (result.value.truncated) nameSyncTruncated = true;
+        }
+      }
+    }
+
     try { await adminAuth().updateUser(decoded.uid, { displayName: fullName }); } catch { /* Firestore is canonical; Auth display name is a best-effort mirror. */ }
-    return NextResponse.json(transactionResult, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      {
+        memberId: transactionResult.memberId,
+        fullName: transactionResult.fullName,
+        username: transactionResult.username,
+        bio: transactionResult.bio,
+        usernameCooldownDays: transactionResult.usernameCooldownDays,
+        nameSyncedCount,
+        nameSyncTruncated,
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
-    if (message === "USERNAME_TAKEN") return NextResponse.json({ message: "Username này đã được sử dụng." }, { status: 409 });
+    if (message === "USERNAME_TAKEN") return NextResponse.json({ message: "Username này đã được sử dụng hoặc đang trong thời gian tạm giữ." }, { status: 409 });
     if (message === "PROFILE_NOT_ACTIVE") return NextResponse.json({ message: "Tài khoản chưa xác minh hoặc đã bị khóa." }, { status: 403 });
     if (message === "PROFILE_NOT_READY") return NextResponse.json({ message: "Hồ sơ thành viên chưa sẵn sàng." }, { status: 409 });
     if (message === "USERNAME_CLAIM_MISMATCH") return NextResponse.json({ message: "Không thể xác minh quyền sở hữu username hiện tại. Hãy liên hệ quản trị viên." }, { status: 409 });

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { collection, getDocs, limit, orderBy, query, where } from "firebase/firestore";
+import { collection, getDocs, limit, orderBy, query, startAfter, where, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
 import { Award, Medal, Trophy } from "lucide-react";
 import { PageHeading } from "@/components/ui/page-heading";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -44,16 +44,56 @@ export default function RankingPage() {
 
       if (!db) throw new Error(en ? "Firebase is not configured." : "Firebase chưa được cấu hình.");
       const database = db;
-      const fetchPublished = async (name: string) => {
-        try {
-          return await getDocs(query(collection(database, name), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(120)));
-        } catch {
-          return await getDocs(query(collection(database, name), where("status", "==", "published"), limit(120)));
+      try {
+        const statsSnap = await getDocs(query(collection(database, "contributionStats"), orderBy("score", "desc"), limit(50)));
+        if (!statsSnap.empty) {
+          const statRows: RankingRow[] = statsSnap.docs
+            .map((item) => {
+              const data = item.data();
+              return {
+                uid: item.id,
+                name: typeof data.name === "string" && data.name.trim() ? data.name.trim() : "Thành viên",
+                memberId: typeof data.memberId === "string" && /^\d{6}$/.test(data.memberId) ? data.memberId : null,
+                rank: data.rank === "premium" ? "premium" : "free",
+                posts: Math.max(0, Math.floor(Number(data.posts || 0))),
+                materials: Math.max(0, Math.floor(Number(data.materials || 0))),
+                score: Math.max(0, Math.floor(Number(data.score || 0))),
+              } satisfies RankingRow;
+            })
+            .filter((row) => row.score > 0 || row.posts > 0 || row.materials > 0);
+          if (statRows.length > 0) {
+            setRows(statRows);
+            return;
+          }
         }
+      } catch {
+        // Fall back to paginated collection scan if contributionStats is unavailable.
+      }
+
+      const fetchPublished = async (name: string) => {
+        const items: Contribution[] = [];
+        let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+        while (items.length < 1000) {
+          let snap;
+          try {
+            snap = await getDocs(
+              cursor
+                ? query(collection(database, name), where("status", "==", "published"), orderBy("createdAt", "desc"), startAfter(cursor), limit(250))
+                : query(collection(database, name), where("status", "==", "published"), orderBy("createdAt", "desc"), limit(250)),
+            );
+          } catch {
+            snap = await getDocs(query(collection(database, name), where("status", "==", "published"), limit(250)));
+            for (const item of snap.docs) items.push(item.data() as Contribution);
+            break;
+          }
+          if (snap.empty) break;
+          for (const item of snap.docs) items.push(item.data() as Contribution);
+          cursor = snap.docs[snap.docs.length - 1];
+          if (snap.size < 250) break;
+        }
+        return items;
       };
-      const [postsSnap, materialsSnap] = await Promise.all([fetchPublished("forumPosts"), fetchPublished("materials")]);
-      const posts = postsSnap.docs.map((item) => item.data() as Contribution);
-      const materials = materialsSnap.docs.map((item) => item.data() as Contribution);
+      const [posts, materials] = await Promise.all([fetchPublished("forumPosts"), fetchPublished("materials")]);
       setRows(computeContributionRanking(posts, materials, {}, 50));
     } catch {
       setError(isEnRef.current ? "Unable to load the community ranking." : "Không thể tải bảng xếp hạng cộng đồng.");

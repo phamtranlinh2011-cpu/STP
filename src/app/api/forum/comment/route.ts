@@ -150,10 +150,24 @@ export async function POST(request: Request) {
       const replyTargetUid = replyToAuthorId && replyToAuthorId !== uid ? replyToAuthorId : "";
       const notifyPostOwnerUid = ownerUid && ownerUid !== uid && ownerUid !== replyTargetUid ? ownerUid : "";
 
-      const [replyTargetUser, postOwnerUser] = await Promise.all([
+      const [
+        replyTargetUser,
+        postOwnerUser,
+        replyBlockOut,
+        replyBlockIn,
+        ownerBlockOut,
+        ownerBlockIn,
+      ] = await Promise.all([
         replyTargetUid ? transaction.get(db.collection("users").doc(replyTargetUid)) : Promise.resolve(null),
         notifyPostOwnerUid ? transaction.get(db.collection("users").doc(notifyPostOwnerUid)) : Promise.resolve(null),
+        replyTargetUid ? transaction.get(db.collection("userBlocks").doc(`${uid}_${replyTargetUid}`)) : Promise.resolve(null),
+        replyTargetUid ? transaction.get(db.collection("userBlocks").doc(`${replyTargetUid}_${uid}`)) : Promise.resolve(null),
+        notifyPostOwnerUid ? transaction.get(db.collection("userBlocks").doc(`${uid}_${notifyPostOwnerUid}`)) : Promise.resolve(null),
+        notifyPostOwnerUid ? transaction.get(db.collection("userBlocks").doc(`${notifyPostOwnerUid}_${uid}`)) : Promise.resolve(null),
       ]);
+
+      const isReplyBlocked = Boolean(replyBlockOut?.exists || replyBlockIn?.exists);
+      const isOwnerBlocked = Boolean(ownerBlockOut?.exists || ownerBlockIn?.exists);
 
       transaction.create(commentRef, {
         postId,
@@ -168,7 +182,12 @@ export async function POST(request: Request) {
       transaction.update(postRef, { lastCommentAt: FieldValue.serverTimestamp() });
 
       const replyTargetPrefs = replyTargetUser?.data()?.preferences as Record<string, unknown> | undefined;
-      if (replyTargetUser?.exists && replyTargetUser.get("status") === "active" && replyTargetPrefs?.notifyComments !== false) {
+      if (
+        !isReplyBlocked
+        && replyTargetUser?.exists
+        && replyTargetUser.get("status") === "active"
+        && replyTargetPrefs?.notifyComments !== false
+      ) {
         transaction.create(db.collection("notifications").doc(`reply_${commentRef.id}`), {
           uid: replyTargetUid,
           title: "Có phản hồi mới cho bình luận của bạn",
@@ -185,7 +204,12 @@ export async function POST(request: Request) {
       }
 
       const ownerPrefs = postOwnerUser?.data()?.preferences as Record<string, unknown> | undefined;
-      if (postOwnerUser?.exists && postOwnerUser.get("status") === "active" && ownerPrefs?.notifyComments !== false) {
+      if (
+        !isOwnerBlocked
+        && postOwnerUser?.exists
+        && postOwnerUser.get("status") === "active"
+        && ownerPrefs?.notifyComments !== false
+      ) {
         transaction.create(db.collection("notifications").doc(`comment_${commentRef.id}`), {
           uid: notifyPostOwnerUid,
           title: "Có bình luận mới trên bài viết của bạn",

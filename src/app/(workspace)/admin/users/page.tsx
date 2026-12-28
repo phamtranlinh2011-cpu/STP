@@ -22,6 +22,7 @@ import {
   REDEEM_CODE_MAX_LENGTH,
   REDEEM_DURATION_OPTIONS,
   REDEEM_EXPIRY_OPTIONS,
+  computeGrantedPremiumExpiresAtMs,
   getRedeemDurationOption,
   getRedeemExpiryOption,
   isRedeemCodeExpired,
@@ -104,6 +105,7 @@ export default function AdminUsersPage() {
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [pendingSuspend, setPendingSuspend] = useState<Member | null>(null);
+  const [pendingPermanentPremium, setPendingPermanentPremium] = useState<Member | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [redeemCodes, setRedeemCodes] = useState<RedeemCodeRow[]>([]);
@@ -628,8 +630,20 @@ export default function AdminUsersPage() {
     }
   }
 
-  async function setMemberRank(targetUid: string, memberId: string, nextRank: UserRank, requestAction?: "approve" | "reject") {
+  async function setMemberRank(
+    targetUid: string,
+    memberId: string,
+    nextRank: UserRank,
+    requestAction?: "approve" | "reject",
+    durationMode: "monthly" | "permanent" = "monthly",
+  ) {
     if (!auth?.currentUser) return;
+    const effectiveDurationMode: "monthly" | "permanent" =
+      requestAction === "approve"
+        ? "monthly"
+        : durationMode === "permanent"
+          ? "permanent"
+          : "monthly";
     setBusy(targetUid);
     setError("");
     setNotice("");
@@ -641,7 +655,12 @@ export default function AdminUsersPage() {
         response = await fetch("/api/admin/users/rank", {
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ uid: targetUid, rank: nextRank, ...(requestAction ? { requestAction } : {}) }),
+          body: JSON.stringify({
+            uid: targetUid,
+            rank: nextRank,
+            ...(requestAction ? { requestAction } : {}),
+            ...(nextRank === USER_RANK.PREMIUM && requestAction !== "reject" ? { durationMode: effectiveDurationMode } : {}),
+          }),
         });
       }
       if ((!response || response.status === 503) && db && user) {
@@ -670,17 +689,54 @@ export default function AdminUsersPage() {
               : "Không tìm thấy hồ sơ thành viên. Hãy yêu cầu thành viên đăng nhập lại trước.",
           );
         }
+        const targetData = userSnap.data();
         const effectiveMemberId =
-          typeof userSnap.data()?.memberId === "string"
-            && /^\d{6}$/.test(userSnap.data()!.memberId)
-            && userSnap.data()!.memberId !== "000000"
-            ? userSnap.data()!.memberId
+          typeof targetData?.memberId === "string"
+            && /^\d{6}$/.test(targetData.memberId)
+            && targetData.memberId !== "000000"
+            ? targetData.memberId
             : memberId;
-        batch.update(doc(db, "users", targetUid), {
+
+        let nextExpiresAtMs: number | null = null;
+        let appliedLabelVi = nextRank.toUpperCase();
+        let appliedLabelEn = nextRank.toUpperCase();
+        const userUpdate: Record<string, unknown> = {
           rank: nextRank,
-          premiumExpiresAt: deleteField(),
           updatedAt: serverTimestamp(),
-        });
+        };
+
+        if (nextRank === USER_RANK.FREE) {
+          userUpdate.premiumExpiresAt = deleteField();
+          nextExpiresAtMs = null;
+        } else if (effectiveDurationMode === "permanent") {
+          userUpdate.premiumExpiresAt = deleteField();
+          nextExpiresAtMs = null;
+          appliedLabelVi = "PREMIUM (Vĩnh viễn)";
+          appliedLabelEn = "PREMIUM (Lifetime)";
+        } else {
+          const existingRank = String(targetData?.rank || "").trim().toLowerCase();
+          const existingExpiresAt = targetData?.premiumExpiresAt;
+          const existingExpiresAtMs = toMillisOrNull(existingExpiresAt);
+          if (existingRank === USER_RANK.PREMIUM && existingExpiresAtMs === null) {
+            nextExpiresAtMs = null;
+            appliedLabelVi = "PREMIUM (giữ nguyên vĩnh viễn)";
+            appliedLabelEn = "PREMIUM (kept existing lifetime)";
+          } else {
+            nextExpiresAtMs = computeGrantedPremiumExpiresAtMs({
+              currentRank: existingRank,
+              currentExpiresAt: existingExpiresAt,
+              durationSeconds: 30 * 86400,
+            });
+            if (nextExpiresAtMs === null) {
+              throw new Error(isEn ? "Unable to calculate 30-day expiry." : "Không thể tính hạn 30 ngày.");
+            }
+            userUpdate.premiumExpiresAt = Timestamp.fromMillis(nextExpiresAtMs);
+            appliedLabelVi = `PREMIUM (+30 ngày, đến ${formatExpiryDisplay(nextExpiresAtMs)})`;
+            appliedLabelEn = `PREMIUM (+30 days, until ${formatExpiryDisplay(nextExpiresAtMs)})`;
+          }
+        }
+
+        batch.update(doc(db, "users", targetUid), userUpdate);
         if (/^\d{6}$/.test(effectiveMemberId) && effectiveMemberId !== "000000") {
           const publicSnap = await getDoc(doc(db, "publicProfiles", effectiveMemberId));
           if (publicSnap.exists() && publicSnap.data()?.uid === targetUid) {
@@ -703,16 +759,22 @@ export default function AdminUsersPage() {
         }
         await batch.commit();
         await logAdminAction(
-          requestAction === "approve" ? "upgrade_request.approve" : "account.rank_update",
+          requestAction === "approve"
+            ? "upgrade_request.approve"
+            : effectiveDurationMode === "permanent" && nextRank === USER_RANK.PREMIUM
+              ? "account.rank_grant_permanent"
+              : "account.rank_update",
           "user",
           targetUid,
-          `Cập nhật gói tài khoản ${targetUid} sang ${nextRank.toUpperCase()}`,
+          `Cập nhật gói tài khoản ${targetUid} sang ${appliedLabelVi}`,
         );
-        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: nextRank, premiumExpiresAtMs: null } : row)));
+        setRows((current) => current.map((row) => (
+          row.uid === targetUid ? { ...row, rank: nextRank, premiumExpiresAtMs: nextExpiresAtMs } : row
+        )));
         if (nextRank === USER_RANK.PREMIUM) {
           setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "approved" } : req)));
         }
-        setNotice(isEn ? `Updated member tier to ${nextRank.toUpperCase()}.` : `Đã cập nhật gói tài khoản sang ${nextRank.toUpperCase()}.`);
+        setNotice(isEn ? `Updated member tier to ${appliedLabelEn}.` : `Đã cập nhật gói tài khoản sang ${appliedLabelVi}.`);
         return;
       }
       if (!response) throw new Error(isEn ? "Unable to update member rank." : "Không thể cập nhật gói tài khoản.");
@@ -723,16 +785,44 @@ export default function AdminUsersPage() {
         setNotice(isEn ? "Rejected Premium upgrade request." : "Đã từ chối yêu cầu nâng cấp Premium.");
       } else {
         const resolvedRank = normalizeUserRank(data.rank ?? nextRank);
-        setRows((current) => current.map((row) => (row.uid === targetUid ? { ...row, rank: resolvedRank, premiumExpiresAtMs: null } : row)));
+        const resolvedExpiryMs = toMillisOrNull(data.premiumExpiresAtMs);
+        setRows((current) => current.map((row) => (
+          row.uid === targetUid ? { ...row, rank: resolvedRank, premiumExpiresAtMs: resolvedExpiryMs } : row
+        )));
         if (data.requestStatus === "approved" || resolvedRank === USER_RANK.PREMIUM) {
           setUpgradeRequests((current) => current.map((req) => (req.uid === targetUid ? { ...req, status: "approved" } : req)));
         }
-        setNotice(isEn ? `Updated member tier to ${resolvedRank.toUpperCase()}.` : `Đã cập nhật gói tài khoản sang ${resolvedRank.toUpperCase()}.`);
+        const suffixVi =
+          resolvedRank !== USER_RANK.PREMIUM
+            ? ""
+            : data.durationMode === "monthly_30d" && resolvedExpiryMs !== null
+              ? ` (+30 ngày, đến ${formatExpiryDisplay(resolvedExpiryMs)})`
+              : data.durationMode === "permanent"
+                ? " (Vĩnh viễn)"
+                : data.durationMode === "already_unlimited"
+                  ? " (giữ nguyên vĩnh viễn)"
+                  : "";
+        const suffixEn =
+          resolvedRank !== USER_RANK.PREMIUM
+            ? ""
+            : data.durationMode === "monthly_30d" && resolvedExpiryMs !== null
+              ? ` (+30 days, until ${formatExpiryDisplay(resolvedExpiryMs)})`
+              : data.durationMode === "permanent"
+                ? " (Lifetime)"
+                : data.durationMode === "already_unlimited"
+                  ? " (kept existing lifetime)"
+                  : "";
+        setNotice(
+          isEn
+            ? `Updated member tier to ${resolvedRank.toUpperCase()}${suffixEn}.`
+            : `Đã cập nhật gói tài khoản sang ${resolvedRank.toUpperCase()}${suffixVi}.`,
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : (isEn ? "Unable to update member rank." : "Không thể cập nhật gói tài khoản."));
     } finally {
       setBusy(null);
+      setPendingPermanentPremium(null);
     }
   }
 
@@ -1118,10 +1208,10 @@ export default function AdminUsersPage() {
                   type="button"
                   className="btn btn-primary"
                   disabled={busy === req.uid}
-                  onClick={() => void setMemberRank(req.uid, req.memberId, USER_RANK.PREMIUM, "approve")}
+                  onClick={() => void setMemberRank(req.uid, req.memberId, USER_RANK.PREMIUM, "approve", "monthly")}
                 >
                   <Crown size={14} aria-hidden="true" />
-                  {isEn ? "Approve Premium" : "Duyệt lên Premium"}
+                  {isEn ? "Approve +30 days" : "Duyệt +30 ngày (Tháng)"}
                 </button>
                 <button
                   type="button"
@@ -1179,7 +1269,7 @@ export default function AdminUsersPage() {
                   {isPremium
                     ? (member.premiumExpiresAtMs !== null
                       ? `Premium · ${formatExpiryDisplay(member.premiumExpiresAtMs)}`
-                      : "Premium")
+                      : (isEn ? "Premium · Lifetime" : "Premium · Vĩnh viễn"))
                     : "Free"}
                 </span>
                 {isProtectedAdmin && (
@@ -1227,25 +1317,60 @@ export default function AdminUsersPage() {
                   </button>
                 )}
                 {isPremium ? (
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    disabled={busy === member.uid}
-                    onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.FREE)}
-                  >
-                    <Crown size={14} aria-hidden="true" />
-                    {isEn ? "Set Free" : "Hạ về Free"}
-                  </button>
+                  <>
+                    {member.premiumExpiresAtMs !== null && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          disabled={busy === member.uid}
+                          onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.PREMIUM, undefined, "monthly")}
+                        >
+                          <Crown size={14} aria-hidden="true" />
+                          {isEn ? "+30 days" : "+30 ngày"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          disabled={busy === member.uid}
+                          onClick={() => setPendingPermanentPremium(member)}
+                        >
+                          <Crown size={14} aria-hidden="true" />
+                          {isEn ? "Permanent" : "Cấp vĩnh viễn"}
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={busy === member.uid}
+                      onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.FREE)}
+                    >
+                      <Crown size={14} aria-hidden="true" />
+                      {isEn ? "Set Free" : "Hạ về Free"}
+                    </button>
+                  </>
                 ) : (
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    disabled={busy === member.uid}
-                    onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.PREMIUM)}
-                  >
-                    <Crown size={14} aria-hidden="true" />
-                    {isEn ? "Grant Premium" : "Nâng Premium"}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={busy === member.uid}
+                      onClick={() => void setMemberRank(member.uid, member.memberId, USER_RANK.PREMIUM, undefined, "monthly")}
+                    >
+                      <Crown size={14} aria-hidden="true" />
+                      {isEn ? "+30 days" : "Cấp +30 ngày"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={busy === member.uid}
+                      onClick={() => setPendingPermanentPremium(member)}
+                    >
+                      <Crown size={14} aria-hidden="true" />
+                      {isEn ? "Permanent" : "Cấp vĩnh viễn"}
+                    </button>
+                  </>
                 )}
                 {member.studentVerified ? (
                   <button
@@ -1312,6 +1437,33 @@ export default function AdminUsersPage() {
       onConfirm={async () => {
         if (pendingSuspend) {
           await setStatus(pendingSuspend, "suspended");
+        }
+      }}
+    />
+    <ConfirmModal
+      open={Boolean(pendingPermanentPremium)}
+      eyebrow="PREMIUM LIFETIME"
+      title={isEn ? "Grant permanent Premium?" : "Cấp Premium vĩnh viễn?"}
+      description={
+        pendingPermanentPremium
+          ? (isEn
+              ? `Account ${pendingPermanentPremium.fullName || pendingPermanentPremium.username || pendingPermanentPremium.uid} will receive unlimited Premium with no expiration date. Use "+30 days" instead for monthly 15,000 VND renewals.`
+              : `Tài khoản ${pendingPermanentPremium.fullName || pendingPermanentPremium.username || pendingPermanentPremium.uid} sẽ được cấp Premium không thời hạn. Với gói 15.000đ/tháng, vui lòng dùng nút "Cấp +30 ngày" hoặc "Duyệt +30 ngày (Tháng)".`)
+          : ""
+      }
+      confirmLabel={isEn ? "Grant permanent" : "Xác nhận cấp vĩnh viễn"}
+      cancelLabel={isEn ? "Cancel" : "Hủy"}
+      busy={Boolean(pendingPermanentPremium && busy === pendingPermanentPremium.uid)}
+      onClose={() => setPendingPermanentPremium(null)}
+      onConfirm={async () => {
+        if (pendingPermanentPremium) {
+          await setMemberRank(
+            pendingPermanentPremium.uid,
+            pendingPermanentPremium.memberId,
+            USER_RANK.PREMIUM,
+            undefined,
+            "permanent",
+          );
         }
       }}
     />

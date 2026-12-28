@@ -287,6 +287,8 @@ function AdminPageInner() {
   const [editToolCategory, setEditToolCategory] = useState(TOOL_CATEGORIES[0]);
   const [editToolPricing, setEditToolPricing] = useState("Miễn phí");
   const [editToolUrl, setEditToolUrl] = useState("");
+  const [editToolUrlTouched, setEditToolUrlTouched] = useState(false);
+  const [clearEditToolProtectedUrl, setClearEditToolProtectedUrl] = useState(false);
   const [editToolSummary, setEditToolSummary] = useState("");
   const [editToolStatus, setEditToolStatus] = useState<ToolRecord["status"]>("published");
   const [loadingEditToolUrl, setLoadingEditToolUrl] = useState(false);
@@ -724,18 +726,36 @@ function AdminPageInner() {
     setMessage("");
     const note = (reviewNotes[item.id] ?? "").trim().slice(0, 500);
     try {
-      await updateDoc(doc(db, "materials", item.id), {
-        status: nextStatus,
-        ...(note ? { reviewNote: note } : {}),
-        updatedAt: serverTimestamp(),
-      });
-      if (nextStatus === "published" && user) void syncSearchIndex(user, "materials", item.id).catch(() => setError(isEn ? "Material approved, but its search index has not updated yet." : "Tài liệu đã duyệt nhưng chỉ mục tìm kiếm chưa cập nhật."));
+      let moderatedByServer = false;
+      if (user && (await isFirebaseAdminAvailable())) {
+        const token = await user.getIdToken();
+        const res = await fetch("/api/admin/materials/status", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ id: item.id, status: nextStatus, reviewNote: note }),
+          cache: "no-store",
+        });
+        if (res.ok) {
+          moderatedByServer = true;
+        } else if (res.status !== 503) {
+          const payload = (await res.json().catch(() => ({}))) as { message?: string };
+          throw new Error(payload.message || (isEn ? "Unable to update the material status." : "Không thể cập nhật trạng thái tài liệu."));
+        }
+      }
+      if (!moderatedByServer) {
+        await updateDoc(doc(db, "materials", item.id), {
+          status: nextStatus,
+          ...(note ? { reviewNote: note } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        if (nextStatus === "published" && user) void syncSearchIndex(user, "materials", item.id).catch(() => setError(isEn ? "Material approved, but its search index has not updated yet." : "Tài liệu đã duyệt nhưng chỉ mục tìm kiếm chưa cập nhật."));
+        await logAdminAction(`material.${nextStatus}`, "material", item.id, `Changed material status: ${item.title}`);
+      }
       setMaterials((prev) =>
         prev.map((m) =>
           m.id === item.id ? { ...m, status: nextStatus, ...(note ? { reviewNote: note } : {}) } : m,
         ),
       );
-      await logAdminAction(`material.${nextStatus}`, "material", item.id, `Changed material status: ${item.title}`);
       setMessage(
         nextStatus === "published"
           ? (isEn ? `Approved and published "${item.title}".` : `Đã duyệt và xuất bản "${item.title}".`)
@@ -949,6 +969,8 @@ function AdminPageInner() {
     setEditToolCategory(TOOL_CATEGORIES.includes(item.category) ? item.category : TOOL_CATEGORIES[0]);
     setEditToolPricing(isPremiumToolPricing(item.pricing) ? "Premium" : "Miễn phí");
     setEditToolUrl(item.sourceUrl || "");
+    setEditToolUrlTouched(false);
+    setClearEditToolProtectedUrl(false);
     setEditToolSummary(item.summary);
     setEditToolStatus(item.status);
     setLoadingEditToolUrl(false);
@@ -1014,21 +1036,35 @@ function AdminPageInner() {
 
     setSavingEditTool(true);
     try {
+      const isPremium = isPremiumToolPricing(cleanPricing);
+      const shouldPreserveProtectedUrl =
+        isPremium
+        && Boolean(editingTool.hasProtectedUrl)
+        && !clearEditToolProtectedUrl
+        && !validUrl;
+      const shouldSendSourceUrl = Boolean(validUrl) || (!isPremium && editToolUrlTouched) || clearEditToolProtectedUrl;
+
       let updatedByServer: ToolRecord | null = null;
       if (user && (await isFirebaseAdminAvailable())) {
         const token = await user.getIdToken();
+        const requestBody: Record<string, unknown> = {
+          id: editingTool.id,
+          title: cleanTitle,
+          summary: cleanSummary,
+          category: cleanCategory,
+          pricing: cleanPricing,
+          status: editToolStatus,
+        };
+        if (shouldSendSourceUrl && !clearEditToolProtectedUrl) {
+          requestBody.sourceUrl = validUrl || "";
+        }
+        if (clearEditToolProtectedUrl) {
+          requestBody.clearProtectedUrl = true;
+        }
         const res = await fetch("/api/admin/tools", {
           method: "PATCH",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            id: editingTool.id,
-            title: cleanTitle,
-            summary: cleanSummary,
-            category: cleanCategory,
-            pricing: cleanPricing,
-            sourceUrl: validUrl || "",
-            status: editToolStatus,
-          }),
+          body: JSON.stringify(requestBody),
           cache: "no-store",
         });
         if (res.ok) {
@@ -1045,8 +1081,7 @@ function AdminPageInner() {
           prev.map((row) => (row.id === editingTool.id ? { ...row, ...updatedByServer } : row)),
         );
       } else {
-        const isPremium = isPremiumToolPricing(cleanPricing);
-        const hasProtectedUrl = isPremium && Boolean(validUrl);
+        const hasProtectedUrl = isPremium && (Boolean(validUrl) || shouldPreserveProtectedUrl);
         const batch = writeBatch(db);
         batch.update(doc(db, "tools", editingTool.id), {
           title: cleanTitle,
@@ -1058,12 +1093,12 @@ function AdminPageInner() {
           status: editToolStatus,
           updatedAt: serverTimestamp(),
         });
-        if (hasProtectedUrl && validUrl) {
+        if (isPremium && validUrl) {
           batch.set(doc(db, "premiumToolLinks", editingTool.id), {
             sourceUrl: validUrl,
             updatedAt: serverTimestamp(),
           });
-        } else {
+        } else if (!isPremium || clearEditToolProtectedUrl) {
           batch.delete(doc(db, "premiumToolLinks", editingTool.id));
         }
         await batch.commit();
@@ -2158,16 +2193,33 @@ function AdminPageInner() {
                             type="url"
                             maxLength={2048}
                             value={editToolUrl}
-                            onChange={(e) => setEditToolUrl(e.target.value)}
+                            onChange={(e) => {
+                              setEditToolUrl(e.target.value);
+                              setEditToolUrlTouched(true);
+                              if (e.target.value.trim()) setClearEditToolProtectedUrl(false);
+                            }}
                             placeholder={loadingEditToolUrl ? (isEn ? "Loading protected link..." : "Đang tải liên kết...") : "https://..."}
-                            disabled={loadingEditToolUrl}
+                            disabled={loadingEditToolUrl || clearEditToolProtectedUrl}
                           />
                           {isPremiumToolPricing(editToolPricing) && (
                             <small>
                               {isEn
-                                ? "Saving moves the link to protected storage readable only by Premium members and Admins."
-                                : "Khi bấm lưu, liên kết sẽ được chuyển sang kho riêng chỉ dành cho tài khoản Premium và Admin."}
+                                ? "Leaving this field blank keeps the existing protected link. Enter a new URL to replace it."
+                                : "Để trống ô này sẽ giữ nguyên liên kết bảo mật hiện tại. Nhập URL mới nếu muốn thay đổi."}
                             </small>
+                          )}
+                          {isPremiumToolPricing(editToolPricing) && editingTool?.hasProtectedUrl && (
+                            <label className="inline-check" style={{ marginTop: "0.45rem", display: "flex", alignItems: "center", gap: "0.45rem" }}>
+                              <input
+                                type="checkbox"
+                                checked={clearEditToolProtectedUrl}
+                                onChange={(e) => {
+                                  setClearEditToolProtectedUrl(e.target.checked);
+                                  if (e.target.checked) setEditToolUrl("");
+                                }}
+                              />
+                              <span>{isEn ? "Remove existing protected link" : "Xóa liên kết bảo mật hiện tại"}</span>
+                            </label>
                           )}
                         </div>
                       </div>

@@ -237,8 +237,17 @@ export async function PATCH(request: Request) {
     const existingSnap = await toolRef.get();
     if (!existingSnap.exists) throw new Error("NOT_FOUND");
 
+    const existingData = existingSnap.data() || {};
+    const existingHasProtectedUrl = Boolean(existingData.hasProtectedUrl);
+    const hasSourceUrlField = Object.prototype.hasOwnProperty.call(parsed, "sourceUrl");
+    const clearProtectedUrl = parsed.clearProtectedUrl === true;
     const isPremium = isPremiumToolPricing(checked.pricing);
-    const hasProtectedUrl = isPremium && Boolean(checked.validUrl);
+    const shouldPreserveProtectedUrl =
+      isPremium
+      && existingHasProtectedUrl
+      && !clearProtectedUrl
+      && (!hasSourceUrlField || !checked.validUrl);
+    const hasProtectedUrl = isPremium && (Boolean(checked.validUrl) || shouldPreserveProtectedUrl);
     const searchTokens =
       checked.status === "published"
         ? buildSearchTokens(checked.title, checked.summary, checked.category)
@@ -258,12 +267,12 @@ export async function PATCH(request: Request) {
         ? { searchTokens, searchIndexedAt: FieldValue.serverTimestamp() }
         : { searchTokens: FieldValue.delete(), searchIndexedAt: FieldValue.delete() }),
     });
-    if (hasProtectedUrl && checked.validUrl) {
+    if (isPremium && checked.validUrl) {
       batch.set(secretRef, {
         sourceUrl: checked.validUrl,
         updatedAt: FieldValue.serverTimestamp(),
       });
-    } else {
+    } else if (!isPremium || clearProtectedUrl) {
       batch.delete(secretRef);
     }
     await batch.commit();

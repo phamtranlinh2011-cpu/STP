@@ -745,13 +745,8 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
       allow list: if isSuperAdmin();
-      allow create: if isValidId(uid)
-        && isSelf(uid)
-        && isValidUserCreate(incoming())
-        && 'memberId' in incoming()
-        && isValidMemberId(incoming().memberId)
-        && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))
-        && existsAfter(/databases/$(database)/documents/privateUsers/$(uid));
+      // Profile creation is strictly server-side via Admin SDK (/api/register, /api/account/sync).
+      allow create: if false;
       allow update: if isValidId(uid) && (
         (
           isValidUserSelfSettingsUpdate(incoming())
@@ -776,19 +771,17 @@ service cloud.firestore {
               && (
                 (
                   (!('status' in existing()) || incoming().status == existing().status)
-                  && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'avatarUrl', 'coverUrl', 'memberId', 'profileVisibility', 'updatedAt'])
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['preferences', 'avatarUrl', 'coverUrl', 'profileVisibility', 'updatedAt'])
                 ) || (
                   ('status' in existing() && existing().status == 'pending_email')
                   && incoming().status == 'active'
-                  && existsAfter(/databases/$(database)/documents/privateUsers/$(uid))
-                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailVerifiedAt', 'preferences', 'avatarUrl', 'coverUrl', 'memberId', 'profileVisibility', 'updatedAt'])
+                  && exists(/databases/$(database)/documents/privateUsers/$(uid))
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailVerifiedAt', 'preferences', 'avatarUrl', 'coverUrl', 'profileVisibility', 'updatedAt'])
                   && (!('emailVerifiedAt' in incoming()) || incoming().emailVerifiedAt == request.time)
                 )
               )
               && (
                 (!('memberId' in existing()) && !('memberId' in incoming())) ||
-                (!('memberId' in existing()) && 'memberId' in incoming() && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))) ||
-                ('memberId' in existing() && !isValidMemberId(existing().memberId) && 'memberId' in incoming() && isValidMemberId(incoming().memberId) && existsAfter(/databases/$(database)/documents/publicProfiles/$(incoming().memberId))) ||
                 ('memberId' in existing() && 'memberId' in incoming() && incoming().memberId == existing().memberId)
               )
               && incoming().updatedAt == request.time
@@ -813,11 +806,8 @@ service cloud.firestore {
           )
         );
       allow list: if false;
-      allow create: if isValidMemberId(memberId)
-        && hasVerifiedEmail()
-        && incoming().uid == request.auth.uid
-        && isValidPublicProfileCreate(incoming(), memberId)
-        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+      // Public profile creation is strictly server-side via Admin SDK (/api/register, /api/account/sync).
+      allow create: if false;
       allow update: if isValidMemberId(memberId) && isVerifiedUser() && (
         (isSuperAdmin() && isValidPublicProfileUpdate(incoming(), memberId)) ||
         (
@@ -864,50 +854,14 @@ service cloud.firestore {
 
     match /counters/{counterId} {
       allow get: if isValidId(counterId) && counterId == 'memberId';
-      allow create: if isValidId(counterId)
-        && counterId == 'memberId'
-        && isValidMemberCounterWrite(incoming())
-        && (
-          (
-            canAllocateSequentialMemberId(incoming().lastMemberId)
-            && (
-              incoming().current == 1
-              || (
-                incoming().current <= 25
-                && exists(/databases/$(database)/documents/publicProfiles/$(formatMemberIdNumber(incoming().current - 1)))
-              )
-            )
-          )
-          || isSuperAdmin()
-        );
-      allow update: if isValidId(counterId)
-        && counterId == 'memberId'
-        && isValidMemberCounterWrite(incoming())
-        && (
-          (
-            canAllocateSequentialMemberId(incoming().lastMemberId)
-            && ('current' in existing())
-            && existing().current is int
-            && existing().current >= 0
-            && existing().current < 999999
-            && incoming().current > existing().current
-            && incoming().current <= existing().current + 25
-            && (
-              incoming().current == existing().current + 1
-              || exists(/databases/$(database)/documents/publicProfiles/$(formatMemberIdNumber(existing().current + 1)))
-            )
-          )
-          || (
-            isSuperAdmin()
-            && (!('current' in existing()) || incoming().current >= existing().current)
-          )
-        );
-      allow list, delete: if false;
+      // Counter allocation is strictly server-side via Admin SDK transaction.
+      allow create, update, list, delete: if false;
     }
 
     match /privateUsers/{uid} {
       allow get: if isValidId(uid) && (isSelf(uid) || isAdmin());
-      allow create: if isValidId(uid) && isSelf(uid) && isValidPrivateUserSelfWrite(incoming());
+      // Private user creation is strictly server-side via Admin SDK (/api/register, /api/account/sync).
+      allow create: if false;
       allow update: if isValidId(uid) && (
         (isSuperAdmin() && isValidPrivateUserAdminUpdate(incoming())) ||
         (
@@ -1316,25 +1270,10 @@ service cloud.firestore {
 
     match /follows/{followId} {
       // Verified members may read follow relationships (contains only UIDs and timestamp) to show real profile counts.
-      // Writes are strictly owner-bound and enforce mutual block checks.
+      // All follow/unfollow writes are strictly mediated by the rate-limited server API (/api/social/follow and /api/social/block).
       allow get: if isVerifiedUser() && isValidId(followId);
       allow list: if isVerifiedUser();
-      allow create: if isVerifiedUser()
-        && isValidId(followId)
-        && incoming().keys().hasAll(['followerUid', 'followingUid', 'createdAt'])
-        && incoming().keys().hasOnly(['followerUid', 'followingUid', 'createdAt'])
-        && incoming().followerUid == request.auth.uid
-        && incoming().followingUid is string && isValidId(incoming().followingUid)
-        && incoming().followingUid != request.auth.uid
-        && followId == request.auth.uid + '_' + incoming().followingUid
-        && !exists(/databases/$(database)/documents/userBlocks/$(request.auth.uid + '_' + incoming().followingUid))
-        && !exists(/databases/$(database)/documents/userBlocks/$(incoming().followingUid + '_' + request.auth.uid))
-        && incoming().createdAt == request.time;
-      allow update: if false;
-      allow delete: if isVerifiedUser()
-        && isOwnedByPrefix(followId, request.auth.uid)
-        && 'followerUid' in existing()
-        && existing().followerUid == request.auth.uid;
+      allow create, update, delete: if false;
     }
 
     match /accountDeletionRequests/{uid} {
@@ -1401,6 +1340,11 @@ service cloud.firestore {
 
     match /rateLimits/{limitId} {
       allow read, write: if false;
+    }
+
+    match /contributionStats/{uid} {
+      allow get, list: if true;
+      allow write: if false;
     }
 
     match /mediaUploadUsage/{usageId} {

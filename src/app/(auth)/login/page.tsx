@@ -18,11 +18,14 @@ import { sendLocalizedVerificationEmail } from "@/lib/firebase/verification-emai
 import { getServerCapabilities, isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { doc, getDoc } from "firebase/firestore";
 import { Brand } from "@/components/brand";
+import { TurnstileWidget } from "@/components/auth/turnstile-widget";
 import { useApp } from "@/components/providers/app-provider";
+
+const TURNSTILE_SITE_KEY = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
 
 export default function LoginPage() {
   const router = useRouter();
-  const { locale, setLocale } = useApp();
+  const { locale, setLocale, theme } = useApp();
   const isEn = locale === "en";
   const tr = (vi: string, en: string) => isEn ? en : vi;
   const [email, setEmail] = useState("");
@@ -32,6 +35,13 @@ export default function LoginPage() {
   const [verifiedNotice, setVerifiedNotice] = useState(false);
   const [busy, setBusy] = useState(false);
   const [usernameLoginAvailable, setUsernameLoginAvailable] = useState<boolean | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [serverTurnstileSiteKey, setServerTurnstileSiteKey] = useState("");
+  const [turnstileRequired, setTurnstileRequired] = useState(Boolean(TURNSTILE_SITE_KEY));
+
+  const activeTurnstileSiteKey = TURNSTILE_SITE_KEY || serverTurnstileSiteKey;
+  const isUsernameLogin = email.trim().length > 0 && !email.includes("@");
 
   useEffect(() => {
     let active = true;
@@ -42,6 +52,10 @@ export default function LoginPage() {
         if (!active) return;
         if (isVerifiedRedirect) setVerifiedNotice(true);
         setUsernameLoginAvailable(caps.serverAuthReady);
+        if (caps.turnstileSiteKey) {
+          setServerTurnstileSiteKey(caps.turnstileSiteKey);
+        }
+        setTurnstileRequired(Boolean(TURNSTILE_SITE_KEY || caps.turnstileSiteKey) || caps.turnstileRequired);
       })
       .catch(() => {
         if (!active) return;
@@ -64,16 +78,23 @@ export default function LoginPage() {
       const credential = identifier.includes("@")
         ? await signInWithEmailAndPassword(auth, identifier, password)
         : await (async () => {
+            if (turnstileRequired && activeTurnstileSiteKey && !turnstileToken) {
+              throw new Error(tr("Vui lòng hoàn tất xác minh bảo mật Cloudflare Turnstile.", "Please complete the Cloudflare Turnstile security check."));
+            }
             const response = await fetch("/api/auth/username-login", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ username: identifier, password }),
+              body: JSON.stringify({ username: identifier, password, turnstileToken }),
             });
             if (response.status === 503) {
               throw new Error(tr("Đăng nhập bằng Username chưa khả dụng trên máy chủ. Vui lòng nhập địa chỉ Gmail của bạn để đăng nhập.", "Username sign-in is not configured on the server. Please sign in with your Gmail address."));
             }
             const data = (await response.json()) as { customToken?: string; message?: string };
             if (!response.ok || typeof data.customToken !== "string" || !data.customToken) {
+              if (turnstileRequired && activeTurnstileSiteKey) {
+                setTurnstileToken("");
+                setTurnstileResetSignal((prev) => prev + 1);
+              }
               throw new Error(data.message || tr("Thông tin đăng nhập không chính xác.", "The sign-in details are incorrect." ));
             }
             return signInWithCustomToken(auth, data.customToken);
@@ -296,6 +317,17 @@ export default function LoginPage() {
               {tr("Quên mật khẩu?", "Forgot password?")}
             </Link>
           </div>
+          {isUsernameLogin && usernameLoginAvailable !== false && activeTurnstileSiteKey && (
+            <div style={{ margin: "0 0 14px" }}>
+              <TurnstileWidget
+                siteKey={activeTurnstileSiteKey}
+                action="login"
+                theme={theme === "dark" ? "dark" : "light"}
+                resetSignal={turnstileResetSignal}
+                onTokenChange={setTurnstileToken}
+              />
+            </div>
+          )}
           {verifiedNotice && !error && (
             <div className="alert success" role="status">
               {tr("Gmail đã được xác minh thành công! Bạn có thể đăng nhập để bắt đầu sử dụng STP.", "Your Gmail is verified! Sign in to continue to STP.")}

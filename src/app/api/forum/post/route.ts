@@ -1,12 +1,28 @@
 import { NextResponse } from "next/server";
 import { FieldPath, FieldValue, type Firestore } from "firebase-admin/firestore";
 import { adminAuth, adminDb, adminStorageBucket, hasAdminCredentials } from "@/lib/firebase/admin";
+import { applyContributionDeltaInTransaction } from "@/lib/firebase/contribution-stats";
 import { isActivePrivateUserData, isBootstrappedSuperAdminIdentity } from "@/lib/firebase/onboarding-helpers.mjs";
 import { enforceSharedUserRateLimit, rateLimitHeaders } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 
 const STORAGE_PATH_PATTERN = /^forum-images\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9._-]{1,160}$/;
+
+async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+      }
+    }
+  }
+  throw lastError;
+}
 
 async function deleteMatchingBySingleField(
   db: Firestore,
@@ -36,7 +52,7 @@ async function deleteMatchingBySingleField(
         batch.delete(docSnap.ref);
         deletedIds.push(docSnap.id);
       }
-      await batch.commit();
+      await withRetry(() => batch.commit());
     }
     if (snap.size < 200) break;
   }
@@ -163,17 +179,20 @@ export async function POST(request: Request) {
     }
 
     const postRef = db.collection("forumPosts").doc();
-    await postRef.create({
-      title,
-      content,
-      category,
-      authorId: uid,
-      authorName,
-      status: "published",
-      reactionCount: 0,
-      createdAt: FieldValue.serverTimestamp(),
-      ...(safeImagePath ? { imagePath: safeImagePath } : {}),
-      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+    await db.runTransaction(async (tx) => {
+      await applyContributionDeltaInTransaction(tx, db, uid, { posts: 1 }, authorName);
+      tx.create(postRef, {
+        title,
+        content,
+        category,
+        authorId: uid,
+        authorName,
+        status: "published",
+        reactionCount: 0,
+        createdAt: FieldValue.serverTimestamp(),
+        ...(safeImagePath ? { imagePath: safeImagePath } : {}),
+        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+      });
     });
 
     return NextResponse.json(
@@ -297,93 +316,154 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ message: "Mã bài viết không hợp lệ." }, { status: 400 });
     }
 
-    const postSnap = await db.collection("forumPosts").doc(postId).get();
+    const postRef = db.collection("forumPosts").doc(postId);
+    const meta = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(postRef);
+      if (!snap.exists) throw new Error("POST_NOT_FOUND");
+      const postAuthorId = typeof snap.get("authorId") === "string" ? String(snap.get("authorId")) : "";
+      if (!isAdmin && postAuthorId !== uid) throw new Error("POST_FORBIDDEN");
+      const postTitle = typeof snap.get("title") === "string" ? String(snap.get("title")).slice(0, 120) : postId;
+      const imagePath = typeof snap.get("imagePath") === "string" ? String(snap.get("imagePath")).trim() : "";
+      const authorName = typeof snap.get("authorName") === "string" ? String(snap.get("authorName")).trim() : "";
+      const prevStatus = String(snap.get("status") || "");
+      const cleanupLikesDone = snap.get("cleanupLikesDone") === true;
+      const cleanupStatsDone = snap.get("cleanupStatsDone") === true;
 
-    if (!postSnap.exists) {
-      return NextResponse.json({ message: "Bài viết không tồn tại hoặc đã bị xóa." }, { status: 404 });
-    }
-
-    const postAuthorId = typeof postSnap.get("authorId") === "string" ? String(postSnap.get("authorId")) : "";
-    const postTitle = typeof postSnap.get("title") === "string" ? String(postSnap.get("title")).slice(0, 120) : postId;
-    const imagePath = typeof postSnap.get("imagePath") === "string" ? String(postSnap.get("imagePath")).trim() : "";
-
-    if (!isAdmin && postAuthorId !== uid) {
-      return NextResponse.json({ message: "Bạn không có quyền xóa bài viết này." }, { status: 403 });
-    }
-
-    await postSnap.ref.delete();
-
-    const deletedCommentIds = await deleteMatchingBySingleField(db, "forumComments", "postId", postId);
-    const commentReportDeletions = deletedCommentIds.map((commentId) =>
-      deleteMatchingBySingleField(
-        db,
-        "reports",
-        "targetId",
-        commentId,
-        (data) => data.targetType === "forumComment",
-      ),
-    );
-    const commentNotificationDeletions = deletedCommentIds.map((commentId) =>
-      deleteMatchingBySingleField(
-        db,
-        "notifications",
-        "targetId",
-        commentId,
-        (data) => data.targetType === "forumComment",
-      ),
-    );
-
-    const [deletedReactions, deletedBookmarks, deletedReports, deletedNotifications] = await Promise.all([
-      deleteMatchingBySingleField(db, "forumReactions", "postId", postId),
-      deleteMatchingBySingleField(db, "bookmarks", "itemId", postId, (data) => data.itemType === "forumPost"),
-      deleteMatchingBySingleField(db, "reports", "targetId", postId, (data) => data.targetType === "forumPost"),
-      deleteMatchingBySingleField(db, "notifications", "targetId", postId, (data) => data.targetType === "forumPost"),
-      ...commentReportDeletions,
-      ...commentNotificationDeletions,
-    ]);
-
-    if (deletedReactions.length > 0 && postAuthorId) {
-      const authorRef = db.collection("users").doc(postAuthorId);
-      await db.runTransaction(async (transaction) => {
-        const latestAuthor = await transaction.get(authorRef);
-        if (!latestAuthor.exists) return;
-        const previousLikes = Math.max(0, Number(latestAuthor.get("receivedLikesCount") || 0));
-        transaction.update(authorRef, {
-          receivedLikesCount: Math.max(0, previousLikes - deletedReactions.length),
+      if (prevStatus !== "deleting") {
+        tx.update(postRef, {
+          status: "deleting",
+          previousStatus: prevStatus,
+          deletedAt: FieldValue.serverTimestamp(),
+          deletedBy: uid,
           updatedAt: FieldValue.serverTimestamp(),
         });
-      });
-    }
+      }
 
-    if (imagePath && STORAGE_PATH_PATTERN.test(imagePath)) {
-      await adminStorageBucket().file(imagePath).delete({ ignoreNotFound: true }).catch(() => undefined);
-    }
+      const effectivePrevStatus = prevStatus === "deleting"
+        ? String(snap.get("previousStatus") || "")
+        : prevStatus;
 
-    if (isAdmin && postAuthorId !== uid) {
-      await db.collection("auditLogs").add({
-        actorUid: uid,
-        actorRole: adminRole,
-        action: "forum_post.delete",
-        entityType: "forumPost",
-        entityId: postId,
-        summary: `Deleted forum post "${postTitle}" with cascade cleanup`,
-        createdAt: FieldValue.serverTimestamp(),
-      });
-    }
+      return {
+        postAuthorId,
+        postTitle,
+        imagePath,
+        authorName,
+        wasPublished: effectivePrevStatus === "published",
+        cleanupLikesDone,
+        cleanupStatsDone,
+      };
+    });
 
-    return NextResponse.json(
-      {
-        ok: true,
-        deletedPostId: postId,
-        deletedComments: deletedCommentIds.length,
-        deletedReactions: deletedReactions.length,
-        deletedBookmarks: deletedBookmarks.length,
-        deletedReports: deletedReports.length,
-        deletedNotifications: deletedNotifications.length,
-      },
-      { headers: { "Cache-Control": "no-store" } },
-    );
-  } catch {
+    try {
+      const deletedCommentIds = await deleteMatchingBySingleField(db, "forumComments", "postId", postId);
+      for (let i = 0; i < deletedCommentIds.length; i += 20) {
+        const chunk = deletedCommentIds.slice(i, i + 20);
+        await Promise.all(
+          chunk.flatMap((commentId) => [
+            deleteMatchingBySingleField(
+              db,
+              "reports",
+              "targetId",
+              commentId,
+              (data) => data.targetType === "forumComment",
+            ),
+            deleteMatchingBySingleField(
+              db,
+              "notifications",
+              "targetId",
+              commentId,
+              (data) => data.targetType === "forumComment",
+            ),
+          ]),
+        );
+      }
+
+      const [deletedReactions, deletedBookmarks, deletedReports, deletedNotifications] = await Promise.all([
+        deleteMatchingBySingleField(db, "forumReactions", "postId", postId),
+        deleteMatchingBySingleField(db, "bookmarks", "itemId", postId, (data) => data.itemType === "forumPost"),
+        deleteMatchingBySingleField(db, "reports", "targetId", postId, (data) => data.targetType === "forumPost"),
+        deleteMatchingBySingleField(db, "notifications", "targetId", postId, (data) => data.targetType === "forumPost"),
+      ]);
+
+      if (!meta.cleanupLikesDone && deletedReactions.length > 0 && meta.postAuthorId) {
+        const authorRef = db.collection("users").doc(meta.postAuthorId);
+        await withRetry(() =>
+          db.runTransaction(async (transaction) => {
+            const latestPost = await transaction.get(postRef);
+            if (!latestPost.exists || latestPost.get("cleanupLikesDone") === true) return;
+            const latestAuthor = await transaction.get(authorRef);
+            if (latestAuthor.exists) {
+              const previousLikes = Math.max(0, Number(latestAuthor.get("receivedLikesCount") || 0));
+              transaction.update(authorRef, {
+                receivedLikesCount: Math.max(0, previousLikes - deletedReactions.length),
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            }
+            transaction.update(postRef, { cleanupLikesDone: true });
+          }),
+        );
+      }
+
+      if (!meta.cleanupStatsDone && meta.wasPublished && meta.postAuthorId) {
+        await withRetry(() =>
+          db.runTransaction(async (transaction) => {
+            const latestPost = await transaction.get(postRef);
+            if (!latestPost.exists || latestPost.get("cleanupStatsDone") === true) return;
+            await applyContributionDeltaInTransaction(
+              transaction,
+              db,
+              meta.postAuthorId,
+              { posts: -1 },
+              meta.authorName,
+            );
+            transaction.update(postRef, { cleanupStatsDone: true });
+          }),
+        );
+      }
+
+      if (meta.imagePath && STORAGE_PATH_PATTERN.test(meta.imagePath)) {
+        await adminStorageBucket().file(meta.imagePath).delete({ ignoreNotFound: true }).catch(() => undefined);
+      }
+
+      if (isAdmin && meta.postAuthorId !== uid) {
+        await db.collection("auditLogs").add({
+          actorUid: uid,
+          actorRole: adminRole,
+          action: "forum_post.delete",
+          entityType: "forumPost",
+          entityId: postId,
+          summary: `Deleted forum post "${meta.postTitle}" with cascade cleanup`,
+          createdAt: FieldValue.serverTimestamp(),
+        }).catch(() => undefined);
+      }
+
+      await withRetry(() => postRef.delete());
+
+      return NextResponse.json(
+        {
+          ok: true,
+          deletedPostId: postId,
+          deletedComments: deletedCommentIds.length,
+          deletedReactions: deletedReactions.length,
+          deletedBookmarks: deletedBookmarks.length,
+          deletedReports: deletedReports.length,
+          deletedNotifications: deletedNotifications.length,
+        },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    } catch {
+      return NextResponse.json(
+        { message: "Bài viết đã được ẩn để dọn dẹp dữ liệu liên quan. Vui lòng thử xóa lại sau ít giây.", retryable: true },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === "POST_NOT_FOUND") {
+      return NextResponse.json({ message: "Bài viết không tồn tại hoặc đã bị xóa." }, { status: 404, headers: { "Cache-Control": "no-store" } });
+    }
+    if (err instanceof Error && err.message === "POST_FORBIDDEN") {
+      return NextResponse.json({ message: "Bạn không có quyền xóa bài viết này." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
     return NextResponse.json({ message: "Không thể xóa bài viết lúc này." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
 }
