@@ -82,7 +82,7 @@ export async function POST(request: Request) {
       const attemptSnap = await tx.get(registrationLimitRef);
       const startedAt = Number(attemptSnap.data()?.windowStartedAt || 0);
       const count = startedAt > 0 && nowMs - startedAt < 15 * 60 * 1000 ? Number(attemptSnap.data()?.count || 0) : 0;
-      if (count >= 5) return true;
+      if (count >= 10) return true;
       tx.set(registrationLimitRef, { windowStartedAt: count ? startedAt : nowMs, count: count + 1, updatedAt: FieldValue.serverTimestamp(), expiresAt: new Date(nowMs + 24 * 60 * 60 * 1000) });
       return false;
     });

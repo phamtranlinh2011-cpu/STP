@@ -82,7 +82,7 @@ test("forum reply rules, API routes, and notification mapping stay aligned", () 
 
   assert.match(rules, /function isValidForumCommentUpdate\(data\)[\s\S]*?'parentCommentId'[\s\S]*?'replyToAuthorId'[\s\S]*?'replyToAuthorName'/);
   assert.match(rules, /function isValidForumCommentCreate\(data\)/);
-  assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if isValidId\(commentId\)[\s\S]*?isVerifiedUser\(\)[\s\S]*?isValidForumCommentCreate\(incoming\(\)\)[\s\S]*?memberName\(request\.auth\.uid\)/);
+  assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if false;/);
   assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?incoming\(\)\.parentCommentId == existing\(\)\.parentCommentId/);
   assert.match(rules, /function isValidNotificationCreate\(data\)[\s\S]*?'forumComment'/);
 

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Bookmark, BookmarkCheck, Crown, X } from "lucide-react";
-import { deleteDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
+import { deleteDoc, doc } from "firebase/firestore";
 import { useApp } from "@/components/providers/app-provider";
 import { db } from "@/lib/firebase/client";
 import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
@@ -134,28 +134,21 @@ export function BookmarkButton({ itemId, itemType, title, path, category }: { it
             cache: "no-store",
           });
         }
-        if ((!response || response.status === 503) && db) {
-          await setDoc(doc(db, "bookmarks", bookmarkId), {
-            uid: currentUser.uid,
-            itemId,
-            itemType,
-            title: cleanTitle,
-            path,
-            ...(cleanCategory ? { category: cleanCategory } : {}),
-            createdAt: serverTimestamp(),
-          });
-        } else if (response) {
-          const payload = (await response.json().catch(() => null)) as { code?: string; message?: string } | null;
-          if (response.status === 403 && payload?.code === "BOOKMARK_LIMIT_REACHED") {
-            void loadUserBookmarksMap(currentUser.uid, true);
-            setLimitModalOpen(true);
-            return;
-          }
-          if (!response.ok) {
-            throw new Error(payload?.message || (isEn ? "Unable to save bookmark." : "Không thể lưu mục này."));
-          }
-        } else {
-          throw new Error(isEn ? "Unable to save bookmark." : "Không thể lưu mục này.");
+        if (!response || response.status === 503) {
+          throw new Error(
+            isEn
+              ? "The server bookmark service is not configured yet. Please contact an administrator."
+              : "Dịch vụ lưu trữ qua máy chủ chưa được cấu hình. Vui lòng liên hệ quản trị viên.",
+          );
+        }
+        const payload = (await response.json().catch(() => null)) as { code?: string; message?: string } | null;
+        if (response.status === 403 && payload?.code === "BOOKMARK_LIMIT_REACHED") {
+          void loadUserBookmarksMap(currentUser.uid, true);
+          setLimitModalOpen(true);
+          return;
+        }
+        if (!response.ok) {
+          throw new Error(payload?.message || (isEn ? "Unable to save bookmark." : "Không thể lưu mục này."));
         }
         setSaved(true);
         setBookmarkCacheEntry(currentUser.uid, bookmarkId, {

@@ -218,6 +218,34 @@ async function deleteAccount(requestDocument) {
     await anonymizeQuery("notifications", "actorUid", uid, { actorUid: "deleted_member", actorName: "Former member", actorAnonymized: true });
     await anonymizeQuery("auditLogs", "actorUid", uid, { actorUid: `deleted:${hash(uid).slice(0, 16)}`, actorAnonymized: true });
 
+    const removedUpgradeRequest = await db.collection("upgradeRequests").doc(uid).get()
+      .then(async (snap) => {
+        if (!snap.exists) return 0;
+        await snap.ref.delete();
+        return 1;
+      });
+    let removedRedemptions = 0;
+    let codeCursor = null;
+    while (true) {
+      let codesQuery = db.collection("redeemCodes").orderBy(FieldPath.documentId()).limit(200);
+      if (codeCursor) codesQuery = codesQuery.startAfter(codeCursor);
+      const codesSnap = await codesQuery.get();
+      if (codesSnap.empty) break;
+      codeCursor = codesSnap.docs[codesSnap.docs.length - 1].id;
+      const redemptionRefs = codesSnap.docs.map((codeDoc) => codeDoc.ref.collection("redemptions").doc(uid));
+      const redemptionSnaps = await db.getAll(...redemptionRefs);
+      const existingRedemptions = redemptionSnaps.filter((snap) => snap.exists);
+      if (existingRedemptions.length > 0) {
+        const batch = db.batch();
+        for (const snap of existingRedemptions) batch.delete(snap.ref);
+        await batch.commit();
+        removedRedemptions += existingRedemptions.length;
+      }
+      if (codesSnap.size < 200) break;
+    }
+    counts.upgradeRequests = removedUpgradeRequest;
+    counts.redemptions = removedRedemptions;
+
     const references = [];
     const email = canonicalGmail(privateData.email || accountResult?.email || "");
     const username = String(userData.username || "").toLowerCase();

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 
 const requireTools = createRequire(path.join(process.env.STP_RULES_TEST_TOOLS_DIR || process.cwd(), "package.json"));
 const { initializeTestEnvironment, assertSucceeds, assertFails } = requireTools("@firebase/rules-unit-testing");
-const { doc, getDoc, setDoc, updateDoc, serverTimestamp, writeBatch } = await import("firebase/firestore");
+const { deleteDoc, doc, getDoc, setDoc, updateDoc, serverTimestamp, writeBatch } = await import("firebase/firestore");
 
 let env;
 before(async () => {
@@ -47,7 +47,7 @@ test("member cannot self-assign admin privileges or write server-owned reactions
   await assertFails(setDoc(doc(db, "forumReactions/member-a_post-1"), { uid: "member-a", postId: "post-1", createdAt: serverTimestamp() }));
 });
 
-test("verified member can submit a valid report without changing its moderation status", async () => {
+test("direct client report writes are denied because reports go through /api/reports", async () => {
   await env.withSecurityRulesDisabled(async context => {
     const adminDb = context.firestore();
     await setDoc(doc(adminDb, "forumPosts/post-1"), {
@@ -62,7 +62,7 @@ test("verified member can submit a valid report without changing its moderation 
     });
   });
   const db = env.authenticatedContext("member-a", { email_verified: true }).firestore();
-  await assertSucceeds(setDoc(doc(db, "reports/report-1"), { reporterId: "member-a", targetId: "post-1", targetType: "forumPost", reason: "Spam and misleading content", status: "open", createdAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(db, "reports/report-1"), { reporterId: "member-a", targetId: "post-1", targetType: "forumPost", reason: "Spam and misleading content", status: "open", createdAt: serverTimestamp() }));
   await assertFails(setDoc(doc(db, "reports/report-2"), { reporterId: "member-a", targetId: "post-1", targetType: "forumPost", reason: "Spam and misleading content", status: "resolved", createdAt: serverTimestamp() }));
 });
 
@@ -292,14 +292,31 @@ test("members can only perform validated self-scoped social writes and never mut
   });
 
   const db = env.authenticatedContext("member-a", { email_verified: true }).firestore();
-  await assertSucceeds(setDoc(doc(db, "forumReactions/post-1_member-a"), { uid: "member-a", postId: "post-1", createdAt: serverTimestamp() }));
+  // Standalone reaction create without incrementing reactionCount must fail.
+  await assertFails(setDoc(doc(db, "forumReactions/post-1_member-a"), { uid: "member-a", postId: "post-1", createdAt: serverTimestamp() }));
   await assertFails(setDoc(doc(db, "forumReactions/post-1_member-b"), { uid: "member-b", postId: "post-1", createdAt: serverTimestamp() }));
   await assertFails(setDoc(doc(db, "forumPosts/post-1"), { reactionCount: 5 }, { merge: true }));
-  await assertSucceeds(setDoc(doc(db, "forumComments/comment-direct-1"), {
+
+  // Atomic like (+1) succeeds, standalone delete without decrement fails, atomic unlike (-1) succeeds.
+  const likeBatch = writeBatch(db);
+  likeBatch.set(doc(db, "forumReactions/post-1_member-a"), { uid: "member-a", postId: "post-1", createdAt: serverTimestamp() });
+  likeBatch.update(doc(db, "forumPosts/post-1"), { reactionCount: 1 });
+  await assertSucceeds(likeBatch.commit());
+  await assertFails(deleteDoc(doc(db, "forumReactions/post-1_member-a")));
+  const unlikeBatch = writeBatch(db);
+  unlikeBatch.delete(doc(db, "forumReactions/post-1_member-a"));
+  unlikeBatch.update(doc(db, "forumPosts/post-1"), { reactionCount: 0 });
+  await assertSucceeds(unlikeBatch.commit());
+
+  // Direct client comment creation and bookmark creation must fail (server-mediated APIs enforce rate limits and quotas).
+  await assertFails(setDoc(doc(db, "forumComments/comment-direct-1"), {
     postId: "post-1", authorId: "member-a", authorName: "Member A", content: "Direct client comment", createdAt: serverTimestamp(),
   }));
   await assertFails(setDoc(doc(db, "forumComments/comment-spoof-1"), {
     postId: "post-1", authorId: "member-a", authorName: "Spoofed Name", content: "Direct client comment", createdAt: serverTimestamp(),
+  }));
+  await assertFails(setDoc(doc(db, "bookmarks/member-a_tool_tool-99"), {
+    uid: "member-a", itemId: "tool-99", itemType: "tool", title: "Direct Bookmark", path: "/tools", createdAt: serverTimestamp(),
   }));
   await assertSucceeds(setDoc(doc(db, "follows/member-a_member-b"), { followerUid: "member-a", followingUid: "member-b", createdAt: serverTimestamp() }));
   await assertFails(setDoc(doc(db, "follows/member-a_member-a"), { followerUid: "member-a", followingUid: "member-a", createdAt: serverTimestamp() }));

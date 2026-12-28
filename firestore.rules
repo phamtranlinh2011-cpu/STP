@@ -948,12 +948,8 @@ service cloud.firestore {
     match /forumPosts/{postId} {
       allow get: if isValidId(postId) && (('status' in existing() && existing().status == 'published') || isAdmin());
       allow list: if ('status' in existing() && existing().status == 'published') || isAdmin();
-      allow create: if isValidId(postId)
-        && isVerifiedUser()
-        && isValidForumPostCreate(incoming())
-        && incoming().authorId == request.auth.uid
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && incoming().authorName == memberName(request.auth.uid);
+      // All forum post creation goes through the rate-limited server API (/api/forum/post).
+      allow create: if false;
       allow update: if isValidId(postId)
         && isVerifiedUser()
         && isValidForumPostUpdate(incoming())
@@ -1013,21 +1009,8 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/forumPosts/$(existing().postId))
         && get(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.status == 'published'
       );
-      allow create: if isValidId(commentId)
-        && isVerifiedUser()
-        && isValidForumCommentCreate(incoming())
-        && incoming().authorId == request.auth.uid
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && incoming().authorName == memberName(request.auth.uid)
-        && exists(/databases/$(database)/documents/forumPosts/$(incoming().postId))
-        && get(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.status == 'published'
-        && (
-          !('parentCommentId' in incoming())
-          || (
-            exists(/databases/$(database)/documents/forumComments/$(incoming().parentCommentId))
-            && get(/databases/$(database)/documents/forumComments/$(incoming().parentCommentId)).data.postId == incoming().postId
-          )
-        );
+      // All comment creation goes through the rate-limited server API (/api/forum/comment).
+      allow create: if false;
       allow update: if isValidId(commentId)
         && isVerifiedUser()
         && isValidForumCommentUpdate(incoming())
@@ -1234,11 +1217,8 @@ service cloud.firestore {
     match /reports/{reportId} {
       allow get: if isValidId(reportId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(reportId)
-        && isVerifiedUser()
-        && isValidReportCreate(incoming())
-        && incoming().reporterId == request.auth.uid
-        && isNotSelfReport(incoming());
+      // All report creation goes through the rate-limited server API (/api/reports).
+      allow create: if false;
       allow update: if isValidId(reportId)
         && isAdmin()
         && isValidReportUpdate(incoming())
@@ -1272,21 +1252,39 @@ service cloud.firestore {
         && reactionId == incoming().postId + '_' + request.auth.uid
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/forumPosts/$(incoming().postId))
-        && get(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.status == 'published';
+        && get(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.status == 'published'
+        && existsAfter(/databases/$(database)/documents/forumPosts/$(incoming().postId))
+        && getAfter(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.reactionCount
+          == get(/databases/$(database)/documents/forumPosts/$(incoming().postId)).data.reactionCount + 1;
       allow update: if false;
       allow delete: if isVerifiedUser()
         && isOwnedBySuffix(reactionId, request.auth.uid)
         && 'uid' in existing()
-        && existing().uid == request.auth.uid;
+        && existing().uid == request.auth.uid
+        && (
+          !('postId' in existing())
+          || !(existing().postId is string)
+          || !isValidId(existing().postId)
+          || !exists(/databases/$(database)/documents/forumPosts/$(existing().postId))
+          || get(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.status != 'published'
+          || (
+            existsAfter(/databases/$(database)/documents/forumPosts/$(existing().postId))
+            && (
+              (
+                get(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.reactionCount == 0
+                && getAfter(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.reactionCount == 0
+              )
+              || getAfter(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.reactionCount
+                == get(/databases/$(database)/documents/forumPosts/$(existing().postId)).data.reactionCount - 1
+            )
+          )
+        );
     }
 
     match /bookmarks/{bookmarkId} {
-      // Server route /api/bookmarks enforces rank quotas atomically when Admin SDK is configured;
-      // client fallback strictly binds document ID, owner UID, schema, and valid internal path.
+      // Bookmark creation is strictly server-mediated (/api/bookmarks) so the 8/30 rank quota cannot be bypassed.
       allow get, list: if isVerifiedUser() && 'uid' in existing() && existing().uid == request.auth.uid;
-      allow create: if isVerifiedUser()
-        && isValidId(bookmarkId)
-        && isValidBookmarkCreate(incoming(), bookmarkId);
+      allow create: if false;
       allow update: if false;
       allow delete: if isVerifiedUser() && 'uid' in existing() && existing().uid == request.auth.uid;
     }

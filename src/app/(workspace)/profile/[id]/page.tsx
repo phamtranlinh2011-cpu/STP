@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
-  addDoc, collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs,
+  collection, deleteDoc, doc, getCountFromServer, getDoc, getDocs,
   limit, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
   type DocumentData, type Query,
 } from "firebase/firestore";
@@ -607,8 +607,25 @@ export default function MemberProfilePage() {
     if (reason.length < 5) return;
     setReportBusy(true);
     try {
-      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
-      await addDoc(collection(db, "reports"), { reporterId: user.uid, targetId: profile.uid, targetType: "profile", reason, status: "open", createdAt: serverTimestamp() });
+      const useServerApi = await isFirebaseAdminAvailable();
+      if (!useServerApi) {
+        throw new Error(
+          isEn
+            ? "The server reporting service is not configured yet. Please contact an administrator."
+            : "Dịch vụ gửi báo cáo qua máy chủ chưa được cấu hình. Vui lòng liên hệ quản trị viên.",
+        );
+      }
+      const token = await user.getIdToken();
+      const response = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ targetId: profile.uid, targetType: "profile", reason }),
+        cache: "no-store",
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+        throw new Error(payload?.message || (isEn ? "Unable to submit report." : "Không thể gửi báo cáo."));
+      }
       setReportOpen(false); setReportReason("");
       setFeedback({ type: "success", text: isEn ? "Profile report submitted." : "Đã gửi báo cáo hồ sơ." });
     } catch (err) {
@@ -616,7 +633,7 @@ export default function MemberProfilePage() {
         type: "error",
         text: err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError
           ? err.message
-          : (isEn ? "Unable to submit report." : "Không thể gửi báo cáo."),
+          : (err instanceof Error && err.message ? err.message : (isEn ? "Unable to submit report." : "Không thể gửi báo cáo.")),
       });
     }
     finally { setReportBusy(false); }

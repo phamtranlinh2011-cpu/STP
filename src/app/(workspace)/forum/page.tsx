@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ChangeEvent } from "react";
 import Image from "next/image";
 import {
-  addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy,
+  collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy,
   query, runTransaction, serverTimestamp, startAfter, updateDoc, where,
   type DocumentData, type QueryDocumentSnapshot,
 } from "firebase/firestore";
@@ -499,15 +499,42 @@ export default function ForumPage() {
       const safeImageUrl = parsedImageLink && imageUrl && imageUrl.startsWith("https://") && imageUrl.length <= 2048
         ? imageUrl
         : undefined;
-      const ref = await addDoc(collection(db, "forumPosts"), {
-        title: cleanTitle, content: cleanContent, category: cleanCategory,
-        authorId: user.uid, authorName, createdAt: serverTimestamp(), status: "published", reactionCount: 0,
-        ...(safeImagePath ? { imagePath: safeImagePath } : {}),
-        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+      const useServerApi = await isFirebaseAdminAvailable();
+      if (!useServerApi) {
+        throw new Error(
+          isEn
+            ? "The server posting service is not configured yet. Please contact an administrator."
+            : "Dịch vụ đăng bài qua máy chủ chưa được cấu hình. Vui lòng liên hệ quản trị viên.",
+        );
+      }
+      const token = await user.getIdToken();
+      const postResponse = await fetch("/api/forum/post", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          title: cleanTitle,
+          content: cleanContent,
+          category: cleanCategory,
+          ...(safeImagePath ? { imagePath: safeImagePath } : {}),
+          ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+        }),
+        cache: "no-store",
       });
-      void syncSearchIndex(user, "forumPosts", ref.id).catch(() => setError(isEn ? "Post published, but search indexing is delayed. Please retry later." : "Bài viết đã đăng nhưng chỉ mục tìm kiếm chưa cập nhật. Vui lòng thử lại sau."));
-      setPosts((current) => [{ id: ref.id, title: cleanTitle, content: cleanContent, category: cleanCategory, authorId: user.uid, authorName, createdAt: new Date(), ...(safeImagePath ? { imagePath: safeImagePath } : {}), ...(imageUrl ? { imageUrl } : {}), reactionCount: 0 }, ...current]);
-      setLikeCounts(current => ({ ...current, [ref.id]: 0 }));
+      const created = (await postResponse.json().catch(() => null)) as {
+        id?: string;
+        authorName?: string;
+        message?: string;
+      } | null;
+      if (!postResponse.ok || !created?.id) {
+        throw new Error(
+          created?.message
+            || (isEn ? "Unable to publish this post. Please try again." : "Không thể đăng bài. Vui lòng thử lại."),
+        );
+      }
+      const createdAuthorName = created.authorName || authorName;
+      void syncSearchIndex(user, "forumPosts", created.id).catch(() => setError(isEn ? "Post published, but search indexing is delayed. Please retry later." : "Bài viết đã đăng nhưng chỉ mục tìm kiếm chưa cập nhật. Vui lòng thử lại sau."));
+      setPosts((current) => [{ id: created.id!, title: cleanTitle, content: cleanContent, category: cleanCategory, authorId: user.uid, authorName: createdAuthorName, createdAt: new Date(), ...(safeImagePath ? { imagePath: safeImagePath } : {}), ...(imageUrl ? { imageUrl } : {}), reactionCount: 0 }, ...current]);
+      setLikeCounts(current => ({ ...current, [created.id!]: 0 }));
       setPage(1);
       resetComposer();
     } catch (err) {
@@ -568,40 +595,20 @@ export default function ForumPage() {
           cache: "no-store",
         });
       }
-      let newCommentId = "";
-      let resolvedAuthorName = "";
-      let resolvedParentCommentId: string | undefined;
-      let resolvedReplyToAuthorId: string | undefined;
-      let resolvedReplyToAuthorName: string | undefined;
-
       if (!response || response.status === 503) {
-        const { authorName } = await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
-        const safeParentId = parentComment ? parentComment.parentCommentId || parentComment.id : undefined;
-        const payload = {
-          postId,
-          authorId: user.uid,
-          authorName,
-          content: clean,
-          createdAt: serverTimestamp(),
-          ...(safeParentId ? { parentCommentId: safeParentId } : {}),
-          ...(parentComment?.authorId ? { replyToAuthorId: parentComment.authorId } : {}),
-          ...(parentComment?.authorName ? { replyToAuthorName: parentComment.authorName.slice(0, 60) } : {}),
-        };
-        const ref = await addDoc(collection(db, "forumComments"), payload);
-        newCommentId = ref.id;
-        resolvedAuthorName = authorName;
-        resolvedParentCommentId = safeParentId;
-        resolvedReplyToAuthorId = parentComment?.authorId;
-        resolvedReplyToAuthorName = parentComment?.authorName?.slice(0, 60);
-      } else {
-        const result = await response.json() as Comment & { message?: string };
-        if (!response.ok || !result.id) throw new Error(result.message || (isEn ? "Unable to submit comment." : "Không thể gửi bình luận."));
-        newCommentId = result.id;
-        resolvedAuthorName = result.authorName;
-        resolvedParentCommentId = result.parentCommentId;
-        resolvedReplyToAuthorId = result.replyToAuthorId;
-        resolvedReplyToAuthorName = result.replyToAuthorName;
+        throw new Error(
+          isEn
+            ? "The server comment service is not configured yet. Please contact an administrator."
+            : "Dịch vụ bình luận qua máy chủ chưa được cấu hình. Vui lòng liên hệ quản trị viên.",
+        );
       }
+      const result = await response.json() as Comment & { message?: string };
+      if (!response.ok || !result.id) throw new Error(result.message || (isEn ? "Unable to submit comment." : "Không thể gửi bình luận."));
+      const newCommentId = result.id;
+      const resolvedAuthorName = result.authorName;
+      const resolvedParentCommentId = result.parentCommentId;
+      const resolvedReplyToAuthorId = result.replyToAuthorId;
+      const resolvedReplyToAuthorName = result.replyToAuthorName;
 
       const nowDate = new Date();
       const nowMs = nowDate.getTime();
@@ -898,15 +905,29 @@ export default function ForumPage() {
     setReportBusy(true);
     setReportError("");
     try {
-      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
-      await addDoc(collection(db, "reports"), {
-        reporterId: user.uid,
-        targetId: reportingPost.id,
-        targetType: "forumPost",
-        reason: clean,
-        createdAt: serverTimestamp(),
-        status: "open",
+      const useServerApi = await isFirebaseAdminAvailable();
+      if (!useServerApi) {
+        throw new Error(
+          isEn
+            ? "The server reporting service is not configured yet. Please contact an administrator."
+            : "Dịch vụ gửi báo cáo qua máy chủ chưa được cấu hình. Vui lòng liên hệ quản trị viên.",
+        );
+      }
+      const token = await user.getIdToken();
+      const response = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          targetId: reportingPost.id,
+          targetType: "forumPost",
+          reason: clean,
+        }),
+        cache: "no-store",
       });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+        throw new Error(payload?.message || (isEn ? "Unable to submit report." : "Không thể gửi báo cáo."));
+      }
       setReportingPost(null);
       setReportReason("");
       setNotice(isEn ? "Report submitted for admin review." : "Đã gửi báo cáo để quản trị viên xem xét.");
@@ -914,7 +935,7 @@ export default function ForumPage() {
       setReportError(
         err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError
           ? err.message
-          : (isEn ? "Unable to submit report." : "Không thể gửi báo cáo."),
+          : (err instanceof Error && err.message ? err.message : (isEn ? "Unable to submit report." : "Không thể gửi báo cáo.")),
       );
     } finally {
       setReportBusy(false);
@@ -945,13 +966,33 @@ export default function ForumPage() {
     setEditBusy(true);
     setEditError("");
     try {
-      await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
-      await updateDoc(doc(db, "forumPosts", editingPost.id), {
-        title: cleanTitle,
-        content: cleanContent,
-        category: cleanCategory,
-        updatedAt: serverTimestamp(),
-      });
+      const useServerApi = await isFirebaseAdminAvailable();
+      if (useServerApi) {
+        const token = await user.getIdToken();
+        const response = await fetch("/api/forum/post", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            postId: editingPost.id,
+            title: cleanTitle,
+            content: cleanContent,
+            category: cleanCategory,
+          }),
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+          throw new Error(payload?.message || (isEn ? "Unable to edit this post." : "Không thể chỉnh sửa bài viết."));
+        }
+      } else {
+        await ensureVerifiedMemberActor(db, user, isEn, { requireMemberId: false });
+        await updateDoc(doc(db, "forumPosts", editingPost.id), {
+          title: cleanTitle,
+          content: cleanContent,
+          category: cleanCategory,
+          updatedAt: serverTimestamp(),
+        });
+      }
       void syncSearchIndex(user, "forumPosts", editingPost.id).catch(() =>
         setError(isEn ? "Post updated, but search indexing is delayed." : "Bài viết đã sửa nhưng chỉ mục tìm kiếm chưa cập nhật."),
       );
@@ -968,7 +1009,7 @@ export default function ForumPage() {
       setEditError(
         err instanceof MemberAccountGateError || err instanceof ClientClaimConflictError
           ? err.message
-          : (isEn ? "Unable to edit this post." : "Không thể chỉnh sửa bài viết."),
+          : (err instanceof Error && err.message ? err.message : (isEn ? "Unable to edit this post." : "Không thể chỉnh sửa bài viết.")),
       );
     } finally {
       setEditBusy(false);

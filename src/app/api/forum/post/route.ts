@@ -43,25 +43,243 @@ async function deleteMatchingBySingleField(
   return deletedIds;
 }
 
+const VALID_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function sanitizeHttpsImageUrl(raw: unknown): string | null | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 2048 || !trimmed.startsWith("https://")) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function authenticateForumPostActor(request: Request) {
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  if (!token) {
+    return { error: NextResponse.json({ message: "Vui lòng đăng nhập." }, { status: 401, headers: { "Cache-Control": "no-store" } }) } as const;
+  }
+
+  const auth = adminAuth();
+  const decoded = await auth.verifyIdToken(token, true);
+  if (decoded.email_verified !== true || decoded.mustChangePassword === true) {
+    return { error: NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403, headers: { "Cache-Control": "no-store" } }) } as const;
+  }
+
+  const db = adminDb();
+  const account = await auth.getUser(decoded.uid);
+  if (account.disabled) {
+    return { error: NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403, headers: { "Cache-Control": "no-store" } }) } as const;
+  }
+
+  const [actorSnap, privateSnap, adminSnap] = await Promise.all([
+    db.collection("users").doc(decoded.uid).get(),
+    db.collection("privateUsers").doc(decoded.uid).get(),
+    db.collection("admins").doc(decoded.uid).get(),
+  ]);
+
+  const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
+  const adminRole = adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role")))
+    ? String(adminSnap.get("role"))
+    : isBootstrappedSuper
+      ? "super_admin"
+      : "";
+  const isAdmin = Boolean(adminRole);
+  const actorAllowed = isBootstrappedSuper
+    ? (!actorSnap.exists || actorSnap.get("status") !== "suspended")
+    : (actorSnap.exists && actorSnap.get("status") === "active" && (isAdmin || isActivePrivateUserData(privateSnap.data())));
+
+  if (!actorAllowed) {
+    return { error: NextResponse.json({ message: "Hồ sơ thành viên chưa được xác minh hoặc đã bị khóa." }, { status: 403, headers: { "Cache-Control": "no-store" } }) } as const;
+  }
+
+  const authorName = String(actorSnap.get("fullName") || account.displayName || "Thành viên").trim().slice(0, 60) || "Thành viên";
+  return { uid: decoded.uid, db, isAdmin, adminRole, authorName } as const;
+}
+
+export async function POST(request: Request) {
+  if (!hasAdminCredentials) {
+    return NextResponse.json({ message: "Máy chủ chưa cấu hình Firebase Admin." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
+
+  try {
+    const actor = await authenticateForumPostActor(request);
+    if ("error" in actor) return actor.error;
+    const { uid, db, authorName } = actor;
+
+    const rate = await enforceSharedUserRateLimit(db, uid, "forum-post-create", {
+      limit: 5,
+      windowMs: 60_000,
+      penaltyThreshold: 3,
+      penaltyMs: 5 * 60_000,
+    });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { message: "Bạn đăng bài quá nhanh. Vui lòng thử lại sau ít phút." },
+        { status: 429, headers: { ...rateLimitHeaders(rate), "Cache-Control": "no-store" } },
+      );
+    }
+
+    const rawBody = await request.text();
+    if (Buffer.byteLength(rawBody, "utf8") > 32_768) {
+      return NextResponse.json({ message: "Nội dung bài viết vượt quá giới hạn." }, { status: 413, headers: { "Cache-Control": "no-store" } });
+    }
+    const body = JSON.parse(rawBody) as {
+      title?: unknown;
+      content?: unknown;
+      category?: unknown;
+      imagePath?: unknown;
+      imageUrl?: unknown;
+    };
+    const title = typeof body.title === "string" ? body.title.trim().slice(0, 120) : "";
+    const content = typeof body.content === "string" ? body.content.trim().slice(0, 6000) : "";
+    const category = typeof body.category === "string" ? body.category.trim().slice(0, 60) : "";
+
+    if (title.length < 6 || content.length < 15 || category.length < 1) {
+      return NextResponse.json(
+        { message: "Tiêu đề cần ít nhất 6 ký tự, nội dung ít nhất 15 ký tự và danh mục hợp lệ." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const rawImagePath = typeof body.imagePath === "string" ? body.imagePath.trim() : "";
+    const safeImagePath = rawImagePath
+      ? (STORAGE_PATH_PATTERN.test(rawImagePath) && rawImagePath.startsWith(`forum-images/${uid}/`) ? rawImagePath : null)
+      : undefined;
+    if (safeImagePath === null) {
+      return NextResponse.json({ message: "Đường dẫn ảnh đính kèm không hợp lệ." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const safeImageUrl = safeImagePath ? undefined : sanitizeHttpsImageUrl(body.imageUrl);
+    if (safeImageUrl === null) {
+      return NextResponse.json({ message: "Liên kết ảnh phải bắt đầu bằng https:// và hợp lệ." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    }
+
+    const postRef = db.collection("forumPosts").doc();
+    await postRef.create({
+      title,
+      content,
+      category,
+      authorId: uid,
+      authorName,
+      status: "published",
+      reactionCount: 0,
+      createdAt: FieldValue.serverTimestamp(),
+      ...(safeImagePath ? { imagePath: safeImagePath } : {}),
+      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+    });
+
+    return NextResponse.json(
+      {
+        id: postRef.id,
+        title,
+        content,
+        category,
+        authorId: uid,
+        authorName,
+        status: "published",
+        reactionCount: 0,
+        createdAt: new Date().toISOString(),
+        ...(safeImagePath ? { imagePath: safeImagePath } : {}),
+        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+      },
+      { status: 201, headers: { "Cache-Control": "no-store" } },
+    );
+  } catch {
+    return NextResponse.json({ message: "Không thể đăng bài viết lúc này." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
+}
+
+export async function PATCH(request: Request) {
+  if (!hasAdminCredentials) {
+    return NextResponse.json({ message: "Máy chủ chưa cấu hình Firebase Admin." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
+
+  try {
+    const actor = await authenticateForumPostActor(request);
+    if ("error" in actor) return actor.error;
+    const { uid, db } = actor;
+
+    const rate = await enforceSharedUserRateLimit(db, uid, "forum-post-edit", { limit: 15, windowMs: 60_000 });
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { message: "Bạn chỉnh sửa bài viết quá nhanh. Vui lòng thử lại sau ít giây." },
+        { status: 429, headers: { ...rateLimitHeaders(rate), "Cache-Control": "no-store" } },
+      );
+    }
+
+    const rawBody = await request.text();
+    if (Buffer.byteLength(rawBody, "utf8") > 32_768) {
+      return NextResponse.json({ message: "Nội dung bài viết vượt quá giới hạn." }, { status: 413, headers: { "Cache-Control": "no-store" } });
+    }
+    const body = JSON.parse(rawBody) as {
+      postId?: unknown;
+      title?: unknown;
+      content?: unknown;
+      category?: unknown;
+    };
+    const postId = typeof body.postId === "string" ? body.postId.trim() : "";
+    const title = typeof body.title === "string" ? body.title.trim().slice(0, 120) : "";
+    const content = typeof body.content === "string" ? body.content.trim().slice(0, 6000) : "";
+    const category = typeof body.category === "string" ? body.category.trim().slice(0, 60) : "";
+
+    if (!VALID_ID_RE.test(postId) || title.length < 6 || content.length < 15 || category.length < 1) {
+      return NextResponse.json(
+        { message: "Thông tin bài viết không hợp lệ." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    const postRef = db.collection("forumPosts").doc(postId);
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(postRef);
+      if (!snap.exists) throw new Error("POST_NOT_FOUND");
+      if (String(snap.get("authorId") || "") !== uid) throw new Error("POST_FORBIDDEN");
+      if (String(snap.get("status") || "") === "archived") throw new Error("POST_ARCHIVED");
+      tx.update(postRef, {
+        title,
+        content,
+        category,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    return NextResponse.json(
+      { ok: true, id: postId, title, content, category, updatedAt: new Date().toISOString() },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message === "POST_NOT_FOUND") {
+      return NextResponse.json({ message: "Bài viết không tồn tại hoặc đã bị xóa." }, { status: 404, headers: { "Cache-Control": "no-store" } });
+    }
+    if (err instanceof Error && err.message === "POST_FORBIDDEN") {
+      return NextResponse.json({ message: "Bạn chỉ có thể chỉnh sửa bài viết của chính mình." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
+    if (err instanceof Error && err.message === "POST_ARCHIVED") {
+      return NextResponse.json({ message: "Bài viết đã lưu trữ không thể chỉnh sửa." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    }
+    return NextResponse.json({ message: "Không thể cập nhật bài viết lúc này." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
+}
+
 export async function DELETE(request: Request) {
   if (!hasAdminCredentials) {
     return NextResponse.json({ message: "Máy chủ chưa cấu hình Firebase Admin." }, { status: 503 });
   }
-  const authorization = request.headers.get("authorization") || "";
-  const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
-  if (!token) {
-    return NextResponse.json({ message: "Vui lòng đăng nhập." }, { status: 401 });
-  }
 
   try {
-    const auth = adminAuth();
-    const decoded = await auth.verifyIdToken(token, true);
-    if (decoded.email_verified !== true || decoded.mustChangePassword === true) {
-      return NextResponse.json({ message: "Tài khoản chưa đủ điều kiện." }, { status: 403 });
-    }
+    const actor = await authenticateForumPostActor(request);
+    if ("error" in actor) return actor.error;
+    const { uid, db, isAdmin, adminRole } = actor;
 
-    const db = adminDb();
-    const rate = await enforceSharedUserRateLimit(db, decoded.uid, "forum-post-delete", { limit: 20, windowMs: 60_000 });
+    const rate = await enforceSharedUserRateLimit(db, uid, "forum-post-delete", { limit: 20, windowMs: 60_000 });
     if (!rate.allowed) {
       return NextResponse.json(
         { message: "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít giây." },
@@ -75,36 +293,11 @@ export async function DELETE(request: Request) {
     }
     const body = JSON.parse(rawBody) as { postId?: unknown };
     const postId = typeof body.postId === "string" ? body.postId.trim() : "";
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(postId)) {
+    if (!VALID_ID_RE.test(postId)) {
       return NextResponse.json({ message: "Mã bài viết không hợp lệ." }, { status: 400 });
     }
 
-    const account = await auth.getUser(decoded.uid);
-    if (account.disabled) {
-      return NextResponse.json({ message: "Tài khoản đã bị vô hiệu hóa." }, { status: 403 });
-    }
-
-    const [actorSnap, privateSnap, adminSnap, postSnap] = await Promise.all([
-      db.collection("users").doc(decoded.uid).get(),
-      db.collection("privateUsers").doc(decoded.uid).get(),
-      db.collection("admins").doc(decoded.uid).get(),
-      db.collection("forumPosts").doc(postId).get(),
-    ]);
-
-    const isBootstrappedSuper = isBootstrappedSuperAdminIdentity(decoded.email || account.email, decoded.email_verified === true);
-    const adminRole = adminSnap.exists && ["admin", "super_admin"].includes(String(adminSnap.get("role")))
-      ? String(adminSnap.get("role"))
-      : isBootstrappedSuper
-        ? "super_admin"
-        : "";
-    const isAdmin = Boolean(adminRole);
-    const actorAllowed = isBootstrappedSuper
-      ? (!actorSnap.exists || actorSnap.get("status") !== "suspended")
-      : (actorSnap.exists && actorSnap.get("status") === "active" && (isAdmin || isActivePrivateUserData(privateSnap.data())));
-
-    if (!actorAllowed) {
-      return NextResponse.json({ message: "Hồ sơ thành viên chưa được xác minh hoặc đã bị khóa." }, { status: 403 });
-    }
+    const postSnap = await db.collection("forumPosts").doc(postId).get();
 
     if (!postSnap.exists) {
       return NextResponse.json({ message: "Bài viết không tồn tại hoặc đã bị xóa." }, { status: 404 });
@@ -114,7 +307,7 @@ export async function DELETE(request: Request) {
     const postTitle = typeof postSnap.get("title") === "string" ? String(postSnap.get("title")).slice(0, 120) : postId;
     const imagePath = typeof postSnap.get("imagePath") === "string" ? String(postSnap.get("imagePath")).trim() : "";
 
-    if (!isAdmin && postAuthorId !== decoded.uid) {
+    if (!isAdmin && postAuthorId !== uid) {
       return NextResponse.json({ message: "Bạn không có quyền xóa bài viết này." }, { status: 403 });
     }
 
@@ -166,9 +359,9 @@ export async function DELETE(request: Request) {
       await adminStorageBucket().file(imagePath).delete({ ignoreNotFound: true }).catch(() => undefined);
     }
 
-    if (isAdmin && postAuthorId !== decoded.uid) {
+    if (isAdmin && postAuthorId !== uid) {
       await db.collection("auditLogs").add({
-        actorUid: decoded.uid,
+        actorUid: uid,
         actorRole: adminRole,
         action: "forum_post.delete",
         entityType: "forumPost",

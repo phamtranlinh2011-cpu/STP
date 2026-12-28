@@ -229,6 +229,7 @@ export function classifyApiPolicy(pathname, method = "GET") {
     || normalizedPath.startsWith("/api/tools/")
     || normalizedPath === "/api/profile/update"
     || normalizedPath === "/api/bookmarks"
+    || normalizedPath === "/api/reports"
     || normalizedPath.startsWith("/api/drl/")
   ) {
     return {
@@ -237,7 +238,7 @@ export function classifyApiPolicy(pathname, method = "GET") {
       windowMs: 60_000,
       penaltyThreshold: 10,
       penaltyMs: 180_000,
-      maxBodyBytes: 16_384,
+      maxBodyBytes: normalizedPath === "/api/forum/post" ? 32_768 : 16_384,
     };
   }
 

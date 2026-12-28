@@ -244,8 +244,10 @@ test("firestore.rules blocks self-reporting, binds social get IDs to auth UID, l
   const fs = await import("node:fs");
   const path = await import("node:path");
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
-  assert.match(rules, /function isNotSelfReport\(data\)/);
-  assert.match(rules, /&& isNotSelfReport\(incoming\(\)\)/);
+  assert.match(rules, /match \/reports\/\{reportId\}[\s\S]*?allow create: if false;/);
+  const reportsRoute = fs.readFileSync(new URL("../../src/app/api/reports/route.ts", import.meta.url), "utf8");
+  assert.match(reportsRoute, /targetId === decoded\.uid/);
+  assert.match(reportsRoute, /String\(targetSnap\.get\("authorId"\) \|\| ""\) === decoded\.uid/);
   assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?isOwnedBySuffix\(reactionId, request\.auth\.uid\)/);
   assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?isOwnedByPrefix\(blockId, request\.auth\.uid\)/);
   assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow get:\s*if isVerifiedUser\(\) && isValidId\(followId\);[\s\S]*?allow list:\s*if isVerifiedUser\(\);[\s\S]*?allow create:\s*if isVerifiedUser\(\)[\s\S]*?followId == request\.auth\.uid \+ '_' \+ incoming\(\)\.followingUid[\s\S]*?allow delete:\s*if isVerifiedUser\(\)[\s\S]*?isOwnedByPrefix\(followId, request\.auth\.uid\)/);
@@ -391,10 +393,13 @@ test("server routes fail closed on missing Firebase Admin and rules lock direct 
 
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
   assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?allow update: if false;/);
+  assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?getAfter\(\/databases\/\$\(database\)\/documents\/forumPosts\/\$\(incoming\(\)\.postId\)\)\.data\.reactionCount/);
+  assert.match(rules, /match \/forumReactions\/\{reactionId\}[\s\S]*?getAfter\(\/databases\/\$\(database\)\/documents\/forumPosts\/\$\(existing\(\)\.postId\)\)\.data\.reactionCount/);
   assert.match(rules, /match \/userBlocks\/\{blockId\}[\s\S]*?allow update: if false;/);
   assert.match(rules, /match \/follows\/\{followId\}[\s\S]*?allow update: if false;/);
-  assert.match(rules, /function isValidForumCommentCreate\(data\)/);
-  assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if isValidId\(commentId\)[\s\S]*?isVerifiedUser\(\)[\s\S]*?isValidForumCommentCreate\(incoming\(\)\)[\s\S]*?memberName\(request\.auth\.uid\)/);
+  assert.match(rules, /match \/forumPosts\/\{postId\}[\s\S]*?allow create: if false;/);
+  assert.match(rules, /match \/forumComments\/\{commentId\}[\s\S]*?allow create: if false;/);
+  assert.match(rules, /match \/reports\/\{reportId\}[\s\S]*?allow create: if false;/);
   for (const serverOnly of ["rateLimits", "mediaUploadUsage", "mediaSignUsage", "searchUsage", "aiChatUsage", "toolSecrets", "serverSecrets"]) {
     assert.match(rules, new RegExp(`match \\/${serverOnly}\\/\\{[A-Za-z]+\\}\\s*\\{\\s*allow read, write: if false;\\s*\\}`));
   }
@@ -449,11 +454,10 @@ test("maintenance script config helper falls back to firebase-applet-config.json
   assert.equal(resolveStorageBucket({ NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: "custom-bucket" }), "custom-bucket");
 });
 
-test("bookmarks validate client creates in firestore.rules, enforce rank quotas on /api/bookmarks and client fallback, and keep 1B Premium tool modal", async () => {
+test("bookmarks lock direct client creates in firestore.rules, enforce rank quotas on /api/bookmarks, and keep 1B Premium tool modal", async () => {
   const fs = await import("node:fs");
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
-  assert.match(rules, /function isValidBookmarkCreate\(data, bookmarkId\)/);
-  assert.match(rules, /match \/bookmarks\/\{bookmarkId\}[\s\S]*?allow create: if isVerifiedUser\(\)[\s\S]*?isValidId\(bookmarkId\)[\s\S]*?isValidBookmarkCreate\(incoming\(\), bookmarkId\);/);
+  assert.match(rules, /match \/bookmarks\/\{bookmarkId\}[\s\S]*?allow create: if false;/);
   assert.match(rules, /match \/bookmarks\/\{bookmarkId\}[\s\S]*?allow update: if false;/);
 
   const bookmarksRoute = fs.readFileSync(new URL("../../src/app/api/bookmarks/route.ts", import.meta.url), "utf8");
@@ -466,13 +470,42 @@ test("bookmarks validate client creates in firestore.rules, enforce rank quotas 
   assert.match(bookmarkButton, /fetch\("\/api\/bookmarks"/);
   assert.match(bookmarkButton, /BOOKMARK_LIMIT_REACHED/);
   assert.match(bookmarkButton, /isFirebaseAdminAvailable/);
-  assert.match(bookmarkButton, /\bsetDoc\(/);
+  assert.doesNotMatch(bookmarkButton, /\bsetDoc\(/);
 
   const toolsPage = fs.readFileSync(new URL("../../src/app/(workspace)/tools/page.tsx", import.meta.url), "utf8");
   assert.match(toolsPage, /isPremium && !canAccessPremium/);
   assert.match(toolsPage, /setDeniedTool\(item\)/);
   assert.match(toolsPage, /premium-tool-denied-title/);
   assert.match(toolsPage, /\/api\/tools\/\$\{encodeURIComponent\(item\.id\)\}\/access/);
+});
+
+test("forum posts and reports use rate-limited server APIs, account deletion cleans upgradeRequests and redemptions, and register limit is 10", async () => {
+  const fs = await import("node:fs");
+  const postRoute = fs.readFileSync(new URL("../../src/app/api/forum/post/route.ts", import.meta.url), "utf8");
+  assert.match(postRoute, /export async function POST\(/);
+  assert.match(postRoute, /export async function PATCH\(/);
+  assert.match(postRoute, /forum-post-create/);
+  assert.match(postRoute, /forum-post-edit/);
+
+  const reportsRoute = fs.readFileSync(new URL("../../src/app/api/reports/route.ts", import.meta.url), "utf8");
+  assert.match(reportsRoute, /export async function POST\(/);
+  assert.match(reportsRoute, /report-create/);
+  assert.match(reportsRoute, /REPORT_ALREADY_OPEN/);
+
+  const { classifyApiPolicy } = await import("../../src/lib/security/rate-limit-core.mjs");
+  assert.equal(classifyApiPolicy("/api/reports", "POST").bucket, "write");
+  assert.equal(classifyApiPolicy("/api/forum/post", "POST").maxBodyBytes, 32_768);
+
+  const deletionWorker = fs.readFileSync(new URL("../../scripts/process-account-deletions.mjs", import.meta.url), "utf8");
+  assert.match(deletionWorker, /upgradeRequests/);
+  assert.match(deletionWorker, /redemptions/);
+
+  const registerRoute = fs.readFileSync(new URL("../../src/app/api/register/route.ts", import.meta.url), "utf8");
+  assert.match(registerRoute, /if\s*\(\s*count\s*>=\s*10\s*\)\s*return true;/);
+
+  assert.equal(fs.existsSync(new URL("../../.gitignore", import.meta.url)), true);
+  const gitignore = fs.readFileSync(new URL("../../.gitignore", import.meta.url), "utf8");
+  assert.match(gitignore, /\.env\.local/);
 });
 
 test("premium tools store URLs in server-only toolSecrets and enforce rank/admin entitlement + social connections privacy", async () => {
