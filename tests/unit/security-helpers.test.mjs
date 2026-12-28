@@ -84,8 +84,8 @@ test("firestore.rules guards optional JWT claim lookups and locks client claim c
   assert.match(rules, /'email' in request\.auth\.token/);
   const mustChangeOccurrences = rules.match(/request\.auth\.token\.mustChangePassword/g) ?? [];
   assert.equal(mustChangeOccurrences.length, 1, "mustChangePassword must only be accessed inside hasNoPendingPasswordChange()");
-  assert.match(rules, /match \/clientUsernameClaims\/\{claimId\}\s*\{\s*allow read, write: if false;\s*\}/);
-  assert.match(rules, /match \/clientStudentIdClaims\/\{claimId\}\s*\{\s*allow read, write: if false;\s*\}/);
+  assert.match(rules, /match \/clientUsernameClaims\/\{claimId\}[\s\S]*?allow get, list, update, delete: if false;[\s\S]*?sha256ClaimHex/);
+  assert.match(rules, /match \/clientStudentIdClaims\/\{claimId\}[\s\S]*?allow get, list, update, delete: if false;[\s\S]*?sha256ClaimHex/);
 });
 
 test("storage.rules denies all direct client reads and writes (server-mediated upload only)", async () => {
@@ -301,26 +301,37 @@ test("server media re-encoding decodes, resizes, strips EXIF, and rejects malfor
   );
 });
 
-test("counters/memberId and member profiles lock direct browser creation in firestore.rules and onboarding uses /api/account/sync", async () => {
+test("counters/memberId and member profiles enforce atomic SHA-256 bound onboarding in firestore.rules and support server sync plus client fallback", async () => {
   const fs = await import("node:fs");
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
   const counterBlockMatch = rules.match(/match \/counters\/\{counterId\}\s*\{([\s\S]*?)\n    \}/);
   assert.ok(counterBlockMatch, "match /counters/{counterId} block must exist in firestore.rules");
   const counterBlock = counterBlockMatch[1];
   assert.match(counterBlock, /allow\s+get:\s*if\s+isValidId\(counterId\)\s*&&\s*counterId\s*==\s*'memberId';/);
-  assert.match(counterBlock, /allow\s+create,\s*update,\s*list,\s*delete:\s*if\s+false;/);
+  assert.match(counterBlock, /allow\s+list,\s*delete:\s*if\s+false;/);
+  assert.match(counterBlock, /canAllocateSequentialMemberId\(incoming\(\)\.lastMemberId\)/);
+  assert.match(counterBlock, /incoming\(\)\.current\s*>=\s*existing\(\)\.current\s*\+\s*1/);
 
-  for (const col of ["users", "publicProfiles", "privateUsers"]) {
-    const match = rules.match(new RegExp(`match \\/${col}\\/\\{[A-Za-z]+\\}\\s*\\{([\\s\\S]*?)\\n    \\}`));
-    assert.ok(match, `match /${col}/ block must exist in firestore.rules`);
-    assert.match(match[1], /allow create: if false;/);
-  }
+  const userBlockMatch = rules.match(/match \/users\/\{uid\}\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(userBlockMatch, "match /users/ block must exist in firestore.rules");
+  assert.match(userBlockMatch[1], /getAfter\(\/databases\/\$\(database\)\/documents\/publicProfiles\/\$\(incoming\(\)\.memberId\)\)\.data\.uid\s*==\s*uid/);
+  assert.match(userBlockMatch[1], /clientUsernameClaims\/\$\(sha256ClaimHex\(incoming\(\)\.username\.lower\(\)\)\)/);
+  assert.match(rules, /receivedLikesCount == 0/);
+
+  const publicBlockMatch = rules.match(/match \/publicProfiles\/\{memberId\}\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(publicBlockMatch, "match /publicProfiles/ block must exist in firestore.rules");
+  assert.match(publicBlockMatch[1], /!exists\(\/databases\/\$\(database\)\/documents\/users\/\$\(request\.auth\.uid\)\)/);
+  assert.match(publicBlockMatch[1], /getAfter\(\/databases\/\$\(database\)\/documents\/users\/\$\(request\.auth\.uid\)\)\.data\.memberId\s*==\s*memberId/);
+
+  const privateBlockMatch = rules.match(/match \/privateUsers\/\{uid\}\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(privateBlockMatch, "match /privateUsers/ block must exist in firestore.rules");
+  assert.match(privateBlockMatch[1], /clientStudentIdClaims\/\$\(sha256ClaimHex\(incoming\(\)\.studentId\.upper\(\)\)\)/);
 
   const clientOnboarding = fs.readFileSync(new URL("../../src/lib/firebase/onboarding.ts", import.meta.url), "utf8");
   assert.match(clientOnboarding, /fetch\("\/api\/account\/sync"/);
-  assert.doesNotMatch(clientOnboarding, /runOnboardingRepairTransaction/);
-  assert.doesNotMatch(clientOnboarding, /runTransaction\(/);
-  assert.doesNotMatch(clientOnboarding, /doc\(db,\s*["']counters["'],\s*["']memberId["']\)/);
+  assert.match(clientOnboarding, /runClientAtomicOnboarding/);
+  assert.match(clientOnboarding, /runTransaction\(/);
+  assert.match(clientOnboarding, /sha256Hex/);
 
   const serverCounterHelper = fs.readFileSync(new URL("../../src/lib/firebase/server-member-counter.ts", import.meta.url), "utf8");
   assert.match(serverCounterHelper, /MAX_MEMBER_ID_NUMBER\s*=\s*999_999/);

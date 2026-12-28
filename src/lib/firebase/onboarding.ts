@@ -2,6 +2,7 @@ import type { User } from "firebase/auth";
 import {
   doc,
   getDoc,
+  runTransaction,
   serverTimestamp,
   setDoc,
   type Firestore,
@@ -10,6 +11,7 @@ import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
   DEFAULT_USER_PREFERENCES,
   TERMS_VERSION,
+  VERIFICATION_STATUS,
   deriveFallbackStudentId,
   deriveFallbackUsername,
   formatMemberId,
@@ -18,6 +20,7 @@ import {
   maskStudentId,
   normalizeDisplayName,
   resolveAdminRole,
+  resolveSyncedVerificationStatus,
   type UserRank,
 } from "./onboarding-helpers.mjs";
 import { resolveEffectiveUserRank } from "../redeem-code.mjs";
@@ -92,6 +95,282 @@ export async function savePendingRegistrationDraft(
   });
 }
 
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function buildOnboardingResultFromUserData(
+  currentUser: User,
+  userData: Record<string, unknown>,
+  memberId: string,
+): ClientOnboardingResult {
+  const role: "member" | "admin" | "super_admin" =
+    userData.role === "super_admin" || userData.role === "admin"
+      ? userData.role
+      : isBootstrappedSuperAdminIdentity(currentUser.email, currentUser.emailVerified)
+        ? "super_admin"
+        : "member";
+  return {
+    memberId,
+    role,
+    rank: resolveEffectiveUserRank(userData.rank, userData.premiumExpiresAt),
+    status: userData.status === "suspended" ? "suspended" : "active",
+    fullName: normalizeDisplayName(
+      typeof userData.fullName === "string" ? userData.fullName : currentUser.displayName,
+      currentUser.email,
+    ),
+    preferences: (userData.preferences as Record<string, unknown> | undefined) ?? DEFAULT_USER_PREFERENCES,
+  };
+}
+
+async function findAvailableMemberId(
+  db: Firestore,
+  startCount: number,
+  maxProbes = 25,
+): Promise<{ counterNumber: number; memberId: string }> {
+  let candidateNum = Math.max(1, startCount + 1);
+  for (let attempt = 0; attempt < maxProbes; attempt += 1) {
+    if (!Number.isInteger(candidateNum) || candidateNum < 1 || candidateNum > 999_999) {
+      throw new Error("Đã đạt giới hạn mã thành viên.");
+    }
+    const candidateId = formatMemberId(candidateNum);
+    const isFree = await getDoc(doc(db, "publicProfiles", candidateId))
+      .then((snap) => !snap.exists())
+      .catch(() => false);
+    if (isFree) {
+      return { counterNumber: candidateNum, memberId: candidateId };
+    }
+    candidateNum += 1;
+  }
+  throw new Error("Không thể cấp mã thành viên mới. Vui lòng thử lại.");
+}
+
+async function runClientAtomicOnboarding(
+  db: Firestore,
+  currentUser: User,
+): Promise<ClientOnboardingResult> {
+  const uid = currentUser.uid;
+  const userRef = doc(db, "users", uid);
+  const privateRef = doc(db, "privateUsers", uid);
+  const pendingRef = doc(db, "pendingRegistrations", uid);
+  const counterRef = doc(db, "counters", "memberId");
+
+  const [existingUserSnap, pendingSnap] = await Promise.all([
+    getDoc(userRef),
+    getDoc(pendingRef).catch(() => null),
+  ]);
+
+  if (existingUserSnap.exists()) {
+    const existingData = existingUserSnap.data();
+    if (existingData.status === "suspended") {
+      throw new MemberAccountGateError(
+        "suspended",
+        "Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.",
+      );
+    }
+    const existingMemberId =
+      typeof existingData.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId) && existingData.memberId !== "000000"
+        ? existingData.memberId
+        : "";
+    if (existingData.status === "active" && existingMemberId) {
+      return buildOnboardingResultFromUserData(currentUser, existingData, existingMemberId);
+    }
+    throw new MemberAccountGateError(
+      "incomplete_profile",
+      "Hồ sơ thành viên chưa hoàn tất. Vui lòng liên hệ quản trị viên.",
+    );
+  }
+
+  const pendingData = pendingSnap?.exists() ? pendingSnap.data() : null;
+  const email = (currentUser.email || "").trim().toLowerCase();
+  if (!email) {
+    throw new MemberAccountGateError(
+      "incomplete_profile",
+      "Không tìm thấy địa chỉ Gmail trên tài khoản đăng nhập.",
+    );
+  }
+  const hasPendingRegistration = Boolean(pendingData);
+  const rawFullName =
+    (typeof pendingData?.fullName === "string" ? pendingData.fullName : undefined)
+    || currentUser.displayName;
+  const fullName = normalizeDisplayName(rawFullName, email);
+
+  const rawPendingUsername =
+    typeof pendingData?.username === "string" ? pendingData.username.trim().toLowerCase() : "";
+  const baseUsername =
+    rawPendingUsername && /^[a-z0-9_.]{3,20}$/.test(rawPendingUsername)
+      ? rawPendingUsername
+      : deriveFallbackUsername(email, uid);
+
+  const rawPendingStudentId =
+    typeof pendingData?.studentId === "string" ? pendingData.studentId.trim().toUpperCase() : "";
+  const studentId =
+    rawPendingStudentId && /^[A-Z0-9-]{5,20}$/.test(rawPendingStudentId)
+      ? rawPendingStudentId
+      : deriveFallbackStudentId(uid);
+
+  const usernameCandidates = [baseUsername];
+  if (!hasPendingRegistration) {
+    const uidTail = uid.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 6) || "stp";
+    for (let i = 1; i <= 3; i += 1) {
+      const suffix = `${uidTail}${i}`.slice(0, 6);
+      const next = `${baseUsername.slice(0, 20 - suffix.length)}${suffix}`;
+      if (/^[a-z0-9_.]{3,20}$/.test(next) && !usernameCandidates.includes(next)) {
+        usernameCandidates.push(next);
+      }
+    }
+  }
+
+  const studentIdClaimHash = await sha256Hex(studentId);
+  const isBootstrapped = isBootstrappedSuperAdminIdentity(email, currentUser.emailVerified);
+  const resolvedRole: "member" | "super_admin" = isBootstrapped ? "super_admin" : "member";
+  const resolvedVerificationStatus = resolveSyncedVerificationStatus({
+    studentId,
+    currentStatus: undefined,
+  });
+  const isOfficialStudentVerified =
+    resolvedVerificationStatus === VERIFICATION_STATUS.STUDENT_VERIFIED;
+  const accountType = isBootstrapped
+    ? "administrator"
+    : currentUser.providerData.some((item) => item.providerId === "password")
+      ? "email_password"
+      : "google";
+
+  let lastError: unknown = null;
+  for (let uIdx = 0; uIdx < usernameCandidates.length; uIdx += 1) {
+    const candidateUsername = usernameCandidates[uIdx];
+    const usernameClaimHash = await sha256Hex(candidateUsername);
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const preCounterSnap = await getDoc(counterRef);
+        const preCurrent =
+          preCounterSnap.exists() && typeof preCounterSnap.data()?.current === "number"
+            ? Math.max(0, Math.floor(preCounterSnap.data()!.current))
+            : 0;
+        const allocated = await findAvailableMemberId(db, preCurrent);
+
+        const result = await runTransaction(db, async (tx) => {
+          const txCounterSnap = await tx.get(counterRef);
+          const txCurrent =
+            txCounterSnap.exists() && typeof txCounterSnap.data()?.current === "number"
+              ? Math.max(0, Math.floor(txCounterSnap.data()!.current))
+              : 0;
+          if (txCurrent !== preCurrent) {
+            throw new Error("RETRY_MEMBER_COUNTER");
+          }
+
+          const now = serverTimestamp();
+          tx.set(counterRef, {
+            current: allocated.counterNumber,
+            lastMemberId: allocated.memberId,
+            updatedAt: now,
+          });
+          tx.set(doc(db, "clientUsernameClaims", usernameClaimHash), {
+            uid,
+            createdAt: now,
+          });
+          tx.set(doc(db, "clientStudentIdClaims", studentIdClaimHash), {
+            uid,
+            createdAt: now,
+          });
+          tx.set(privateRef, {
+            email,
+            studentId,
+            accountType,
+            verificationStatus: resolvedVerificationStatus,
+            termsVersion: TERMS_VERSION,
+            termsAcceptedAt: now,
+            emailVerifiedAt: now,
+          });
+          tx.set(userRef, {
+            memberId: allocated.memberId,
+            fullName,
+            username: candidateUsername,
+            studentIdMasked: maskStudentId(studentId),
+            role: resolvedRole,
+            rank: "free",
+            status: "active",
+            studentVerified: isOfficialStudentVerified,
+            bio: "",
+            receivedLikesCount: 0,
+            profileVisibility: "members",
+            preferences: DEFAULT_USER_PREFERENCES,
+            createdAt: now,
+            updatedAt: now,
+            emailVerifiedAt: now,
+          });
+          tx.set(doc(db, "publicProfiles", allocated.memberId), {
+            memberId: allocated.memberId,
+            uid,
+            fullName,
+            username: candidateUsername,
+            bio: "",
+            profileVisibility: "members",
+            role: resolvedRole,
+            rank: "free",
+            emailVerified: true,
+            studentVerified: isOfficialStudentVerified,
+            createdAt: now,
+            updatedAt: now,
+          });
+          if (pendingSnap?.exists()) {
+            tx.delete(pendingRef);
+          }
+
+          return {
+            memberId: allocated.memberId,
+            role: resolvedRole,
+            rank: "free" as UserRank,
+            status: "active" as const,
+            fullName,
+            preferences: DEFAULT_USER_PREFERENCES,
+          };
+        });
+        return result;
+      } catch (error) {
+        lastError = error;
+        if (error instanceof Error && error.message === "RETRY_MEMBER_COUNTER") {
+          continue;
+        }
+        // Re-check if the profile was created by a concurrent tab/listener.
+        const latestUser = await getDoc(userRef).catch(() => null);
+        if (latestUser?.exists()) {
+          const data = latestUser.data();
+          const mId =
+            typeof data.memberId === "string" && /^[0-9]{6}$/.test(data.memberId) && data.memberId !== "000000"
+              ? data.memberId
+              : "";
+          if (data.status === "suspended") {
+            throw new MemberAccountGateError(
+              "suspended",
+              "Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.",
+            );
+          }
+          if (data.status === "active" && mId) {
+            return buildOnboardingResultFromUserData(currentUser, data, mId);
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? new MemberAccountGateError(
+      "incomplete_profile",
+      hasPendingRegistration
+        ? "Username hoặc mã sinh viên đã được sử dụng, hoặc không thể khởi tạo hồ sơ ngay lúc này."
+        : "Không thể khởi tạo hồ sơ thành viên lúc này. Vui lòng thử lại sau.",
+    )
+    : new MemberAccountGateError(
+      "incomplete_profile",
+      "Không thể khởi tạo hồ sơ thành viên lúc này. Vui lòng thử lại sau.",
+    );
+}
+
 export async function ensureClientMemberOnboarding(
   db: Firestore,
   currentUser: User,
@@ -116,58 +395,41 @@ export async function ensureClientMemberOnboarding(
       // Proceed with current token if refresh check fails transiently.
     }
 
-    if (!(await isFirebaseAdminAvailable())) {
-      throw new MemberAccountGateError(
-        "incomplete_profile",
-        "Dịch vụ kích hoạt tài khoản trên máy chủ tạm thời chưa khả dụng. Vui lòng thử lại sau.",
-      );
+    if (await isFirebaseAdminAvailable()) {
+      const token = await currentUser.getIdToken();
+      const response = await fetch("/api/account/sync", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(7000),
+      });
+
+      if (response.ok) {
+        const userSnap = await getDoc(doc(db, "users", uid));
+        const userData = userSnap.exists() ? userSnap.data() : null;
+        const memberId =
+          typeof userData?.memberId === "string" && /^[0-9]{6}$/.test(userData.memberId) && userData.memberId !== "000000"
+            ? userData.memberId
+            : "";
+        if (!userData || !memberId) {
+          throw new MemberAccountGateError(
+            "incomplete_profile",
+            "Không thể tải mã thành viên sau khi đồng bộ tài khoản.",
+          );
+        }
+        return buildOnboardingResultFromUserData(currentUser, userData, memberId);
+      }
+
+      if (response.status !== 503) {
+        const body = (await response.json().catch(() => null)) as { message?: string } | null;
+        throw new MemberAccountGateError(
+          "incomplete_profile",
+          body?.message || "Không thể kích hoạt tài khoản thành viên qua máy chủ.",
+        );
+      }
     }
 
-    const token = await currentUser.getIdToken();
-    const response = await fetch("/api/account/sync", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-      signal: AbortSignal.timeout(7000),
-    });
-
-    if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as { message?: string } | null;
-      throw new MemberAccountGateError(
-        "incomplete_profile",
-        body?.message || "Không thể kích hoạt tài khoản thành viên qua máy chủ.",
-      );
-    }
-
-    const userSnap = await getDoc(doc(db, "users", uid));
-    const userData = userSnap.exists() ? userSnap.data() : null;
-    const memberId =
-      typeof userData?.memberId === "string" && /^[0-9]{6}$/.test(userData.memberId) && userData.memberId !== "000000"
-        ? userData.memberId
-        : "";
-    if (!userData || !memberId) {
-      throw new MemberAccountGateError(
-        "incomplete_profile",
-        "Không thể tải mã thành viên sau khi đồng bộ tài khoản.",
-      );
-    }
-    const role: "member" | "admin" | "super_admin" =
-      userData.role === "super_admin" || userData.role === "admin"
-        ? userData.role
-        : isBootstrappedSuperAdminIdentity(currentUser.email, currentUser.emailVerified)
-          ? "super_admin"
-          : "member";
-    return {
-      memberId,
-      role,
-      rank: resolveEffectiveUserRank(userData.rank, userData.premiumExpiresAt),
-      status: userData.status === "suspended" ? "suspended" : "active",
-      fullName: normalizeDisplayName(
-        typeof userData.fullName === "string" ? userData.fullName : currentUser.displayName,
-        currentUser.email,
-      ),
-      preferences: (userData.preferences as Record<string, unknown> | undefined) ?? DEFAULT_USER_PREFERENCES,
-    };
+    return runClientAtomicOnboarding(db, currentUser);
   })().finally(() => {
     if (inFlightOnboarding.get(uid) === task) {
       inFlightOnboarding.delete(uid);
