@@ -13,7 +13,6 @@ import {
 } from "firebase/auth";
 import { ArrowLeft, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { auth, db, googleProvider } from "@/lib/firebase/client";
-import { ensureClientMemberOnboarding } from "@/lib/firebase/onboarding";
 import { sendLocalizedVerificationEmail } from "@/lib/firebase/verification-email";
 import { getServerCapabilities, isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { doc, getDoc } from "firebase/firestore";
@@ -133,15 +132,17 @@ export default function LoginPage() {
             }
           }
         }
-        if (syncStatus === 503) {
-          await ensureClientMemberOnboarding(db, credential.user);
+        if (auth.currentUser?.uid !== credential.user.uid) {
+          return;
         }
         const profileSnap = await getDoc(doc(db, "users", credential.user.uid));
         if (!profileSnap.exists() || profileSnap.data().status !== "active") {
           await signOut(auth);
           setError(profileSnap.exists() && profileSnap.data().status === "suspended"
             ? tr("Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.", "Your STP account is suspended. Contact an administrator." )
-            : tr("Tài khoản chưa hoàn tất đăng ký hoặc chưa được kích hoạt. Vui lòng liên hệ quản trị viên.", "Your registration is incomplete or your account is not active. Contact an administrator." ));
+            : syncStatus === 503
+              ? tr("Dịch vụ kích hoạt tài khoản trên máy chủ tạm thời chưa khả dụng. Vui lòng thử lại sau hoặc liên hệ quản trị viên.", "The server account activation service is temporarily unavailable. Please try again later or contact an administrator.")
+              : tr("Tài khoản chưa hoàn tất đăng ký hoặc chưa được kích hoạt. Vui lòng liên hệ quản trị viên.", "Your registration is incomplete or your account is not active. Contact an administrator." ));
           return;
         }
       } catch (caughtSync) {
@@ -201,15 +202,8 @@ export default function LoginPage() {
       let hasActiveProfile = false;
       let isSuspended = false;
       let onboardingErrorMessage = "";
-      if (db) {
+      if (db && auth.currentUser?.uid === credential.user.uid) {
         try {
-          if (syncStatus === 503 && credential.user.emailVerified) {
-            const preGoogleToken = await credential.user.getIdTokenResult();
-            if (preGoogleToken.claims.email_verified !== true) {
-              await credential.user.getIdToken(true);
-            }
-            await ensureClientMemberOnboarding(db, credential.user);
-          }
           const profile = await getDoc(doc(db, "users", credential.user.uid));
           isSuspended = profile.exists() && profile.data().status === "suspended";
           hasActiveProfile = profile.exists() && profile.data().status === "active";
@@ -228,7 +222,10 @@ export default function LoginPage() {
         }
         setError(isSuspended
           ? tr("Tài khoản STP đang bị tạm khóa. Vui lòng liên hệ quản trị viên.", "Your STP account is suspended. Contact an administrator.")
-          : syncErrorMessage || onboardingErrorMessage || tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." ));
+          : syncErrorMessage
+            || (syncStatus === 503
+              ? tr("Dịch vụ kích hoạt tài khoản trên máy chủ tạm thời chưa khả dụng. Vui lòng thử lại sau hoặc liên hệ quản trị viên.", "The server account activation service is temporarily unavailable. Please try again later or contact an administrator.")
+              : onboardingErrorMessage || tr("Tài khoản Google này chưa có hồ sơ thành viên STP. Vui lòng đăng ký bằng biểu mẫu trước khi đăng nhập.", "This Google account has no STP member profile. Complete the registration form first." )));
         return;
       }
       const tokenResult = await credential.user.getIdTokenResult(syncStatus !== 503);

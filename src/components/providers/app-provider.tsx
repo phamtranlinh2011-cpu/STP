@@ -400,11 +400,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               if (lastSyncedUid.current === syncUid) lastSyncedUid.current = null;
             }
           }
+          if (generation !== authEventGeneration.current || auth?.currentUser?.uid !== current.uid) return;
           const userPath = `users/${current.uid}`;
           let snap;
           try { snap = await getDoc(doc(db, userPath)); }
-          catch (error) { logFirestoreError(error, OperationType.GET, userPath); return; }
-          if (generation !== authEventGeneration.current) return;
+          catch (error) {
+            if (generation !== authEventGeneration.current || auth?.currentUser?.uid !== current.uid) return;
+            logFirestoreError(error, OperationType.GET, userPath);
+            return;
+          }
+          if (generation !== authEventGeneration.current || auth?.currentUser?.uid !== current.uid) return;
           let existingData = snap.exists() ? snap.data() : null;
           let existingMemberId = typeof existingData?.memberId === "string" && /^[0-9]{6}$/.test(existingData.memberId) && existingData.memberId !== "000000" ? existingData.memberId : null;
 
