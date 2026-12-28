@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference, type DocumentSnapshot } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
@@ -173,11 +173,13 @@ export async function POST(request: Request) {
             message: "Máy chủ chưa cấu hình khóa bảo mật định danh để kích hoạt tài khoản.",
           };
         }
-        const candidateClaimRefs: Array<{ ref: DocumentReference; label: string }> = [
-          { ref: db.collection("usernameClaims").doc(usernameHmac), label: "Username" },
-          { ref: db.collection("studentIdClaims").doc(studentIdHmac), label: "Mã sinh viên" },
+        const candidateClaimRefs: Array<{ ref: DocumentReference; label: string; writeOnMissing: boolean }> = [
+          { ref: db.collection("usernameClaims").doc(usernameHmac), label: "Username", writeOnMissing: true },
+          { ref: db.collection("studentIdClaims").doc(studentIdHmac), label: "Mã sinh viên", writeOnMissing: true },
+          { ref: db.collection("clientUsernameClaims").doc(createHash("sha256").update(username.toLowerCase()).digest("hex")), label: "Username", writeOnMissing: false },
+          { ref: db.collection("clientStudentIdClaims").doc(createHash("sha256").update(studentId.toUpperCase()).digest("hex")), label: "Mã sinh viên", writeOnMissing: false },
         ];
-        if (emailHmac) candidateClaimRefs.push({ ref: db.collection("emailClaims").doc(emailHmac), label: "Gmail" });
+        if (emailHmac) candidateClaimRefs.push({ ref: db.collection("emailClaims").doc(emailHmac), label: "Gmail", writeOnMissing: true });
 
         const claimSnaps = await Promise.all(candidateClaimRefs.map((item) => transaction.get(item.ref)));
         for (let i = 0; i < claimSnaps.length; i += 1) {
@@ -189,7 +191,7 @@ export async function POST(request: Request) {
               message: `${candidateClaimRefs[i].label} đã được sử dụng cho một tài khoản khác.`,
             };
           }
-          if (!snap.exists) {
+          if (!snap.exists && candidateClaimRefs[i].writeOnMissing) {
             claimWrites.push(candidateClaimRefs[i].ref);
           }
         }

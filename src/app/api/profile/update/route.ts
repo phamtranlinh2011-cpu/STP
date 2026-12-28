@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldPath, FieldValue, type DocumentReference, type DocumentSnapshot, type Firestore } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
@@ -118,28 +118,44 @@ export async function POST(request: Request) {
       const previousUsername = String(userSnap.get("username") || "").toLowerCase();
       let oldClaimRef: DocumentReference | null = null;
       let newClaimRef: DocumentReference | null = null;
+      let oldClientClaimRef: DocumentReference | null = null;
+      let newClientClaimRef: DocumentReference | null = null;
       let oldClaimSnap: DocumentSnapshot | null = null;
       let newClaimSnap: DocumentSnapshot | null = null;
+      let oldClientClaimSnap: DocumentSnapshot | null = null;
+      let newClientClaimSnap: DocumentSnapshot | null = null;
       const usernameChanged = username !== previousUsername;
       if (usernameChanged) {
         const oldHash = previousUsername ? hashUsername(previousUsername) : null;
         const newHash = hashUsername(username);
         oldClaimRef = oldHash ? db.collection("usernameClaims").doc(oldHash) : null;
         newClaimRef = db.collection("usernameClaims").doc(newHash);
+        oldClientClaimRef = previousUsername
+          ? db.collection("clientUsernameClaims").doc(createHash("sha256").update(previousUsername).digest("hex"))
+          : null;
+        newClientClaimRef = db.collection("clientUsernameClaims").doc(createHash("sha256").update(username).digest("hex"));
         const claimReads = await Promise.all([
           oldClaimRef ? transaction.get(oldClaimRef) : Promise.resolve(null),
           transaction.get(newClaimRef),
+          oldClientClaimRef ? transaction.get(oldClientClaimRef) : Promise.resolve(null),
+          transaction.get(newClientClaimRef),
         ]);
         oldClaimSnap = claimReads[0];
         newClaimSnap = claimReads[1];
+        oldClientClaimSnap = claimReads[2];
+        newClientClaimSnap = claimReads[3];
         if (
-          newClaimSnap?.exists
-          && newClaimSnap.get("uid") !== decoded.uid
-          && !isExpiredCooldownClaim(newClaimSnap, nowMs)
+          (newClaimSnap?.exists
+            && newClaimSnap.get("uid") !== decoded.uid
+            && !isExpiredCooldownClaim(newClaimSnap, nowMs))
+          || (newClientClaimSnap?.exists && newClientClaimSnap.get("uid") !== decoded.uid)
         ) {
           throw new Error("USERNAME_TAKEN");
         }
-        if (oldClaimSnap?.exists && oldClaimSnap.get("uid") !== decoded.uid) {
+        if (
+          (oldClaimSnap?.exists && oldClaimSnap.get("uid") !== decoded.uid)
+          || (oldClientClaimSnap?.exists && oldClientClaimSnap.get("uid") !== decoded.uid)
+        ) {
           throw new Error("USERNAME_CLAIM_MISMATCH");
         }
       }
@@ -154,7 +170,7 @@ export async function POST(request: Request) {
           transaction.set(newClaimRef, { uid: decoded.uid, status: "active", reservedUntil: FieldValue.delete(), releasedAt: FieldValue.delete(), updatedAt }, { merge: true });
         }
       }
-      if (oldClaimRef && oldClaimSnap?.exists && oldClaimRef.path !== newClaimRef?.path) {
+      if (oldClaimRef && oldClaimRef.path !== newClaimRef?.path) {
         // Hold old username for 30 days to prevent immediate hijacking or impersonation.
         transaction.set(oldClaimRef, {
           uid: decoded.uid,
@@ -163,6 +179,9 @@ export async function POST(request: Request) {
           releasedAt: updatedAt,
           updatedAt,
         }, { merge: true });
+      }
+      if (oldClientClaimRef && oldClientClaimSnap?.exists && oldClientClaimRef.path !== newClientClaimRef?.path) {
+        transaction.delete(oldClientClaimRef);
       }
       return {
         memberId,

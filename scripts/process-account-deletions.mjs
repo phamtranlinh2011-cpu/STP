@@ -257,11 +257,19 @@ async function deleteAccount(requestDocument) {
       claimCandidates.push({ kind: "usernameClaims", ref: db.collection("usernameClaims").doc(hash(username)) });
       claimCandidates.push({
         kind: "clientUsernameClaims",
+        ref: db.collection("clientUsernameClaims").doc(createHash("sha256").update(username).digest("hex")),
+      });
+      claimCandidates.push({
+        kind: "clientUsernameClaims",
         ref: db.collection("clientUsernameClaims").doc(createHash("sha256").update(`stp-client-username:${username}`).digest("hex")),
       });
     }
     if (studentId) {
       claimCandidates.push({ kind: "studentIdClaims", ref: db.collection("studentIdClaims").doc(hash(studentId)) });
+      claimCandidates.push({
+        kind: "clientStudentIdClaims",
+        ref: db.collection("clientStudentIdClaims").doc(createHash("sha256").update(studentId).digest("hex")),
+      });
       claimCandidates.push({
         kind: "clientStudentIdClaims",
         ref: db.collection("clientStudentIdClaims").doc(createHash("sha256").update(`stp-client-student-id:${studentId}`).digest("hex")),
@@ -290,12 +298,14 @@ async function deleteAccount(requestDocument) {
         }
       }
     }
-    // Also remove any cooldown-reserved username claims still owned by this uid.
-    const extraUsernameClaims = await db.collection("usernameClaims").where("uid", "==", uid).limit(50).get();
-    for (const snap of extraUsernameClaims.docs) {
-      if (String(snap.get("uid") || "") === uid) {
-        await db.recursiveDelete(snap.ref);
-        claimsDeleted += 1;
+    // Also remove any cooldown-reserved or client-onboarding claims still owned by this uid.
+    for (const claimCol of ["usernameClaims", "clientUsernameClaims", "clientStudentIdClaims"]) {
+      const extraClaims = await db.collection(claimCol).where("uid", "==", uid).limit(50).get();
+      for (const snap of extraClaims.docs) {
+        if (String(snap.get("uid") || "") === uid) {
+          await db.recursiveDelete(snap.ref);
+          claimsDeleted += 1;
+        }
       }
     }
     counts.claimsDeleted = claimsDeleted;

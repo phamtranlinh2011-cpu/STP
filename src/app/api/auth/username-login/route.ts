@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
@@ -144,8 +144,15 @@ export async function POST(request: Request) {
       }
     }
 
-    const claim = await db.collection("usernameClaims").doc(hashIdentifier(username)).get();
-    if (!claim.exists || claim.get("status") === "cooldown" || typeof claim.get("uid") !== "string") {
+    let claim = await db.collection("usernameClaims").doc(hashIdentifier(username)).get();
+    if (claim.exists && claim.get("status") === "cooldown") {
+      return NextResponse.json({ message: "Username hoặc mật khẩu không chính xác." }, { status: 401 });
+    }
+    if (!claim.exists) {
+      const clientClaimHash = createHash("sha256").update(username).digest("hex");
+      claim = await db.collection("clientUsernameClaims").doc(clientClaimHash).get();
+    }
+    if (!claim.exists || typeof claim.get("uid") !== "string") {
       return NextResponse.json({ message: "Username hoặc mật khẩu không chính xác." }, { status: 401 });
     }
 

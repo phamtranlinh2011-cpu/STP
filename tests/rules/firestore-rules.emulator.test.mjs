@@ -127,7 +127,7 @@ test("verified member without mustChangePassword claim and bootstrapped super ad
   await assertSucceeds(getDocs(collection(superDb, "materials")));
 });
 
-test("counters/memberId allows guest read and denies all direct client profile/counter creation", async () => {
+test("counters/memberId allows guest read and denies unpaired client profile/counter creation", async () => {
   await env.withSecurityRulesDisabled(async context => {
     const adminDb = context.firestore();
     await setDoc(doc(adminDb, "counters/memberId"), {
@@ -200,7 +200,7 @@ test("counters/memberId allows guest read and denies all direct client profile/c
   await assertFails(batch.commit());
 });
 
-test("only super admins can grant student_verified; members cannot create privateUsers directly or self-grant student verification", async () => {
+test("only super admins can grant student_verified; members cannot create unpaired privateUsers or self-grant student verification", async () => {
   const memberDb = env.authenticatedContext("member-a", { email_verified: true }).firestore();
   await assertFails(setDoc(doc(memberDb, "privateUsers/member-a"), {
     email: "member-a@gmail.com",
@@ -237,7 +237,7 @@ test("only super admins can grant student_verified; members cannot create privat
   }));
 });
 
-test("clientUsernameClaims and clientStudentIdClaims deny all client reads and writes", async () => {
+test("clientUsernameClaims and clientStudentIdClaims deny all client reads and unpaired writes", async () => {
   const claimId = "a".repeat(64);
   const db = env.authenticatedContext("member-a", { email_verified: true }).firestore();
   await assertFails(getDoc(doc(db, `clientUsernameClaims/${claimId}`)));

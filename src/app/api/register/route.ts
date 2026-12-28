@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { adminAuth, adminDb, hasAdminCredentials } from "@/lib/firebase/admin";
@@ -124,8 +124,15 @@ export async function POST(request: Request) {
       db.collection("studentIdClaims").doc(hash(studentId)),
     ];
     claimRefs = claims;
+    const clientClaimRefs = [
+      db.collection("clientUsernameClaims").doc(createHash("sha256").update(username.toLowerCase()).digest("hex")),
+      db.collection("clientStudentIdClaims").doc(createHash("sha256").update(studentId.toUpperCase()).digest("hex")),
+    ];
     await db.runTransaction(async tx => {
-      const claimSnaps = await Promise.all(claims.map(ref => tx.get(ref)));
+      const [claimSnaps, clientClaimSnaps] = await Promise.all([
+        Promise.all(claims.map(ref => tx.get(ref))),
+        Promise.all(clientClaimRefs.map(ref => tx.get(ref))),
+      ]);
       const labels = ["Gmail", "Username", "Mã sinh viên"];
       const nowMs = Date.now();
       const duplicate = claimSnaps.findIndex((snap, index) => {
@@ -139,6 +146,8 @@ export async function POST(request: Request) {
         return true;
       });
       if (duplicate >= 0) throw new Error(`${labels[duplicate]} đã được sử dụng.`);
+      if (clientClaimSnaps[0].exists) throw new Error("Username đã được sử dụng.");
+      if (clientClaimSnaps[1].exists) throw new Error("Mã sinh viên đã được sử dụng.");
       const allocated = await reserveNextMemberIdInTransaction(db, tx, user.uid);
       const memberId = allocated.memberId;
       createdMemberId = memberId;
