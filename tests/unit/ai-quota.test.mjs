@@ -141,3 +141,76 @@ test("ai-guard-helpers blocks prompt injection, strips invisible chars, bounds h
   assert.match(chatRoute, /sanitizeAiHistory/);
   assert.match(chatRoute, /sanitizeAiReply/);
 });
+
+test("STP AI blocks off-topic code/chore requests while allowing STP/TDTU questions and expands memory", async () => {
+  const { AI_LIMITS, isOffTopicRequest } = await import("../../src/lib/ai-guard-helpers.mjs");
+
+  assert.equal(AI_LIMITS.maxHistoryTurns >= 16, true, "short-term AI memory should support at least 16 turns");
+
+  const blocked = [
+    "xin code html",
+    "cho tui đoạn code html đơn giản",
+    "cho tui 1 đoạn code html về trang tdtu",
+    "viết hộ mình code python",
+    "write me a simple html page",
+    "giải phương trình bậc 2 giúp mình",
+    "cách nấu phở",
+    "xem bói tình duyên",
+  ];
+  for (const prompt of blocked) {
+    assert.equal(isOffTopicRequest(prompt), true, `Expected off-topic block for: ${prompt}`);
+  }
+
+  const allowed = [
+    "Ai tạo ra trang web này?",
+    "Có luật nào về tuyển sinh không?",
+    "Có tài liệu HTML/CSS nào trên STP không?",
+    "Cho tui hỏi học HTML ở TDTU có khó không?",
+    "Học phần lập trình web CNTT ở TDTU có khó không?",
+    "Mẹo kiếm điểm rèn luyện học kỳ này?",
+    "Còn quy định lúc nãy nằm trang mấy?",
+  ];
+  for (const prompt of allowed) {
+    assert.equal(isOffTopicRequest(prompt), false, `Expected allowed STP/TDTU query for: ${prompt}`);
+  }
+
+  const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
+  assert.match(chatRoute, /isOffTopicRequest/);
+  assert.match(chatRoute, /buildPublicSiteContext/);
+  assert.match(chatRoute, /Lý Hoàng Gia Bảo/);
+  assert.match(chatRoute, /\/tdtu\/nghidinh/);
+
+  const knowledgeSrc = fs.readFileSync(new URL("../../src/lib/ai-knowledge.ts", import.meta.url), "utf8");
+  for (const forbiddenCollection of ["toolSecrets", "premiumToolLinks", "privateUsers", "serverSecrets"]) {
+    assert.doesNotMatch(
+      knowledgeSrc,
+      new RegExp(`\\.collection\\(\\s*["'\`]${forbiddenCollection}["'\`]\\s*\\)`),
+      `ai-knowledge must never read private collection ${forbiddenCollection}`,
+    );
+  }
+});
+
+test("STP AI knows who it is, knows the chatting user safely, supports internal markdown links, and avoids token truncation", () => {
+  const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
+  assert.match(chatRoute, /buildSafeUserIdentityContext/);
+  assert.match(chatRoute, /buildContextualSystemInstruction/);
+  assert.match(chatRoute, /shouldIncludeOwnDrlSummary/);
+  assert.match(chatRoute, /NGƯỜI ĐANG NHẮN VỚI BẠN/);
+  assert.match(chatRoute, /08\/12\/2026/);
+  assert.doesNotMatch(chatRoute, /privateProfile\.get\(["']email["']\)/);
+  assert.doesNotMatch(chatRoute, /privateProfile\.get\(["']studentId["']\)/);
+
+  const knowledgeSrc = fs.readFileSync(new URL("../../src/lib/ai-knowledge.ts", import.meta.url), "utf8");
+  assert.match(knowledgeSrc, /INJECTION_PROFILE_RE/);
+  assert.match(knowledgeSrc, /formatVietnamNowContext/);
+  assert.match(knowledgeSrc, /topicNorm = isFollowUpQuery \? combinedNorm : currentNorm/);
+
+  const groqServer = fs.readFileSync(new URL("../../src/lib/groq/server.ts", import.meta.url), "utf8");
+  assert.match(groqServer, /max_tokens:\s*1536/);
+
+  const chatUi = fs.readFileSync(new URL("../../src/components/chat/stp-ai-chat.tsx", import.meta.url), "utf8");
+  assert.match(chatUi, /getShortFirstName/);
+  assert.match(chatUi, /url && url\.startsWith\("\/"\)/);
+});
+
+

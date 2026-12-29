@@ -502,6 +502,7 @@ export async function callGroqChat(input: {
   systemInstruction: string;
   history: GroqMessageTurn[];
   message: string;
+  temperature?: number;
 }): Promise<{ reply: string; model: string }> {
   const messages = [
     { role: "system" as const, content: input.systemInstruction },
@@ -521,8 +522,8 @@ export async function callGroqChat(input: {
     body: JSON.stringify({
       model: input.model || DEFAULT_GROQ_MODEL,
       messages,
-      temperature: 0.5,
-      max_tokens: 1024,
+      temperature: typeof input.temperature === "number" ? input.temperature : 0.5,
+      max_tokens: 1536,
     }),
     cache: "no-store",
     signal: AbortSignal.timeout(25_000),

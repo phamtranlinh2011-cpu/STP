@@ -11,6 +11,8 @@ export declare function normalizeAiText(raw: unknown): string;
 
 export declare function isPromptInjectionAttempt(raw: unknown): boolean;
 
+export declare function isOffTopicRequest(raw: unknown): boolean;
+
 export declare function sanitizeAiHistory(
   raw: unknown,
 ): Array<{ role: "user" | "model"; text: string }>;

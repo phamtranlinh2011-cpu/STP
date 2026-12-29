@@ -37,18 +37,21 @@ type UsageInfo = {
 
 const SUGGESTIONS = {
   vi: [
-    "Cách tích lũy điểm rèn luyện hiệu quả mỗi học kỳ?",
-    "Mẹo viết bài chia sẻ kiến thức hay trên Forum STP?",
-    "Tìm thông tin học bổng sinh viên nổi bật năm nay",
+    "Bạn là ai và có biết mình là ai không? ✨",
+    "Có luật hay quy định nào về tuyển sinh TDTU không? 📚",
+    "Mẹo tích điểm rèn luyện (DRL) hiệu quả học kỳ này? 🎓",
   ],
   en: [
-    "How can students effectively earn training points each semester?",
-    "Tips for writing helpful posts on the STP Forum?",
-    "Find notable undergraduate scholarships open this year",
+    "Who are you, and do you know who I am? ✨",
+    "Any TDTU admission rules or decrees I should check? 📚",
+    "Tips to earn training points (DRL) effectively this semester? 🎓",
   ],
 } as const;
 
 function safeLinkUrl(raw: string): string | null {
+  if (typeof raw === "string" && raw.startsWith("/") && !raw.startsWith("//") && /^\/[A-Za-z0-9_./?=&%#-]*$/.test(raw)) {
+    return raw;
+  }
   try {
     const parsed = new URL(raw);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
@@ -60,9 +63,9 @@ function safeLinkUrl(raw: string): string | null {
   }
 }
 
-function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+function renderInlineMarkdown(text: string, keyPrefix: string, onNavigate?: () => void): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+|\/[A-Za-z0-9_./?=&%#-]+)\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -84,7 +87,18 @@ function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
       const labelEnd = token.indexOf("](");
       const label = token.slice(1, labelEnd);
       const url = safeLinkUrl(token.slice(labelEnd + 2, -1));
-      if (url) {
+      if (url && url.startsWith("/")) {
+        nodes.push(
+          <Link
+            key={`${keyPrefix}-l-${idx++}`}
+            href={url}
+            className="ai-md-link"
+            onClick={onNavigate}
+          >
+            {label}
+          </Link>,
+        );
+      } else if (url) {
         nodes.push(
           <a
             key={`${keyPrefix}-a-${idx++}`}
@@ -109,7 +123,7 @@ function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
-function RichMessageText({ text }: { text: string }) {
+function RichMessageText({ text, onNavigate }: { text: string; onNavigate?: () => void }) {
   const lines = text.split(/\r?\n/);
   const blocks: ReactNode[] = [];
   let listItems: { ordered: boolean; content: string }[] = [];
@@ -122,7 +136,7 @@ function RichMessageText({ text }: { text: string }) {
     blocks.push(
       <Tag key={`list-${listKey++}`} className="ai-md-list">
         {listItems.map((item, i) => (
-          <li key={`li-${listKey}-${i}`}>{renderInlineMarkdown(item.content, `li-${listKey}-${i}`)}</li>
+          <li key={`li-${listKey}-${i}`}>{renderInlineMarkdown(item.content, `li-${listKey}-${i}`, onNavigate)}</li>
         ))}
       </Tag>,
     );
@@ -181,7 +195,7 @@ function RichMessageText({ text }: { text: string }) {
     if (headingMatch) {
       blocks.push(
         <div key={`h-${index}`} className="ai-md-heading">
-          {renderInlineMarkdown(headingMatch[1], `h-${index}`)}
+          {renderInlineMarkdown(headingMatch[1], `h-${index}`, onNavigate)}
         </div>,
       );
       return;
@@ -189,7 +203,7 @@ function RichMessageText({ text }: { text: string }) {
 
     blocks.push(
       <p key={`p-${index}`} className="ai-md-p">
-        {renderInlineMarkdown(line, `p-${index}`)}
+        {renderInlineMarkdown(line, `p-${index}`, onNavigate)}
       </p>,
     );
   });
@@ -198,8 +212,15 @@ function RichMessageText({ text }: { text: string }) {
   return <div className="ai-md">{blocks}</div>;
 }
 
+function getShortFirstName(displayName?: string | null): string {
+  const parts = (displayName || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "";
+  return parts[parts.length - 1].slice(0, 24);
+}
+
 export function StpAiChat() {
-  const { locale, preferences, userRank } = useApp();
+  const { user, locale, preferences, userRank } = useApp();
+  const shortName = getShortFirstName(user?.displayName);
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -266,9 +287,9 @@ export function StpAiChat() {
       messages[messages.length - 1].text === text
         ? messages.slice(0, -1)
         : messages;
-    const historySnapshot = baseHistory.slice(-6).map((m) => ({
+    const historySnapshot = baseHistory.slice(-16).map((m) => ({
       role: m.role,
-      text: m.text.slice(0, 1000),
+      text: m.text.slice(0, 1200),
     }));
 
     if (!isRetry) {
@@ -375,10 +396,10 @@ export function StpAiChat() {
                   <Sparkles size={17} />
                 </div>
                 <div className="ai-head-copy">
-                  <strong>{isEn ? "STP AI Assistant" : "Trợ lý STP AI"}</strong>
+                  <strong>{isEn ? "STP AI Buddy" : "STP AI"}</strong>
                   <span>
                     <Globe size={11} aria-hidden="true" />
-                    Share - Training - Points
+                    {isEn ? "Your TDTU student buddy" : "Bạn đồng hành sinh viên TDTU"}
                   </span>
                 </div>
               </div>
@@ -437,11 +458,15 @@ export function StpAiChat() {
                   <div className="ai-welcome-badge" aria-hidden="true">
                     <BotMessageSquare size={22} />
                   </div>
-                  <h3>{isEn ? "Hello! How can I help?" : "Xin chào! Mình có thể giúp gì?"}</h3>
+                  <h3>
+                    {isEn
+                      ? (shortName ? `Hey ${shortName}! Ready to chat? ✨` : "Hey there! How can I help? ✨")
+                      : (shortName ? `Chào ${shortName} nha! ✨` : "Xin chào! Mình là STP AI nè ✨")}
+                  </h3>
                   <p>
                     {isEn
-                      ? "Ask about training points (DRL), study tips, opportunities, or how to use STP effectively."
-                      : "Hỏi mình về điểm rèn luyện (DRL), mẹo học tập, cơ hội sinh viên hoặc cách sử dụng STP hiệu quả."}
+                      ? "I'm STP AI — your friendly companion for DRL, 315 TDTU rules/decrees, study tips, and everything public on STP."
+                      : "Mình là STP AI — bạn đồng hành siêu nhiệt tình về điểm rèn luyện (DRL), 315 văn bản TDTU và mọi thông tin trên STP 🎓"}
                   </p>
                   <div className="ai-suggestions">
                     {prompts.map((prompt) => (
@@ -467,7 +492,7 @@ export function StpAiChat() {
                       {msg.role === "user" ? (
                         <p className="ai-user-text">{msg.text}</p>
                       ) : (
-                        <RichMessageText text={msg.text} />
+                        <RichMessageText text={msg.text} onNavigate={() => setOpen(false)} />
                       )}
                     </div>
                     {msg.role === "model" && msg.sources && msg.sources.length > 0 && (
@@ -477,19 +502,36 @@ export function StpAiChat() {
                           {isEn ? "Sources" : "Nguồn tham khảo"}
                         </span>
                         <div className="ai-sources-list">
-                          {msg.sources.map((src) => (
-                            <a
-                              key={src.uri}
-                              href={src.uri}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="ai-source-chip"
-                              title={src.title}
-                            >
-                              <span>{src.title}</span>
-                              <ExternalLink size={10} aria-hidden="true" />
-                            </a>
-                          ))}
+                          {msg.sources.map((src) => {
+                            const safeHref = safeLinkUrl(src.uri);
+                            if (!safeHref) return null;
+                            if (safeHref.startsWith("/")) {
+                              return (
+                                <Link
+                                  key={safeHref}
+                                  href={safeHref}
+                                  className="ai-source-chip"
+                                  title={src.title}
+                                  onClick={() => setOpen(false)}
+                                >
+                                  <span>{src.title}</span>
+                                </Link>
+                              );
+                            }
+                            return (
+                              <a
+                                key={safeHref}
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="ai-source-chip"
+                                title={src.title}
+                              >
+                                <span>{src.title}</span>
+                                <ExternalLink size={10} aria-hidden="true" />
+                              </a>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -506,7 +548,7 @@ export function StpAiChat() {
                       <span />
                     </span>
                     <span className="ai-typing-label">
-                      {isEn ? "Thinking..." : "Đang soạn trả lời..."}
+                      {isEn ? "STP AI is thinking..." : "STP AI đang nghĩ xíu nè..."}
                     </span>
                   </div>
                 </div>
