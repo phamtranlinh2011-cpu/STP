@@ -154,6 +154,82 @@ service cloud.firestore {
       return (expiryKey == 'unlimited' && expiresAt == null)
         || (expiryKey in ['3h', '6h', '12h', '3d', '1w', '2w', '1mo'] && expiresAt is timestamp && expiresAt > request.time);
     }
+    function hasUnlimitedPremium(userData) {
+      return 'rank' in userData
+        && userData.rank == 'premium'
+        && (!('premiumExpiresAt' in userData) || userData.premiumExpiresAt == null);
+    }
+    function hasActiveTimedPremium(userData) {
+      return 'rank' in userData
+        && userData.rank == 'premium'
+        && 'premiumExpiresAt' in userData
+        && userData.premiumExpiresAt is timestamp
+        && userData.premiumExpiresAt > request.time;
+    }
+    function isValidGrantedPremiumExpiry(userData, durationSeconds, grantedExpiresAt) {
+      return !hasUnlimitedPremium(userData)
+        && (
+          (durationSeconds == null && grantedExpiresAt == null)
+          || (
+            durationSeconds is int
+            && durationSeconds > 0
+            && grantedExpiresAt is timestamp
+            && grantedExpiresAt > request.time
+            && (
+              (
+                hasActiveTimedPremium(userData)
+                && grantedExpiresAt >= userData.premiumExpiresAt + duration.value(durationSeconds - 300, 's')
+                && grantedExpiresAt <= userData.premiumExpiresAt + duration.value(durationSeconds + 300, 's')
+              ) || (
+                !hasActiveTimedPremium(userData)
+                && grantedExpiresAt >= request.time + duration.value(durationSeconds - 300, 's')
+                && grantedExpiresAt <= request.time + duration.value(durationSeconds + 300, 's')
+              )
+            )
+          )
+        );
+    }
+    function isValidRedemptionCreate(codeId, uid, data) {
+      return data.keys().hasAll(['uid', 'code', 'durationKey', 'durationSeconds', 'grantedExpiresAt', 'redeemedAt'])
+        && data.keys().hasOnly(['uid', 'code', 'durationKey', 'durationSeconds', 'grantedExpiresAt', 'redeemedAt'])
+        && data.uid == uid
+        && data.code == codeId
+        && data.redeemedAt == request.time
+        && !exists(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(uid))
+        && exists(/databases/$(database)/documents/redeemCodes/$(codeId))
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.active == true
+        && (
+          !('expiresAt' in get(/databases/$(database)/documents/redeemCodes/$(codeId)).data)
+          || get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.expiresAt == null
+          || (
+            get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.expiresAt is timestamp
+            && get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.expiresAt > request.time
+          )
+        )
+        && get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.usedSlots is int
+        && get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.maxSlots is int
+        && get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.usedSlots < get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.maxSlots
+        && data.durationKey == get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.durationKey
+        && data.durationSeconds == get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.durationSeconds
+        && isValidRedeemDuration(data.durationKey, data.durationSeconds)
+        && isValidGrantedPremiumExpiry(get(/databases/$(database)/documents/users/$(uid)).data, data.durationSeconds, data.grantedExpiresAt)
+        && getAfter(/databases/$(database)/documents/redeemCodes/$(codeId)).data.usedSlots == get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.usedSlots + 1
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.rank == 'premium'
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.lastRedeemedCode == codeId
+        && getAfter(/databases/$(database)/documents/users/$(uid)).data.premiumExpiresAt == data.grantedExpiresAt;
+    }
+    function isValidUserSelfRedeemUpdate(uid, data) {
+      return data.diff(existing()).affectedKeys().hasOnly(['rank', 'premiumExpiresAt', 'lastRedeemedCode', 'updatedAt'])
+        && 'rank' in data && data.rank == 'premium'
+        && 'lastRedeemedCode' in data && isValidRedeemCodeId(data.lastRedeemedCode)
+        && 'updatedAt' in data && data.updatedAt == request.time
+        && 'premiumExpiresAt' in data && (data.premiumExpiresAt == null || data.premiumExpiresAt is timestamp)
+        && !exists(/databases/$(database)/documents/redeemCodes/$(data.lastRedeemedCode)/redemptions/$(uid))
+        && existsAfter(/databases/$(database)/documents/redeemCodes/$(data.lastRedeemedCode)/redemptions/$(uid))
+        && getAfter(/databases/$(database)/documents/redeemCodes/$(data.lastRedeemedCode)/redemptions/$(uid)).data.grantedExpiresAt == data.premiumExpiresAt;
+    }
     function isValidRedeemCodeCreate(data, codeId) {
       return data.keys().hasAll(['code', 'reward', 'durationKey', 'durationSeconds', 'expiryKey', 'expiresAt', 'maxSlots', 'usedSlots', 'active', 'createdBy', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['code', 'reward', 'durationKey', 'durationSeconds', 'expiryKey', 'expiresAt', 'maxSlots', 'usedSlots', 'active', 'createdBy', 'createdAt', 'updatedAt'])
@@ -764,6 +840,11 @@ service cloud.firestore {
           && (!('status' in existing()) || existing().status != 'suspended')
           && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'bio', 'preferences', 'avatarUrl', 'coverUrl', 'profileVisibility', 'updatedAt'])
         ) || (
+          isSelf(uid)
+          && isVerifiedUser()
+          && 'status' in existing() && existing().status == 'active'
+          && isValidUserSelfRedeemUpdate(uid, incoming())
+        ) || (
           isValidUserStatusAdminUpdate(incoming())
           && isSuperAdmin()
           && !isSelf(uid)
@@ -1096,29 +1177,58 @@ service cloud.firestore {
     }
 
     match /redeemCodes/{codeId} {
-      allow get: if isValidRedeemCodeId(codeId) && isSuperAdmin();
+      // Exact-ID lookup is allowed for verified members so client-side atomic redemption works without Admin SDK;
+      // list/enumeration stays strictly restricted to super admins.
+      allow get: if isValidRedeemCodeId(codeId) && (isSuperAdmin() || isVerifiedUser());
       allow list: if isSuperAdmin();
       allow create: if isValidRedeemCodeId(codeId) && isSuperAdmin() && isValidRedeemCodeCreate(incoming(), codeId);
-      allow update: if isValidRedeemCodeId(codeId)
-        && isSuperAdmin()
-        && incoming().diff(existing()).affectedKeys().hasOnly(['durationKey', 'durationSeconds', 'expiryKey', 'expiresAt', 'active', 'maxSlots', 'updatedAt'])
-        && isValidRedeemDuration(incoming().durationKey, incoming().durationSeconds)
-        && (
-          (incoming().expiryKey == existing().expiryKey && incoming().expiresAt == existing().expiresAt)
-          || isValidRedeemExpiry(incoming().expiryKey, incoming().expiresAt)
+      allow update: if isValidRedeemCodeId(codeId) && (
+        (
+          isSuperAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['durationKey', 'durationSeconds', 'expiryKey', 'expiresAt', 'active', 'maxSlots', 'updatedAt'])
+          && isValidRedeemDuration(incoming().durationKey, incoming().durationSeconds)
+          && (
+            (incoming().expiryKey == existing().expiryKey && incoming().expiresAt == existing().expiresAt)
+            || isValidRedeemExpiry(incoming().expiryKey, incoming().expiresAt)
+          )
+          && incoming().active is bool
+          && incoming().maxSlots is int
+          && incoming().maxSlots >= existing().usedSlots
+          && incoming().maxSlots >= 1
+          && incoming().maxSlots <= 100000
+          && incoming().updatedAt == request.time
+        ) || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+          && existing().active == true
+          && (
+            !('expiresAt' in existing())
+            || existing().expiresAt == null
+            || (existing().expiresAt is timestamp && existing().expiresAt > request.time)
+          )
+          && existing().usedSlots is int
+          && existing().maxSlots is int
+          && existing().usedSlots < existing().maxSlots
+          && incoming().diff(existing()).affectedKeys().hasOnly(['usedSlots', 'updatedAt'])
+          && incoming().usedSlots == existing().usedSlots + 1
+          && incoming().updatedAt == request.time
+          && !exists(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
+          && existsAfter(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastRedeemedCode == codeId
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.rank == 'premium'
         )
-        && incoming().active is bool
-        && incoming().maxSlots is int
-        && incoming().maxSlots >= existing().usedSlots
-        && incoming().maxSlots >= 1
-        && incoming().maxSlots <= 100000
-        && incoming().updatedAt == request.time;
+      );
       allow delete: if isValidRedeemCodeId(codeId) && isSuperAdmin();
 
       match /redemptions/{uid} {
         allow get: if isValidRedeemCodeId(codeId) && isValidId(uid) && (isSelf(uid) || isSuperAdmin());
         allow list: if isValidRedeemCodeId(codeId) && isSuperAdmin();
-        allow create: if false;
+        allow create: if isValidRedeemCodeId(codeId)
+          && isValidId(uid)
+          && isSelf(uid)
+          && isVerifiedUser()
+          && isValidRedemptionCreate(codeId, uid, incoming());
         allow update: if false;
         allow delete: if isValidRedeemCodeId(codeId) && isValidId(uid) && isSuperAdmin();
       }

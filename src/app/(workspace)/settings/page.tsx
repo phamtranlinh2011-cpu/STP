@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { EmailAuthProvider, reauthenticateWithCredential, signOut, updatePassword } from "firebase/auth";
-import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
+import { Timestamp, doc, getDoc, runTransaction, serverTimestamp, setDoc, writeBatch } from "firebase/firestore";
 import {
   Bell, BookOpen, Check, ChevronRight, Eye, EyeOff, Globe2, HelpCircle, KeyRound,
   Languages, LogOut, Monitor, Moon, Palette, ShieldCheck, SlidersHorizontal,
@@ -31,9 +31,12 @@ import { isFirebaseAdminAvailable } from "@/lib/server-capabilities";
 import { isPermissionDeniedError } from "@/lib/firebase/onboarding-helpers.mjs";
 import {
   REDEEM_CODE_MAX_LENGTH,
+  computeGrantedPremiumExpiresAtMs,
   getRedeemDurationOption,
+  isRedeemCodeExpired,
   isValidRedeemCode,
   normalizeRedeemCodeInput,
+  toMillisOrNull,
 } from "@/lib/redeem-code.mjs";
 
 const sections = ["account", "experience", "redeem", "support"] as const;
@@ -426,44 +429,8 @@ export default function SettingsPage() {
 
     setRedeemBusy(true);
     try {
-      const idToken = await user.getIdToken();
-      const response = await fetch("/api/account/redeem", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ code }),
-        cache: "no-store",
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        code?: string;
-        message?: string;
-        durationKey?: string;
-        grantedExpiresAtMs?: number | null;
-      };
-
-      if (!response.ok || !data.ok) {
-        if (response.status === 429) {
-          notify(
-            "error",
-            isEn
-              ? "Too many attempts. Please wait a few minutes and try again."
-              : (data.message || "Bạn đã thử nhập mã quá nhiều lần. Vui lòng chờ ít phút rồi thử lại."),
-          );
-          return;
-        }
-        if (response.status === 503) {
-          notify(
-            "error",
-            isEn
-              ? "Server code redemption service is temporarily unavailable."
-              : (data.message || "Dịch vụ đổi mã trên máy chủ chưa được cấu hình. Vui lòng thử lại sau."),
-          );
-          return;
-        }
-        switch (data.code) {
+      const showRedeemError = (errCode?: string, fallbackMessage?: string) => {
+        switch (errCode) {
           case "CODE_UNAVAILABLE":
             notify("error", isEn ? "Invalid, expired, or fully used redeem code." : "Mã code không hợp lệ, đã hết hạn hoặc đã hết lượt sử dụng.");
             break;
@@ -476,16 +443,167 @@ export default function SettingsPage() {
           case "USER_SUSPENDED":
             notify("error", isEn ? "Suspended accounts cannot redeem codes." : "Tài khoản đang bị tạm khóa nên không thể nhập mã.");
             break;
+          case "USER_INACTIVE":
+            notify("error", isEn ? "Your account is not active yet. Please refresh and try again." : "Tài khoản chưa được kích hoạt đầy đủ. Vui lòng tải lại trang và thử lại.");
+            break;
           case "USER_MISSING":
             notify("error", isEn ? "Account profile not found. Please sign in again." : "Không tìm thấy hồ sơ tài khoản. Vui lòng đăng nhập lại.");
             break;
           default:
             notify(
               "error",
-              data.message || (isEn ? "Could not redeem this code. Please try again." : "Không thể xử lý mã code lúc này. Vui lòng thử lại."),
+              fallbackMessage || (isEn ? "Could not redeem this code. Please try again." : "Không thể xử lý mã code lúc này. Vui lòng thử lại."),
             );
         }
+      };
+
+      const useServerApi = await isFirebaseAdminAvailable();
+      let response: Response | null = null;
+      let data: {
+        ok?: boolean;
+        code?: string;
+        message?: string;
+        durationKey?: string;
+        grantedExpiresAtMs?: number | null;
+      } = {};
+
+      if (useServerApi) {
+        const idToken = await user.getIdToken();
+        response = await fetch("/api/account/redeem", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ code }),
+          cache: "no-store",
+        });
+        data = (await response.json().catch(() => ({}))) as typeof data;
+      }
+
+      if (response && response.status !== 503 && (!response.ok || !data.ok)) {
+        if (response.status === 429) {
+          notify(
+            "error",
+            isEn
+              ? "Too many attempts. Please wait a few minutes and try again."
+              : (data.message || "Bạn đã thử nhập mã quá nhiều lần. Vui lòng chờ ít phút rồi thử lại."),
+          );
+          return;
+        }
+        showRedeemError(data.code, data.message);
         return;
+      }
+
+      if (!response || response.status === 503) {
+        if (!db) {
+          showRedeemError(
+            "SERVICE_UNAVAILABLE",
+            isEn ? "Code redemption service is temporarily unavailable." : "Dịch vụ đổi mã tạm thời chưa khả dụng. Vui lòng thử lại sau.",
+          );
+          return;
+        }
+        const database = db;
+        const actor = await ensureVerifiedMemberActor(database, user, isEn, { requireMemberId: false });
+        const clientOutcome = await runTransaction(database, async (tx) => {
+          const codeRef = doc(database, "redeemCodes", code);
+          const redemptionRef = doc(database, "redeemCodes", code, "redemptions", user.uid);
+          const userRef = doc(database, "users", user.uid);
+
+          const [codeSnap, redemptionSnap, userSnap] = await Promise.all([
+            tx.get(codeRef),
+            tx.get(redemptionRef),
+            tx.get(userRef),
+          ]);
+
+          if (!userSnap.exists()) {
+            return { ok: false as const, errorCode: "USER_MISSING" };
+          }
+          const userData = userSnap.data();
+          if (userData.status === "suspended") {
+            return { ok: false as const, errorCode: "USER_SUSPENDED" };
+          }
+          if (userData.status !== "active") {
+            return { ok: false as const, errorCode: "USER_INACTIVE" };
+          }
+          if (!codeSnap.exists()) {
+            return { ok: false as const, errorCode: "CODE_UNAVAILABLE" };
+          }
+          const codeData = codeSnap.data();
+          if (codeData.active !== true || isRedeemCodeExpired(codeData.expiresAt)) {
+            return { ok: false as const, errorCode: "CODE_UNAVAILABLE" };
+          }
+          if (redemptionSnap.exists()) {
+            return { ok: false as const, errorCode: "ALREADY_REDEEMED" };
+          }
+
+          const usedSlots = Number(codeData.usedSlots);
+          const maxSlots = Number(codeData.maxSlots);
+          if (!Number.isInteger(usedSlots) || !Number.isInteger(maxSlots) || usedSlots < 0 || usedSlots >= maxSlots) {
+            return { ok: false as const, errorCode: "CODE_UNAVAILABLE" };
+          }
+
+          const currentExpMs = toMillisOrNull(userData.premiumExpiresAt);
+          if (userData.rank === "premium" && currentExpMs === null) {
+            return { ok: false as const, errorCode: "ALREADY_UNLIMITED" };
+          }
+
+          const durationSeconds = typeof codeData.durationSeconds === "number" ? codeData.durationSeconds : null;
+          const durationKey = typeof codeData.durationKey === "string" ? codeData.durationKey : "unlimited";
+          const grantedExpiresAtMs = computeGrantedPremiumExpiresAtMs({
+            currentRank: userData.rank,
+            currentExpiresAt: userData.premiumExpiresAt,
+            durationSeconds,
+          });
+          const grantedExpiresAtVal = grantedExpiresAtMs === null ? null : Timestamp.fromMillis(grantedExpiresAtMs);
+
+          const effectiveMemberId =
+            typeof userData.memberId === "string" && /^\d{6}$/.test(userData.memberId) && userData.memberId !== "000000"
+              ? userData.memberId
+              : actor.memberId;
+          const publicRef = /^\d{6}$/.test(effectiveMemberId) && effectiveMemberId !== "000000"
+            ? doc(database, "publicProfiles", effectiveMemberId)
+            : null;
+          const publicSnap = publicRef ? await tx.get(publicRef) : null;
+
+          const now = serverTimestamp();
+          tx.set(redemptionRef, {
+            uid: user.uid,
+            code,
+            durationKey,
+            durationSeconds,
+            grantedExpiresAt: grantedExpiresAtVal,
+            redeemedAt: now,
+          });
+          tx.update(codeRef, {
+            usedSlots: usedSlots + 1,
+            updatedAt: now,
+          });
+          tx.update(userRef, {
+            rank: "premium",
+            premiumExpiresAt: grantedExpiresAtVal,
+            lastRedeemedCode: code,
+            updatedAt: now,
+          });
+          if (publicRef && publicSnap?.exists() && publicSnap.data()?.uid === user.uid) {
+            tx.update(publicRef, {
+              rank: "premium",
+              updatedAt: now,
+            });
+          }
+
+          return { ok: true as const, durationKey, grantedExpiresAtMs };
+        });
+
+        if (!clientOutcome.ok) {
+          showRedeemError(clientOutcome.errorCode);
+          return;
+        }
+        data = {
+          ok: true,
+          durationKey: clientOutcome.durationKey,
+          grantedExpiresAtMs: clientOutcome.grantedExpiresAtMs,
+        };
       }
 
       setRedeemInput("");

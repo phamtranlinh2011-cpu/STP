@@ -120,9 +120,12 @@ test("server routes resolve expired Premium rank and redeem endpoint is strictly
   const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
   const redeemBlock = rules.match(/match \/redeemCodes\/\{codeId\}\s*\{([\s\S]*?)\n    \}/);
   assert.ok(redeemBlock, "redeemCodes rule block must exist");
-  assert.match(redeemBlock[1], /allow get: if isValidRedeemCodeId\(codeId\) && isSuperAdmin\(\);/);
-  assert.match(redeemBlock[1], /allow create: if false;/);
-  assert.doesNotMatch(rules, /affectedKeys\(\)\.hasOnly\(\['rank', 'premiumExpiresAt', 'lastRedeemedCode', 'updatedAt'\]\)/);
+  assert.match(redeemBlock[1], /allow get: if isValidRedeemCodeId\(codeId\) && \(isSuperAdmin\(\) \|\| isVerifiedUser\(\)\);/);
+  assert.match(redeemBlock[1], /allow list: if isSuperAdmin\(\);/);
+  assert.match(redeemBlock[1], /isValidRedemptionCreate\(codeId, uid, incoming\(\)\)/);
+  assert.match(redeemBlock[1], /incoming\(\)\.usedSlots == existing\(\)\.usedSlots \+ 1/);
+  assert.match(rules, /isValidGrantedPremiumExpiry\(/);
+  assert.match(rules, /isValidUserSelfRedeemUpdate\(uid, incoming\(\)\)/);
 
   const ciWorkflow = fs.readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.match(ciWorkflow, /java-version:\s*"25"/);
