@@ -37,14 +37,14 @@ type UsageInfo = {
 
 const SUGGESTIONS = {
   vi: [
-    "Bạn là ai và có biết mình là ai không? ✨",
-    "Có luật hay quy định nào về tuyển sinh TDTU không? 📚",
-    "Mẹo tích điểm rèn luyện (DRL) hiệu quả học kỳ này? 🎓",
+    "Bạn là ai, biết tui là ai hông? :)",
+    "Có quy định nào về tuyển sinh TDTU không?",
+    "Mẹo kiếm điểm rèn luyện (DRL) nhanh gọn?",
   ],
   en: [
-    "Who are you, and do you know who I am? ✨",
-    "Any TDTU admission rules or decrees I should check? 📚",
-    "Tips to earn training points (DRL) effectively this semester? 🎓",
+    "Who are you, and do you know me? :)",
+    "Any TDTU admission rules or decrees?",
+    "Quick tips to earn DRL points?",
   ],
 } as const;
 
@@ -460,13 +460,13 @@ export function StpAiChat() {
                   </div>
                   <h3>
                     {isEn
-                      ? (shortName ? `Hey ${shortName}! Ready to chat? ✨` : "Hey there! How can I help? ✨")
-                      : (shortName ? `Chào ${shortName} nha! ✨` : "Xin chào! Mình là STP AI nè ✨")}
+                      ? (shortName ? `Hey ${shortName}! ^^` : "Hey! I'm STP AI ^^")
+                      : (shortName ? `Chào ${shortName} nha ^^` : "Chào bạn! Mình là STP AI ^^")}
                   </h3>
                   <p>
                     {isEn
-                      ? "I'm STP AI — your friendly companion for DRL, 315 TDTU rules/decrees, study tips, and everything public on STP."
-                      : "Mình là STP AI — bạn đồng hành siêu nhiệt tình về điểm rèn luyện (DRL), 315 văn bản TDTU và mọi thông tin trên STP 🎓"}
+                      ? "Short, straight-to-the-point help for DRL, 315 TDTU rules, and everything on STP."
+                      : "Hỏi gọn đáp nhanh về DRL, 315 văn bản TDTU và mọi thứ trên STP 👋"}
                   </p>
                   <div className="ai-suggestions">
                     {prompts.map((prompt) => (

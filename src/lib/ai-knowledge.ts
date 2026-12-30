@@ -460,6 +460,10 @@ export async function buildPublicSiteContext(input: {
     addedSourceUris.add(uri);
     sources.push({ title, uri });
   };
+  const explicitSourceIntent =
+    /\b(nguon|link|xem o dau|o dau|trang nao|duong dan|mo trang|source|where to find|danh sach|tim giup|cho xin link|faq)\b/.test(currentNorm);
+  const directDecreeIntent =
+    /\b(luat|nghi dinh|nghi quyet|quy che|quy dinh|quyet dinh|van ban|stt|so thu tu|tuyen sinh|trang \d+|qd-tdt|nq\/du|kh-tdt|tb-tdt)\b/.test(currentNorm);
 
   // 1. TDTU 315 decrees / regulations lookup with exact STT and page number.
   const matchedDecrees = matchDecrees(
@@ -477,18 +481,22 @@ export async function buildPublicSiteContext(input: {
     sections.push(
       `Văn bản / quy định TDTU khớp câu hỏi (trong tổng ${TDTU_DECREES.length} mục tại /tdtu/nghidinh, ${DECREES_PAGE_SIZE} mục/trang):\n${decreeLines.join("\n")}`,
     );
-    const firstPage = matchedDecrees[0].page;
-    addSource(`Văn bản & Nghị định TDTU (Trang ${firstPage})`, "/tdtu/nghidinh");
+    if (directDecreeIntent || explicitSourceIntent) {
+      const firstPage = matchedDecrees[0].page;
+      addSource(`Văn bản & Nghị định TDTU (Trang ${firstPage})`, "/tdtu/nghidinh");
+    }
   }
 
-  // 2. Official FAQ lookup.
+  // 2. Official FAQ lookup (always fed to AI context, chip shown only when explicitly requested).
   const matchedFaqs = matchFaqs(searchTokens, searchBigrams);
   if (matchedFaqs.length > 0) {
     const faqLines = matchedFaqs.map(
       (entry) => `- Hỏi: ${entry.questionVi}\n  Đáp: ${compactText(entry.answerVi, 300)}`,
     );
     sections.push(`FAQ liên quan trên /faq:\n${faqLines.join("\n")}`);
-    addSource("FAQ — Câu hỏi thường gặp", "/faq");
+    if (explicitSourceIntent && /\bfaq\b|cau hoi thuong gap|xem o dau|trang nao/.test(currentNorm)) {
+      addSource("FAQ — Câu hỏi thường gặp", "/faq");
+    }
   }
 
   // 3. Cached live public Firestore data (when Admin SDK is available).
@@ -509,7 +517,7 @@ export async function buildPublicSiteContext(input: {
         sections.push(
           `Quỹ vận hành máy chủ công khai tại /about:\n- Kỳ tháng ${s.activeMonthKey}: đã nhận ${formatVndSimple(s.monthlyReceivedVnd)} / mục tiêu ${formatVndSimple(s.monthlyTargetVnd)}\n- Tổng lũy kế: đã nhận ${formatVndSimple(s.totalReceivedVnd)}, đã chi ${formatVndSimple(s.totalUsedVnd)}, số dư ${formatVndSimple(balance)}.`,
         );
-        addSource("Minh bạch đóng góp STP", "/about");
+        if (explicitSourceIntent) addSource("Minh bạch đóng góp STP", "/about");
       }
 
       const newsHits = rankPublicItems(snapshot.news, searchTokens, searchBigrams, 3, wantsNews);
@@ -517,7 +525,7 @@ export async function buildPublicSiteContext(input: {
         sections.push(
           `Tin tức công khai trên /news:\n${newsHits.map((n) => `- [${n.category}] ${n.title}${n.publishedAtLabel ? ` (${n.publishedAtLabel})` : ""}: ${n.summary}`).join("\n")}`,
         );
-        addSource("Tin tức STP", "/news");
+        if (explicitSourceIntent && wantsNews) addSource("Tin tức STP", "/news");
       }
 
       const oppHits = rankPublicItems(snapshot.opportunities, searchTokens, searchBigrams, 3, wantsOpp);
@@ -525,7 +533,7 @@ export async function buildPublicSiteContext(input: {
         sections.push(
           `Cơ hội & học bổng công khai trên /opportunities:\n${oppHits.map((o) => `- [${o.category}] ${o.title}${o.reward ? ` | Thưởng/Quyền lợi: ${o.reward}` : ""}${o.deadline ? ` | Hạn: ${o.deadline}` : ""}: ${o.summary}`).join("\n")}`,
         );
-        addSource("Cơ hội & Học bổng", "/opportunities");
+        if (explicitSourceIntent && wantsOpp) addSource("Cơ hội & Học bổng", "/opportunities");
       }
 
       const toolHits = rankPublicItems(snapshot.tools, searchTokens, searchBigrams, 4, wantsTools);
@@ -533,7 +541,7 @@ export async function buildPublicSiteContext(input: {
         sections.push(
           `Công cụ sinh viên công khai trên /tools:\n${toolHits.map((t) => `- [${t.category} · ${t.pricing === "premium" ? "Premium" : "Miễn phí"}] ${t.title}: ${t.summary}`).join("\n")}`,
         );
-        addSource("Tool hỗ trợ sinh viên", "/tools");
+        if (explicitSourceIntent && wantsTools) addSource("Tool hỗ trợ sinh viên", "/tools");
       }
 
       const materialHits = rankPublicItems(snapshot.materials, searchTokens, searchBigrams, 4, wantsMaterials);
@@ -541,7 +549,7 @@ export async function buildPublicSiteContext(input: {
         sections.push(
           `Tài liệu công khai trên /materials:\n${materialHits.map((m) => `- [${m.category}${m.format ? ` · ${m.format}` : ""}] ${m.title} (bởi ${m.authorName}): ${m.summary}`).join("\n")}`,
         );
-        addSource("Tài liệu học tập STP", "/materials");
+        if (explicitSourceIntent && wantsMaterials) addSource("Tài liệu học tập STP", "/materials");
       }
 
       const forumHits = rankPublicItems(snapshot.forumPosts, searchTokens, searchBigrams, 3, wantsForum);
@@ -549,7 +557,7 @@ export async function buildPublicSiteContext(input: {
         sections.push(
           `Bài viết Forum công khai trên /forum:\n${forumHits.map((p) => `- [${p.category} · ${p.reactionCount} tim] ${p.title} (bởi ${p.authorName}): ${p.snippet}`).join("\n")}`,
         );
-        addSource("Diễn đàn Forum STP", "/forum");
+        if (explicitSourceIntent && wantsForum) addSource("Diễn đàn Forum STP", "/forum");
       }
     }
   }
@@ -561,7 +569,7 @@ export async function buildPublicSiteContext(input: {
 
   return {
     contextText,
-    sources: sources.slice(0, 4),
+    sources: sources.slice(0, 3),
   };
 }
 

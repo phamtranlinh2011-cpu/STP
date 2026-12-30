@@ -211,6 +211,14 @@ test("STP AI knows who it is, knows the chatting user safely, supports internal 
   const chatUi = fs.readFileSync(new URL("../../src/components/chat/stp-ai-chat.tsx", import.meta.url), "utf8");
   assert.match(chatUi, /getShortFirstName/);
   assert.match(chatUi, /url && url\.startsWith\("\/"\)/);
+
+  // Concise direct style + VN chat emotes + no noisy source chips on normal replies
+  assert.match(chatRoute, /30–90 từ/);
+  assert.match(chatRoute, /=\)\)\)/);
+  assert.match(chatRoute, /-_-\s/);
+  assert.match(knowledgeSrc, /explicitSourceIntent/);
+  assert.match(knowledgeSrc, /directDecreeIntent/);
 });
+
 
 
