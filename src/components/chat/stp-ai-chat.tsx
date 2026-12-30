@@ -509,6 +509,7 @@ export function StpAiChat() {
           crisis?: boolean;
           message?: string;
           usage?: UsageInfo;
+          retryAfterSeconds?: number;
         };
 
         if (data.usage) {
@@ -516,7 +517,7 @@ export function StpAiChat() {
         }
 
         if (!response.ok || !data.reply) {
-          if (response.status === 429) {
+          if (response.status === 429 && !data.retryAfterSeconds && data.usage?.remaining === 0) {
             setQuotaExhausted(true);
           }
           throw new Error(

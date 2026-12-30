@@ -268,7 +268,8 @@ test("STP AI knows who it is, knows user safely, applies new voice/refusals, opt
   assert.match(chatRoute, /QUY TẮC AN TOÀN/);
   assert.match(chatRoute, /INJECTION_REFUSAL_VARIANTS/);
   assert.match(chatRoute, /OFF_TOPIC_REFUSAL_VARIANTS/);
-  assert.match(chatRoute, /isFactualStpQuery\(message\)\s*\?\s*0\.3\s*:\s*0\.7/);
+  assert.match(chatRoute, /isFactualStpQuery\(message,\s*history\)/);
+  assert.match(chatRoute, /isFactual\s*\?\s*0\.3\s*:\s*0\.6/);
   assert.match(chatRoute, /\.limit\(20\)/);
   assert.match(chatRoute, /sortDrlRecordsNewestFirst/);
   assert.match(chatRoute, /retryAfterSeconds/);
@@ -287,11 +288,12 @@ test("STP AI knows who it is, knows user safely, applies new voice/refusals, opt
   assert.match(knowledgeSrc, /isFactualStpQuery/);
 
   const groqServer = fs.readFileSync(new URL("../../src/lib/groq/server.ts", import.meta.url), "utf8");
-  assert.match(groqServer, /max_tokens:\s*1536/);
+  assert.match(groqServer, /max_tokens:\s*2048/);
   assert.match(groqServer, /openai\/gpt-oss-/);
   assert.match(groqServer, /include_reasoning\s*=\s*false/);
   assert.match(groqServer, /qwen\/qwen3\.8-27b/);
-  assert.match(groqServer, /reasoning_effort/);
+  assert.match(groqServer, /reasoning_effort\s*=\s*"medium"/);
+  assert.match(groqServer, /<think>/);
   assert.match(groqServer, /retry-after/i);
 
   const chatUi = fs.readFileSync(new URL("../../src/components/chat/stp-ai-chat.tsx", import.meta.url), "utf8");
@@ -305,6 +307,7 @@ test("STP AI knows who it is, knows user safely, applies new voice/refusals, opt
   assert.match(chatUi, /tui được mấy điểm rồi/);
   assert.match(chatUi, /làm sao kéo điểm rèn luyện/);
   assert.match(chatUi, /bạn là ai z/);
+  assert.match(chatUi, /!data\.retryAfterSeconds && data\.usage\?\.remaining === 0/);
   assert.doesNotMatch(chatUi, /STP AI đang nghĩ xíu nè/);
 
   const privacyPage = fs.readFileSync(

@@ -521,6 +521,7 @@ export async function callGroqChat(input: {
   history: GroqMessageTurn[];
   message: string;
   temperature?: number;
+  isFactual?: boolean;
 }): Promise<{ reply: string; model: string }> {
   const effectiveModel = (input.model || DEFAULT_GROQ_MODEL).trim();
   const messages = [
@@ -535,15 +536,15 @@ export async function callGroqChat(input: {
   const requestBody: Record<string, unknown> = {
     model: effectiveModel,
     messages,
-    temperature: typeof input.temperature === "number" ? input.temperature : 0.7,
-    max_tokens: 1536,
+    temperature: typeof input.temperature === "number" ? input.temperature : 0.6,
+    max_tokens: 2048,
   };
 
   if (effectiveModel.startsWith("openai/gpt-oss-")) {
-    requestBody.reasoning_effort = "low";
+    requestBody.reasoning_effort = "medium";
     requestBody.include_reasoning = false;
   } else if (effectiveModel === "qwen/qwen3.8-27b") {
-    requestBody.reasoning_effort = "none";
+    requestBody.reasoning_effort = input.isFactual ? "medium" : "low";
   }
 
   const response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
@@ -572,7 +573,8 @@ export async function callGroqChat(input: {
   }
 
   const content = payload.choices?.[0]?.message?.content;
-  const reply = typeof content === "string" ? content.trim() : "";
+  const rawReply = typeof content === "string" ? content : "";
+  const reply = rawReply.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   return {
     reply,
     model: typeof payload.model === "string" ? payload.model : effectiveModel,

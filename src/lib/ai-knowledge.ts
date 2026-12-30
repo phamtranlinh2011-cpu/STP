@@ -655,22 +655,46 @@ export function formatVietnamNowContext(now = new Date()): string {
   return `${weekday}, ngày ${dateStr} — ${period} (${hourStr}:${minuteStr} giờ Việt Nam)`;
 }
 
-export function shouldIncludeOwnDrlSummary(message: string): boolean {
+export function shouldIncludeOwnDrlSummary(
+  message: string,
+  history: Array<{ role: "user" | "model"; text: string }> = [],
+): boolean {
   const norm = normalizeKnowledgeText(message);
   if (!norm) return false;
-  return /diem ren luyen|drl|diem cua (tui|toi|minh|em)|bang diem|hoc ky (nay|truoc|vua roi|gan nhat)|may diem|bao nhieu diem|xep loai|hk1|hk2|hk3|\bhk\b/.test(norm);
+  const drlPattern = /diem ren luyen|drl|diem (?:cua )?(?:tui|toi|minh|em)|bang diem|hoc ky (?:nay|truoc|vua roi|gan nhat|1|2|3)|ky (?:nay|truoc|vua roi|gan nhat)|may diem|bao nhieu diem|thieu (?:may|bao nhieu) diem|du diem|keo diem|len (?:kha|tot|xuat sac)|xep loai|loai (?:gi|j)|muc nao thap|hang muc nao|minh chung|hk1|hk2|hk3|\bhk\b|\bscore\b|\bpoints\b/;
+  if (drlPattern.test(norm)) return true;
+
+  // Follow-up in an ongoing DRL conversation (e.g. "làm sao kéo lên tốt?", "còn kỳ trước?")
+  if (history.length > 0 && /\b(?:do|nay|no|tiep|them|keo|tang|cai thien|thap|cao|ky truoc|ky nay|muc nao|sao gio|lam sao|cach nao|bao nhieu nua)\b/.test(norm)) {
+    const recentNorm = normalizeKnowledgeText(history.slice(-4).map((t) => t.text).join(" "));
+    if (/diem ren luyen|drl|bang diem|xep loai|hk1|hk2|hk3|\d+\s*(?:d|diem|\/100)\b/.test(recentNorm)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function shouldIncludeDetailedUserProfile(message: string): boolean {
   const norm = normalizeKnowledgeText(message);
   if (!norm) return false;
-  return /\b(?:tui|toi|minh|em)\s+(?:la ai|ten gi|ten j|hang gi|hang j|role gi|vai tro)\b|\bbiet\s+(?:tui|toi|minh|em)\b|\b(?:username|ma thanh vien|member id|bio|ho so|thong tin tai khoan|tai khoan cua (?:tui|toi|minh|em)|hang cua (?:tui|toi|minh|em)|profile|who am i|my account)\b/.test(norm);
+  return /\b(?:tui|toi|minh|em)\s+(?:la ai|ten gi|ten j|hang gi|hang j|role gi|vai tro|xac minh chua|co tich xanh|premium chua|free hay premium)\b|\bbiet\s+(?:tui|toi|minh|em)\b|\b(?:username|ma thanh vien|member id|bio|ho so|thong tin tai khoan|tai khoan (?:cua )?(?:tui|toi|minh|em)|hang (?:cua )?(?:tui|toi|minh|em)|goi (?:tui|toi|minh)|ho ten|nickname|biet danh|profile|who am i|my account|xac minh sinh vien)\b/.test(norm);
 }
 
-export function isFactualStpQuery(message: string): boolean {
+export function isFactualStpQuery(
+  message: string,
+  history: Array<{ role: "user" | "model"; text: string }> = [],
+): boolean {
   const norm = normalizeKnowledgeText(message);
   if (!norm) return false;
-  return DECREE_INTENT_RE.test(norm) || shouldIncludeOwnDrlSummary(message) || /\b(?:xep loai|loai gi|loai j|bao nhieu diem|may diem|quy che|quy dinh|luat|nghi dinh|stt|so thu tu|trang \d+|han nop|deadline|15\.?000|premium|free|gioi han|quota|redeem)\b/.test(norm);
+  if (
+    DECREE_INTENT_RE.test(norm)
+    || shouldIncludeOwnDrlSummary(message, history)
+    || shouldIncludeDetailedUserProfile(message)
+    || /\b(?:xep loai|loai gi|loai j|bao nhieu diem|may diem|quy che|quy dinh|luat|nghi dinh|stt|so thu tu|trang \d+|han nop|deadline|15\.?000|premium|free|gioi han|quota|redeem|hoc bong|minh bach|quy server|quy duy tri|ai tao ra|ngay thanh lap|08\/12)\b/.test(norm)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function parseDrlSemesterSortKey(semester: string): { yearStart: number; yearEnd: number; term: number } {
