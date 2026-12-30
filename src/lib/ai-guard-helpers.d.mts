@@ -7,6 +7,10 @@ export declare const AI_LIMITS: {
   maxHistoryTotalChars: number;
 };
 
+export declare const CRISIS_SAFETY_MESSAGE: string;
+
+export declare function isCrisisMessage(raw: unknown): boolean;
+
 export declare function normalizeAiText(raw: unknown): string;
 
 export declare function isPromptInjectionAttempt(raw: unknown): boolean;

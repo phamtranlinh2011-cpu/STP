@@ -141,11 +141,13 @@ export type GroqMessageTurn = {
 
 export class GroqApiError extends Error {
   status: number;
+  retryAfterSeconds: number | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, retryAfterSeconds: number | null = null) {
     super(message);
     this.name = "GroqApiError";
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -496,6 +498,22 @@ export async function clearStoredGroqConfig(db: Firestore): Promise<GroqConfigSt
   return toPublicStatus(await resolveGroqConfig(db));
 }
 
+function parseRetryAfterSeconds(raw: string | null): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Math.ceil(Number(trimmed));
+    return Number.isFinite(secs) && secs > 0 ? Math.min(secs, 3600) : null;
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isFinite(targetMs)) {
+    const diffSecs = Math.ceil((targetMs - Date.now()) / 1000);
+    return diffSecs > 0 ? Math.min(diffSecs, 3600) : null;
+  }
+  return null;
+}
+
 export async function callGroqChat(input: {
   apiKey: string;
   model: string;
@@ -504,6 +522,7 @@ export async function callGroqChat(input: {
   message: string;
   temperature?: number;
 }): Promise<{ reply: string; model: string }> {
+  const effectiveModel = (input.model || DEFAULT_GROQ_MODEL).trim();
   const messages = [
     { role: "system" as const, content: input.systemInstruction },
     ...input.history.map((turn) => ({
@@ -513,18 +532,27 @@ export async function callGroqChat(input: {
     { role: "user" as const, content: input.message },
   ];
 
+  const requestBody: Record<string, unknown> = {
+    model: effectiveModel,
+    messages,
+    temperature: typeof input.temperature === "number" ? input.temperature : 0.7,
+    max_tokens: 1536,
+  };
+
+  if (effectiveModel.startsWith("openai/gpt-oss-")) {
+    requestBody.reasoning_effort = "low";
+    requestBody.include_reasoning = false;
+  } else if (effectiveModel === "qwen/qwen3.8-27b") {
+    requestBody.reasoning_effort = "none";
+  }
+
   const response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${input.apiKey}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      model: input.model || DEFAULT_GROQ_MODEL,
-      messages,
-      temperature: typeof input.temperature === "number" ? input.temperature : 0.5,
-      max_tokens: 1536,
-    }),
+    body: JSON.stringify(requestBody),
     cache: "no-store",
     signal: AbortSignal.timeout(25_000),
   });
@@ -537,13 +565,16 @@ export async function callGroqChat(input: {
 
   if (!response.ok) {
     const errMsg = typeof payload.error?.message === "string" ? payload.error.message : `HTTP ${response.status}`;
-    throw new GroqApiError(response.status, errMsg);
+    const retryAfterSeconds = response.status === 429
+      ? parseRetryAfterSeconds(response.headers.get("retry-after"))
+      : null;
+    throw new GroqApiError(response.status, errMsg, retryAfterSeconds);
   }
 
   const content = payload.choices?.[0]?.message?.content;
   const reply = typeof content === "string" ? content.trim() : "";
   return {
     reply,
-    model: typeof payload.model === "string" ? payload.model : input.model || DEFAULT_GROQ_MODEL,
+    model: typeof payload.model === "string" ? payload.model : effectiveModel,
   };
 }

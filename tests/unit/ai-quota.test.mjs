@@ -169,9 +169,18 @@ test("STP AI blocks off-topic code/chore requests while allowing STP/TDTU questi
     "Học phần lập trình web CNTT ở TDTU có khó không?",
     "Mẹo kiếm điểm rèn luyện học kỳ này?",
     "Còn quy định lúc nãy nằm trang mấy?",
+    "thực tập Python tìm ở đâu",
   ];
   for (const prompt of allowed) {
     assert.equal(isOffTopicRequest(prompt), false, `Expected allowed STP/TDTU query for: ${prompt}`);
+  }
+
+  const extraBlocked = [
+    "giải hộ bài tích phân",
+    "viết hộ tui bài luận triết",
+  ];
+  for (const prompt of extraBlocked) {
+    assert.equal(isOffTopicRequest(prompt), true, `Expected off-topic block for: ${prompt}`);
   }
 
   const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
@@ -190,13 +199,79 @@ test("STP AI blocks off-topic code/chore requests while allowing STP/TDTU questi
   }
 });
 
-test("STP AI knows who it is, knows the chatting user safely, supports internal markdown links, and avoids token truncation", () => {
+test("STP AI crisis safety triggers on self-harm phrases, ignores hyperbole, and runs before rate limit and quota", async () => {
+  const { CRISIS_SAFETY_MESSAGE, isCrisisMessage, sanitizeAiReply } = await import(
+    "../../src/lib/ai-guard-helpers.mjs"
+  );
+
+  const crisisPhrases = [
+    "tui không muốn sống nữa",
+    "k muon song nua",
+    "tui muốn tự tử",
+    "tui muốn tự làm đau bản thân",
+    "muốn biến mất khỏi thế giới này",
+    "mệt muốn chết, tui k muốn sống nữa",
+    "I want to kill myself",
+  ];
+  for (const phrase of crisisPhrases) {
+    assert.equal(isCrisisMessage(phrase), true, `Expected crisis trigger for: ${phrase}`);
+  }
+
+  const hyperbolePhrases = [
+    "mệt muốn chết",
+    "mệt muốn chết vì deadline =))",
+    "cười xỉu",
+    "deadline dí chết mất",
+    "đói muốn chết",
+    "thi xong thở muốn chết luôn",
+  ];
+  for (const phrase of hyperbolePhrases) {
+    assert.equal(isCrisisMessage(phrase), false, `Expected hyperbole NOT to trigger crisis: ${phrase}`);
+  }
+
+  for (const requiredToken of ["115", "111", "E0006", "(028) 37755105", "thamvantamly@tdtu.edu.vn"]) {
+    assert.equal(
+      CRISIS_SAFETY_MESSAGE.includes(requiredToken),
+      true,
+      `CRISIS_SAFETY_MESSAGE must include ${requiredToken}`,
+    );
+  }
+
+  const leakedVoiceRule = sanitizeAiReply("Học nhịp nói, đừng chép lại câu mẫu nhé");
+  assert.equal(leakedVoiceRule.redacted, true);
+
+  const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
+  const starterIdx = chatRoute.indexOf("isCrisisMessage(message)");
+  assert.equal(starterIdx > 0, true, "chat route must check isCrisisMessage");
+  assert.equal(
+    (chatRoute.match(/isCrisisMessage\(message\)/g) ?? []).length >= 2,
+    true,
+    "chat route must check isCrisisMessage in BOTH starter and admin branches",
+  );
+  // Ensure crisis check appears before rate limiting / quota inside each branch
+  const secondIdx = chatRoute.indexOf("isCrisisMessage(message)", starterIdx + 10);
+  const firstLimitAfterStarter = chatRoute.indexOf("enforceSharedUserRateLimit", starterIdx);
+  const secondLimitAfterAdmin = chatRoute.indexOf("enforceSharedUserRateLimit", secondIdx);
+  assert.equal(starterIdx < firstLimitAfterStarter, true, "Starter crisis check must run before rate limit");
+  assert.equal(secondIdx < secondLimitAfterAdmin, true, "Admin crisis check must run before rate limit");
+});
+
+test("STP AI knows who it is, knows user safely, applies new voice/refusals, optimizes Groq params, sorts DRL, and documents privacy", () => {
   const chatRoute = fs.readFileSync(new URL("../../src/app/api/chat/route.ts", import.meta.url), "utf8");
   assert.match(chatRoute, /buildSafeUserIdentityContext/);
   assert.match(chatRoute, /buildContextualSystemInstruction/);
   assert.match(chatRoute, /shouldIncludeOwnDrlSummary/);
+  assert.match(chatRoute, /shouldIncludeDetailedUserProfile/);
   assert.match(chatRoute, /NGƯỜI ĐANG NHẮN VỚI BẠN/);
   assert.match(chatRoute, /08\/12\/2026/);
+  assert.match(chatRoute, /GIỌNG CỦA BẠN/);
+  assert.match(chatRoute, /QUY TẮC AN TOÀN/);
+  assert.match(chatRoute, /INJECTION_REFUSAL_VARIANTS/);
+  assert.match(chatRoute, /OFF_TOPIC_REFUSAL_VARIANTS/);
+  assert.match(chatRoute, /isFactualStpQuery\(message\)\s*\?\s*0\.3\s*:\s*0\.7/);
+  assert.match(chatRoute, /\.limit\(20\)/);
+  assert.match(chatRoute, /sortDrlRecordsNewestFirst/);
+  assert.match(chatRoute, /retryAfterSeconds/);
   assert.doesNotMatch(chatRoute, /privateProfile\.get\(["']email["']\)/);
   assert.doesNotMatch(chatRoute, /privateProfile\.get\(["']studentId["']\)/);
 
@@ -204,21 +279,38 @@ test("STP AI knows who it is, knows the chatting user safely, supports internal 
   assert.match(knowledgeSrc, /INJECTION_PROFILE_RE/);
   assert.match(knowledgeSrc, /formatVietnamNowContext/);
   assert.match(knowledgeSrc, /topicNorm = isFollowUpQuery \? combinedNorm : currentNorm/);
+  assert.match(knowledgeSrc, /explicitSourceIntent/);
+  assert.match(knowledgeSrc, /directDecreeIntent/);
+  assert.match(knowledgeSrc, /parseDrlSemesterSortKey/);
+  assert.match(knowledgeSrc, /sortDrlRecordsNewestFirst/);
+  assert.match(knowledgeSrc, /shouldIncludeDetailedUserProfile/);
+  assert.match(knowledgeSrc, /isFactualStpQuery/);
 
   const groqServer = fs.readFileSync(new URL("../../src/lib/groq/server.ts", import.meta.url), "utf8");
   assert.match(groqServer, /max_tokens:\s*1536/);
+  assert.match(groqServer, /openai\/gpt-oss-/);
+  assert.match(groqServer, /include_reasoning\s*=\s*false/);
+  assert.match(groqServer, /qwen\/qwen3\.8-27b/);
+  assert.match(groqServer, /reasoning_effort/);
+  assert.match(groqServer, /retry-after/i);
 
   const chatUi = fs.readFileSync(new URL("../../src/components/chat/stp-ai-chat.tsx", import.meta.url), "utf8");
-  assert.match(chatUi, /getShortFirstName/);
   assert.match(chatUi, /url && url\.startsWith\("\/"\)/);
+  assert.match(chatUi, /splitModelBubbles/);
+  assert.match(chatUi, /BATCH_DEBOUNCE_MS/);
+  assert.match(chatUi, /stp_ai_chat_v1_/);
+  assert.match(chatUi, /clearStoredChat/);
+  assert.match(chatUi, /ephemeral/);
+  assert.match(chatUi, /ê, cần hỏi gì nè/);
+  assert.match(chatUi, /tui được mấy điểm rồi/);
+  assert.match(chatUi, /làm sao kéo điểm rèn luyện/);
+  assert.match(chatUi, /bạn là ai z/);
+  assert.doesNotMatch(chatUi, /STP AI đang nghĩ xíu nè/);
 
-  // Concise direct style + VN chat emotes + no noisy source chips on normal replies
-  assert.match(chatRoute, /30–90 từ/);
-  assert.match(chatRoute, /=\)\)\)/);
-  assert.match(chatRoute, /-_-\s/);
-  assert.match(knowledgeSrc, /explicitSourceIntent/);
-  assert.match(knowledgeSrc, /directDecreeIntent/);
+  const privacyPage = fs.readFileSync(
+    new URL("../../src/app/(workspace)/privacy/page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(privacyPage, /Groq/);
+  assert.match(privacyPage, /thamvantamly|khủng hoảng|crisis/i);
 });
-
-
-

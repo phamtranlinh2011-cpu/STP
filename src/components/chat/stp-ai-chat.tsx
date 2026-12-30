@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { KeyboardEvent, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   BotMessageSquare,
   Crown,
@@ -27,6 +27,7 @@ type ChatMessage = {
   role: "user" | "model";
   text: string;
   sources?: GroundingSource[];
+  ephemeral?: boolean;
 };
 
 type UsageInfo = {
@@ -37,16 +38,89 @@ type UsageInfo = {
 
 const SUGGESTIONS = {
   vi: [
-    "Bạn là ai, biết tui là ai hông? :)",
-    "Có quy định nào về tuyển sinh TDTU không?",
-    "Mẹo kiếm điểm rèn luyện (DRL) nhanh gọn?",
+    "tui được mấy điểm rồi",
+    "làm sao kéo điểm rèn luyện",
+    "bạn là ai z",
   ],
   en: [
-    "Who are you, and do you know me? :)",
-    "Any TDTU admission rules or decrees?",
-    "Quick tips to earn DRL points?",
+    "what's my DRL score",
+    "how to boost training points",
+    "who are you",
   ],
 } as const;
+
+const CHAT_STORAGE_PREFIX = "stp_ai_chat_v1_";
+const BATCH_DEBOUNCE_MS = 1_500;
+const MAX_STORED_MESSAGES = 40;
+
+function splitModelBubbles(text: string): string[] {
+  const parts = text
+    .split("||")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) return [text.trim()].filter(Boolean);
+  if (parts.length <= 3) return parts;
+  return [parts[0], parts[1], parts.slice(2).join(" ")];
+}
+
+function computeBubbleDelayMs(bubbleText: string): number {
+  const scaled = 450 + bubbleText.length * 12;
+  return Math.min(1_500, Math.max(500, scaled));
+}
+
+function readStoredChat(uid: string): ChatMessage[] {
+  try {
+    const raw = window.localStorage.getItem(`${CHAT_STORAGE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const restored: ChatMessage[] = [];
+    for (const item of parsed.slice(-MAX_STORED_MESSAGES)) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Partial<ChatMessage>;
+      if (obj.role !== "user" && obj.role !== "model") continue;
+      if (typeof obj.text !== "string" || !obj.text.trim()) continue;
+      restored.push({
+        id: typeof obj.id === "string" && obj.id ? obj.id : `r-${restored.length}`,
+        role: obj.role,
+        text: obj.text,
+        ...(Array.isArray(obj.sources) ? { sources: obj.sources.filter((s) => s && typeof s.title === "string" && typeof s.uri === "string") } : {}),
+      });
+    }
+    return restored;
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredChat(uid: string, messages: ChatMessage[]): void {
+  try {
+    const persistable = messages
+      .filter((m) => !m.ephemeral)
+      .slice(-MAX_STORED_MESSAGES)
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        ...(m.sources && m.sources.length > 0 ? { sources: m.sources } : {}),
+      }));
+    if (persistable.length === 0) {
+      window.localStorage.removeItem(`${CHAT_STORAGE_PREFIX}${uid}`);
+    } else {
+      window.localStorage.setItem(`${CHAT_STORAGE_PREFIX}${uid}`, JSON.stringify(persistable));
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors safely.
+  }
+}
+
+function clearStoredChat(uid: string): void {
+  try {
+    window.localStorage.removeItem(`${CHAT_STORAGE_PREFIX}${uid}`);
+  } catch {
+    // Ignore storage errors safely.
+  }
+}
 
 function safeLinkUrl(raw: string): string | null {
   if (typeof raw === "string" && raw.startsWith("/") && !raw.startsWith("//") && /^\/[A-Za-z0-9_./?=&%#-]*$/.test(raw)) {
@@ -212,34 +286,106 @@ function RichMessageText({ text, onNavigate }: { text: string; onNavigate?: () =
   return <div className="ai-md">{blocks}</div>;
 }
 
-function getShortFirstName(displayName?: string | null): string {
-  const parts = (displayName || "").trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "";
-  return parts[parts.length - 1].slice(0, 24);
-}
-
 export function StpAiChat() {
   const { user, locale, preferences, userRank } = useApp();
-  const shortName = getShortFirstName(user?.displayName);
+  const uid = user?.uid ?? null;
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [typingDots, setTypingDots] = useState(false);
   const [error, setError] = useState("");
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [usage, setUsage] = useState<UsageInfo | null>(null);
   const [quotaExhausted, setQuotaExhausted] = useState(false);
+  const [hydratedUid, setHydratedUid] = useState<string | null>(null);
+  // Tracks how many bubbles of a given model message ID are currently visible (for staggered || reveals).
+  const [revealedCountByMsg, setRevealedCountByMsg] = useState<Record<string, number>>({});
 
   const threadRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fabRef = useRef<HTMLButtonElement | null>(null);
   const wasOpenRef = useRef(false);
+  const prevUidRef = useRef<string | null>(null);
   const idCounter = useRef(0);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const inFlightRef = useRef(false);
+  const pendingTextsRef = useRef<string[]>([]);
+  const pendingMsgIdsRef = useRef<string[]>([]);
+  const debounceTimerRef = useRef<number | null>(null);
+  const revealTimersRef = useRef<number[]>([]);
+  const sendBatchRef = useRef<((combinedText: string, userMsgIds: string[], isRetry?: boolean) => Promise<void>) | null>(null);
 
   const isEn = locale === "en";
   const prefersReducedMotion =
     preferences.reducedMotion ||
     (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  const clearPendingTimers = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    for (const timer of revealTimersRef.current) {
+      window.clearTimeout(timer);
+    }
+    revealTimersRef.current = [];
+  }, []);
+
+  useEffect(() => () => clearPendingTimers(), [clearPendingTimers]);
+
+  // Load/clear per-account localStorage conversation; wipe on logout.
+  useEffect(() => {
+    const prevUid = prevUidRef.current;
+    if (prevUid && prevUid !== uid) {
+      clearPendingTimers();
+      pendingTextsRef.current = [];
+      pendingMsgIdsRef.current = [];
+      if (!uid) {
+        clearStoredChat(prevUid);
+      }
+    }
+    prevUidRef.current = uid;
+
+    if (!uid) {
+      const resetTimer = window.setTimeout(() => {
+        setMessages([]);
+        setHydratedUid(null);
+        setUsage(null);
+        setQuotaExhausted(false);
+        setError("");
+        setLastFailedPrompt(null);
+        setTypingDots(false);
+        setSending(false);
+        setRevealedCountByMsg({});
+      }, 0);
+      return () => window.clearTimeout(resetTimer);
+    }
+
+    const stored = readStoredChat(uid);
+    const revealed: Record<string, number> = {};
+    for (const m of stored) {
+      if (m.role === "model") {
+        revealed[m.id] = splitModelBubbles(m.text).length;
+      }
+    }
+    const hydrateTimer = window.setTimeout(() => {
+      setMessages(stored);
+      setRevealedCountByMsg(revealed);
+      setHydratedUid(uid);
+    }, 0);
+    return () => window.clearTimeout(hydrateTimer);
+  }, [uid, clearPendingTimers]);
+
+  // Persist non-ephemeral messages per account.
+  useEffect(() => {
+    if (!uid || hydratedUid !== uid) return;
+    writeStoredChat(uid, messages);
+  }, [uid, hydratedUid, messages]);
 
   useEffect(() => {
     if (!open) return;
@@ -265,117 +411,225 @@ export function StpAiChat() {
     const el = threadRef.current;
     if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion ? "auto" : "smooth" });
-  }, [messages, sending, open, prefersReducedMotion]);
+  }, [messages, sending, typingDots, revealedCountByMsg, open, prefersReducedMotion]);
 
-  async function sendMessage(rawPrompt?: string, isRetry = false) {
+  const scheduleFlush = useCallback((delayMs: number) => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      if (inFlightRef.current) return;
+      if (pendingTextsRef.current.length === 0) return;
+      const combined = pendingTextsRef.current.join("\n").trim();
+      const ids = [...pendingMsgIdsRef.current];
+      pendingTextsRef.current = [];
+      pendingMsgIdsRef.current = [];
+      if (combined && sendBatchRef.current) {
+        void sendBatchRef.current(combined, ids, false);
+      }
+    }, delayMs);
+  }, []);
+
+  const revealModelMessageStaggered = useCallback(
+    (msgId: string, fullText: string, instant: boolean) => {
+      const bubbles = splitModelBubbles(fullText);
+      if (instant || prefersReducedMotion || bubbles.length <= 1) {
+        setRevealedCountByMsg((prev) => ({ ...prev, [msgId]: bubbles.length }));
+        setTypingDots(false);
+        return;
+      }
+
+      setRevealedCountByMsg((prev) => ({ ...prev, [msgId]: 1 }));
+      setTypingDots(true);
+      let cumulative = 0;
+      for (let i = 1; i < bubbles.length; i += 1) {
+        cumulative += computeBubbleDelayMs(bubbles[i]);
+        const targetCount = i + 1;
+        const isLast = i === bubbles.length - 1;
+        const timer = window.setTimeout(() => {
+          setRevealedCountByMsg((prev) => ({ ...prev, [msgId]: targetCount }));
+          if (isLast) setTypingDots(false);
+        }, cumulative);
+        revealTimersRef.current.push(timer);
+      }
+    },
+    [prefersReducedMotion],
+  );
+
+  const sendBatch = useCallback(
+    async (combinedText: string, userMsgIds: string[], isRetry = false) => {
+      const text = combinedText.trim();
+      if (!text || inFlightRef.current) return;
+
+      const wordCount = text.split(/\s+/u).filter(Boolean).length;
+      if (wordCount > 750) {
+        setError(isEn ? "Each message is limited to 750 words." : "Mỗi câu hỏi được tối đa 750 từ.");
+        return;
+      }
+
+      setError("");
+      setLastFailedPrompt(null);
+
+      // Build history excluding the current batch of user message IDs and any ephemeral crisis turns.
+      const idSet = new Set(userMsgIds);
+      const baseHistory = messagesRef.current.filter((m) => {
+        if (m.ephemeral) return false;
+        if (idSet.has(m.id)) return false;
+        if (isRetry && m.role === "user" && m.text === text) return false;
+        return true;
+      });
+      const historySnapshot = baseHistory.slice(-16).map((m) => ({
+        role: m.role,
+        text: m.text.slice(0, 1200),
+      }));
+
+      inFlightRef.current = true;
+      setSending(true);
+      setTypingDots(true);
+      try {
+        const currentUser = auth?.currentUser;
+        if (!currentUser) {
+          throw new Error(isEn ? "Please sign in to use STP AI." : "Vui lòng đăng nhập để sử dụng Trợ lý AI.");
+        }
+        const idToken = await currentUser.getIdToken();
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+          body: JSON.stringify({
+            message: text,
+            history: historySnapshot,
+            locale,
+          }),
+        });
+        const data = (await response.json()) as {
+          reply?: string;
+          sources?: GroundingSource[];
+          crisis?: boolean;
+          message?: string;
+          usage?: UsageInfo;
+        };
+
+        if (data.usage) {
+          setUsage(data.usage);
+        }
+
+        if (!response.ok || !data.reply) {
+          if (response.status === 429) {
+            setQuotaExhausted(true);
+          }
+          throw new Error(
+            data.message ||
+              (isEn
+                ? "Unable to reach the AI assistant right now."
+                : "Không thể kết nối tới trợ lý AI lúc này."),
+          );
+        }
+
+        setQuotaExhausted(false);
+        const isCrisis = data.crisis === true;
+        const modelMsgId = `m-${++idCounter.current}`;
+        const modelMsg: ChatMessage = {
+          id: modelMsgId,
+          role: "model",
+          text: data.reply,
+          sources: Array.isArray(data.sources) ? data.sources : [],
+          ...(isCrisis ? { ephemeral: true } : {}),
+        };
+
+        setMessages((prev) => {
+          const updated = isCrisis
+            ? prev.map((m) => (idSet.has(m.id) ? { ...m, ephemeral: true } : m))
+            : prev;
+          return [...updated, modelMsg];
+        });
+        revealModelMessageStaggered(modelMsgId, data.reply, isCrisis);
+      } catch (caught) {
+        setTypingDots(false);
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : isEn
+              ? "An unexpected error occurred."
+              : "Đã xảy ra lỗi khi trò chuyện.",
+        );
+        setLastFailedPrompt(text);
+      } finally {
+        inFlightRef.current = false;
+        setSending(false);
+        // If user sent more messages while waiting, batch them 1.5s after the last queued message.
+        if (pendingTextsRef.current.length > 0) {
+          scheduleFlush(BATCH_DEBOUNCE_MS);
+        }
+      }
+    },
+    [isEn, locale, revealModelMessageStaggered, scheduleFlush],
+  );
+
+  useEffect(() => {
+    sendBatchRef.current = sendBatch;
+  }, [sendBatch]);
+
+  function enqueueUserMessage(rawPrompt?: string, isImmediate = false) {
     const text = (rawPrompt ?? input).trim();
-    if (!text || sending) return;
+    if (!text) return;
 
     const wordCount = text.split(/\s+/u).filter(Boolean).length;
     if (wordCount > 750) {
       setError(isEn ? "Each message is limited to 750 words." : "Mỗi câu hỏi được tối đa 750 từ.");
       return;
     }
+
     setError("");
     setLastFailedPrompt(null);
     if (!rawPrompt) setInput("");
 
-    const baseHistory =
-      isRetry &&
-      messages.length > 0 &&
-      messages[messages.length - 1].role === "user" &&
-      messages[messages.length - 1].text === text
-        ? messages.slice(0, -1)
-        : messages;
-    const historySnapshot = baseHistory.slice(-16).map((m) => ({
-      role: m.role,
-      text: m.text.slice(0, 1200),
-    }));
+    const msgId = `u-${++idCounter.current}`;
+    const userMsg: ChatMessage = {
+      id: msgId,
+      role: "user",
+      text,
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    pendingTextsRef.current.push(text);
+    pendingMsgIdsRef.current.push(msgId);
+    setTypingDots(true);
 
-    if (!isRetry) {
-      const userMsg: ChatMessage = {
-        id: `u-${++idCounter.current}`,
-        role: "user",
-        text,
-      };
-      setMessages((prev) => [...prev, userMsg]);
+    if (inFlightRef.current) {
+      // Wait for current request; debounce will start cleanly once it resolves.
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      return;
     }
 
-    setSending(true);
-    try {
-      const currentUser = auth?.currentUser;
-      if (!currentUser) throw new Error(isEn ? "Please sign in to use STP AI." : "Vui lòng đăng nhập để sử dụng Trợ lý AI.");
-      const idToken = await currentUser.getIdToken();
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
-        body: JSON.stringify({
-          message: text,
-          history: historySnapshot,
-          locale,
-        }),
-      });
-      const data = (await response.json()) as {
-        reply?: string;
-        sources?: GroundingSource[];
-        message?: string;
-        usage?: UsageInfo;
-      };
-
-      if (data.usage) {
-        setUsage(data.usage);
-      }
-
-      if (!response.ok || !data.reply) {
-        if (response.status === 429) {
-          setQuotaExhausted(true);
-        }
-        throw new Error(
-          data.message ||
-            (isEn
-              ? "Unable to reach the AI assistant right now."
-              : "Không thể kết nối tới trợ lý AI lúc này."),
-        );
-      }
-
-      setQuotaExhausted(false);
-      const modelMsg: ChatMessage = {
-        id: `m-${++idCounter.current}`,
-        role: "model",
-        text: data.reply,
-        sources: Array.isArray(data.sources) ? data.sources : [],
-      };
-      setMessages((prev) => [...prev, modelMsg]);
-    } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : isEn
-            ? "An unexpected error occurred."
-            : "Đã xảy ra lỗi khi trò chuyện.",
-      );
-      setLastFailedPrompt(text);
-    } finally {
-      setSending(false);
-    }
+    scheduleFlush(isImmediate ? 0 : BATCH_DEBOUNCE_MS);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void sendMessage();
+      enqueueUserMessage();
     }
   }
 
   function resetChat() {
-    if (sending) return;
+    clearPendingTimers();
+    pendingTextsRef.current = [];
+    pendingMsgIdsRef.current = [];
     setMessages([]);
+    setRevealedCountByMsg({});
+    setTypingDots(false);
     setError("");
     setLastFailedPrompt(null);
+    if (uid) clearStoredChat(uid);
     inputRef.current?.focus();
   }
 
   const prompts = isEn ? SUGGESTIONS.en : SUGGESTIONS.vi;
+  const wordCount = input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0;
 
   return (
     <div className="ai-widget-root">
@@ -409,9 +663,8 @@ export function StpAiChat() {
                     type="button"
                     className="ai-head-btn"
                     onClick={resetChat}
-                    disabled={sending}
-                    title={isEn ? "New conversation" : "Cuộc trò chuyện mới"}
-                    aria-label={isEn ? "Reset conversation" : "Làm mới hội thoại"}
+                    title={isEn ? "Clear conversation" : "Xóa hội thoại"}
+                    aria-label={isEn ? "Clear conversation" : "Xóa hội thoại"}
                   >
                     <RotateCcw size={15} aria-hidden="true" />
                   </button>
@@ -458,15 +711,11 @@ export function StpAiChat() {
                   <div className="ai-welcome-badge" aria-hidden="true">
                     <BotMessageSquare size={22} />
                   </div>
-                  <h3>
-                    {isEn
-                      ? (shortName ? `Hey ${shortName}! ^^` : "Hey! I'm STP AI ^^")
-                      : (shortName ? `Chào ${shortName} nha ^^` : "Chào bạn! Mình là STP AI ^^")}
-                  </h3>
+                  <h3>{isEn ? "hey, what do you need" : "ê, cần hỏi gì nè"}</h3>
                   <p>
                     {isEn
-                      ? "Short, straight-to-the-point help for DRL, 315 TDTU rules, and everything on STP."
-                      : "Hỏi gọn đáp nhanh về DRL, 315 văn bản TDTU và mọi thứ trên STP 👋"}
+                      ? "DRL, 315 TDTU rules, and anything on STP."
+                      : "điểm rèn luyện, 315 văn bản TDTU, chuyện trên STP."}
                   </p>
                   <div className="ai-suggestions">
                     {prompts.map((prompt) => (
@@ -474,8 +723,7 @@ export function StpAiChat() {
                         key={prompt}
                         type="button"
                         className="ai-suggestion-btn"
-                        onClick={() => void sendMessage(prompt)}
-                        disabled={sending}
+                        onClick={() => enqueueUserMessage(prompt, true)}
                       >
                         {prompt}
                       </button>
@@ -483,72 +731,86 @@ export function StpAiChat() {
                   </div>
                 </div>
               ) : (
-                messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`ai-msg ${msg.role === "user" ? "ai-msg-user" : "ai-msg-model"}`}
-                  >
-                    <div className="ai-bubble">
-                      {msg.role === "user" ? (
-                        <p className="ai-user-text">{msg.text}</p>
-                      ) : (
-                        <RichMessageText text={msg.text} onNavigate={() => setOpen(false)} />
-                      )}
-                    </div>
-                    {msg.role === "model" && msg.sources && msg.sources.length > 0 && (
-                      <div className="ai-sources">
-                        <span className="ai-sources-label">
-                          <Globe size={11} aria-hidden="true" />
-                          {isEn ? "Sources" : "Nguồn tham khảo"}
-                        </span>
-                        <div className="ai-sources-list">
-                          {msg.sources.map((src) => {
-                            const safeHref = safeLinkUrl(src.uri);
-                            if (!safeHref) return null;
-                            if (safeHref.startsWith("/")) {
-                              return (
-                                <Link
-                                  key={safeHref}
-                                  href={safeHref}
-                                  className="ai-source-chip"
-                                  title={src.title}
-                                  onClick={() => setOpen(false)}
-                                >
-                                  <span>{src.title}</span>
-                                </Link>
-                              );
-                            }
-                            return (
-                              <a
-                                key={safeHref}
-                                href={safeHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="ai-source-chip"
-                                title={src.title}
-                              >
-                                <span>{src.title}</span>
-                                <ExternalLink size={10} aria-hidden="true" />
-                              </a>
-                            );
-                          })}
+                messages.map((msg) => {
+                  if (msg.role === "user") {
+                    return (
+                      <div key={msg.id} className="ai-msg ai-msg-user">
+                        <div className="ai-bubble">
+                          <p className="ai-user-text">{msg.text}</p>
                         </div>
                       </div>
-                    )}
-                  </div>
-                ))
+                    );
+                  }
+
+                  const bubbles = splitModelBubbles(msg.text);
+                  const visibleCount = revealedCountByMsg[msg.id] ?? bubbles.length;
+                  const visibleBubbles = bubbles.slice(0, Math.max(1, visibleCount));
+                  const showSources =
+                    visibleCount >= bubbles.length && msg.sources && msg.sources.length > 0;
+
+                  return (
+                    <div key={msg.id} className="ai-msg ai-msg-model">
+                      {visibleBubbles.map((part, idx) => (
+                        <div key={`${msg.id}-b-${idx}`} className="ai-bubble">
+                          <RichMessageText text={part} onNavigate={() => setOpen(false)} />
+                        </div>
+                      ))}
+                      {showSources && (
+                        <div className="ai-sources">
+                          <span className="ai-sources-label">
+                            <Globe size={11} aria-hidden="true" />
+                            {isEn ? "Sources" : "Nguồn tham khảo"}
+                          </span>
+                          <div className="ai-sources-list">
+                            {msg.sources!.map((src) => {
+                              const safeHref = safeLinkUrl(src.uri);
+                              if (!safeHref) return null;
+                              if (safeHref.startsWith("/")) {
+                                return (
+                                  <Link
+                                    key={safeHref}
+                                    href={safeHref}
+                                    className="ai-source-chip"
+                                    title={src.title}
+                                    onClick={() => setOpen(false)}
+                                  >
+                                    <span>{src.title}</span>
+                                  </Link>
+                                );
+                              }
+                              return (
+                                <a
+                                  key={safeHref}
+                                  href={safeHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="ai-source-chip"
+                                  title={src.title}
+                                >
+                                  <span>{src.title}</span>
+                                  <ExternalLink size={10} aria-hidden="true" />
+                                </a>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
 
-              {sending && (
+              {(sending || typingDots) && (
                 <div className="ai-msg ai-msg-model">
-                  <div className="ai-bubble ai-typing-bubble">
+                  <div
+                    className="ai-bubble ai-typing-bubble"
+                    role="status"
+                    aria-label={isEn ? "Typing" : "Đang gõ"}
+                  >
                     <span className="ai-typing-dots" aria-hidden="true">
                       <span />
                       <span />
                       <span />
-                    </span>
-                    <span className="ai-typing-label">
-                      {isEn ? "STP AI is thinking..." : "STP AI đang nghĩ xíu nè..."}
                     </span>
                   </div>
                 </div>
@@ -570,7 +832,7 @@ export function StpAiChat() {
                     <button
                       type="button"
                       className="btn btn-outline ai-retry-btn"
-                      onClick={() => void sendMessage(lastFailedPrompt, true)}
+                      onClick={() => void sendBatch(lastFailedPrompt, [], true)}
                       disabled={sending}
                     >
                       {isEn ? "Retry" : "Thử lại"}
@@ -584,7 +846,7 @@ export function StpAiChat() {
               className="ai-composer"
               onSubmit={(event) => {
                 event.preventDefault();
-                void sendMessage();
+                enqueueUserMessage();
               }}
             >
               <div className="ai-composer-box">
@@ -595,16 +857,13 @@ export function StpAiChat() {
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder={
-                    isEn ? "Ask STP AI anything..." : "Nhập câu hỏi cho STP AI..."
-                  }
-                  disabled={sending}
+                  placeholder={isEn ? "Ask STP AI..." : "Nhắn STP AI..."}
                   aria-label={isEn ? "Message input" : "Ô nhập tin nhắn"}
                 />
                 <button
                   type="submit"
                   className="ai-send-btn"
-                  disabled={sending || input.trim().length === 0}
+                  disabled={input.trim().length === 0}
                   aria-label={isEn ? "Send message" : "Gửi tin nhắn"}
                 >
                   <SendHorizontal size={16} aria-hidden="true" />
@@ -612,8 +871,8 @@ export function StpAiChat() {
               </div>
               <div className="ai-composer-foot">
                 {isEn
-                  ? `Enter to send · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 words`
-                  : `Nhấn Enter để gửi · ${input.trim() ? input.trim().split(/\s+/u).filter(Boolean).length : 0}/750 từ`}
+                  ? `Enter to send · ${wordCount}/750 words`
+                  : `Nhấn Enter để gửi · ${wordCount}/750 từ`}
               </div>
             </form>
           </motion.section>

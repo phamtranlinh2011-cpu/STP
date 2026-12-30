@@ -593,6 +593,7 @@ export type SafeChatUserProfile = {
   premiumExpiresAt?: string | null;
   studentVerified?: boolean;
   bio?: string | null;
+  includeDetails?: boolean;
   drlRecords?: SafeUserDrlSummaryItem[];
 };
 
@@ -657,18 +658,65 @@ export function formatVietnamNowContext(now = new Date()): string {
 export function shouldIncludeOwnDrlSummary(message: string): boolean {
   const norm = normalizeKnowledgeText(message);
   if (!norm) return false;
-  return /diem ren luyen|drl|diem cua (tui|toi|minh|em)|bang diem|hoc ky (nay|truoc|vua roi)|xep loai/.test(norm);
+  return /diem ren luyen|drl|diem cua (tui|toi|minh|em)|bang diem|hoc ky (nay|truoc|vua roi|gan nhat)|may diem|bao nhieu diem|xep loai|hk1|hk2|hk3|\bhk\b/.test(norm);
+}
+
+export function shouldIncludeDetailedUserProfile(message: string): boolean {
+  const norm = normalizeKnowledgeText(message);
+  if (!norm) return false;
+  return /\b(?:tui|toi|minh|em)\s+(?:la ai|ten gi|ten j|hang gi|hang j|role gi|vai tro)\b|\bbiet\s+(?:tui|toi|minh|em)\b|\b(?:username|ma thanh vien|member id|bio|ho so|thong tin tai khoan|tai khoan cua (?:tui|toi|minh|em)|hang cua (?:tui|toi|minh|em)|profile|who am i|my account)\b/.test(norm);
+}
+
+export function isFactualStpQuery(message: string): boolean {
+  const norm = normalizeKnowledgeText(message);
+  if (!norm) return false;
+  return DECREE_INTENT_RE.test(norm) || shouldIncludeOwnDrlSummary(message) || /\b(?:xep loai|loai gi|loai j|bao nhieu diem|may diem|quy che|quy dinh|luat|nghi dinh|stt|so thu tu|trang \d+|han nop|deadline|15\.?000|premium|free|gioi han|quota|redeem)\b/.test(norm);
+}
+
+export function parseDrlSemesterSortKey(semester: string): { yearStart: number; yearEnd: number; term: number } {
+  const norm = normalizeKnowledgeText(semester);
+  const yearRange = norm.match(/\b(20\d{2})\s*[-/]\s*(20\d{2})\b/);
+  const singleYear = norm.match(/\b(20\d{2})\b/);
+  const yearStart = yearRange
+    ? Number(yearRange[1])
+    : singleYear
+      ? Number(singleYear[1])
+      : 0;
+  const yearEnd = yearRange
+    ? Number(yearRange[2])
+    : singleYear
+      ? Number(singleYear[1])
+      : 0;
+
+  let term = 0;
+  const hkMatch = norm.match(/\b(?:hk|hoc ky|ky|sem|semester)\s*([123])\b/) || norm.match(/\b20\d{2}\s*[-/]\s*([123])\b/);
+  if (hkMatch) {
+    term = Number(hkMatch[1]);
+  }
+  return { yearStart, yearEnd, term };
+}
+
+export function sortDrlRecordsNewestFirst<T extends { semester: string }>(records: T[]): T[] {
+  return [...records].sort((a, b) => {
+    const ka = parseDrlSemesterSortKey(a.semester);
+    const kb = parseDrlSemesterSortKey(b.semester);
+    if (kb.yearStart !== ka.yearStart) return kb.yearStart - ka.yearStart;
+    if (kb.yearEnd !== ka.yearEnd) return kb.yearEnd - ka.yearEnd;
+    if (kb.term !== ka.term) return kb.term - ka.term;
+    return b.semester.localeCompare(a.semester);
+  });
 }
 
 export function buildSafeUserIdentityContext(profile: SafeChatUserProfile): string {
   const fullName = sanitizePromptField(profile.fullName, 60);
   const firstName = extractFriendlyFirstName(fullName);
-  const username = sanitizePromptField(profile.username, 24).replace(/^@+/, "");
-  const validUsername = /^[a-zA-Z0-9_.]{3,24}$/.test(username) ? username : "";
-  const validMemberId = typeof profile.memberId === "string" && /^[0-9]{6}$/.test(profile.memberId) && profile.memberId !== "000000"
+  const includeDetails = profile.includeDetails === true;
+  const username = includeDetails ? sanitizePromptField(profile.username, 24).replace(/^@+/, "") : "";
+  const validUsername = includeDetails && /^[a-zA-Z0-9_.]{3,24}$/.test(username) ? username : "";
+  const validMemberId = includeDetails && typeof profile.memberId === "string" && /^[0-9]{6}$/.test(profile.memberId) && profile.memberId !== "000000"
     ? profile.memberId
     : "";
-  const bio = sanitizePromptField(profile.bio, 160);
+  const bio = includeDetails ? sanitizePromptField(profile.bio, 160) : "";
 
   const roleLabel = profile.role === "super_admin"
     ? "Super Admin (quản trị tối cao / đội ngũ sáng lập STP)"
